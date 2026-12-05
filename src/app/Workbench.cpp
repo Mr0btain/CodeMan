@@ -1,0 +1,1970 @@
+#include "Workbench.hpp"
+
+#include "ui/Listen.hpp"
+
+#include <tmui/App.hpp>
+#include <tmui/Platform.hpp>
+#include <tmui/Theme.hpp>
+#include <tmui/Window.hpp>
+#include <tmui/components/Button.hpp>
+#include <tmui/components/Containers.hpp>
+#include <tmui/components/Dialog.hpp>
+#include <tmui/components/Menu.hpp>
+#include <tmui/components/Selection.hpp>
+#include <tmui/components/Snackbar.hpp>
+
+#include <RmlUi/Core/Context.h>
+#include <RmlUi/Core/ElementDocument.h>
+#include <SDL3/SDL.h>
+
+#include "FileIcons.hpp"
+#include "ext/Packs.hpp"
+#include "lsp/Positions.hpp"
+#include "core/TextFile.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <fstream>
+#include <cctype>
+#include <ctime>
+#include <system_error>
+
+namespace cm {
+
+namespace fs = std::filesystem;
+
+namespace {
+
+/** Commands in each menu, in order; "-" starts a new group (shown as a gap for now) */
+const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
+    {"file", {"file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
+              "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "app.settings",
+              "app.openSettingsFile", "app.quit"}},
+    {"edit", {"edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "find.find",
+              "find.replace", "find.next", "find.previous", "find.inFiles", "find.replaceInFiles", "edit.duplicate",
+              "edit.deleteLine", "edit.joinLines", "edit.toggleCase"}},
+    {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
+                   "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
+                   "edit.moveLineUp", "edit.moveLineDown"}},
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleNotifications", "view.hideToolWindows",
+              "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
+              "view.mainMenuBar", "view.toggleDark"}},
+    {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
+                  "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
+                  "project.reveal"}},
+    {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
+              "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
+    {"build", {"cmake.reload", "cmake.stop"}},
+    {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
+};
+
+Rml::Element* addDiv(Rml::Element* parent, const char* classes)
+{
+    Rml::ElementPtr element = parent->GetOwnerDocument()->CreateElement("div");
+    element->SetClassNames(classes);
+    return parent->AppendChild(std::move(element));
+}
+
+void setText(Rml::Element* element, const std::string& text)
+{
+    if (element)
+        element->SetInnerRML(escapeRml(text));
+}
+
+} // namespace
+
+Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path dataDir)
+    : app_(app), document_(document), dataDir_(std::move(dataDir)), recent_(dataDir_ / "recent-projects.json"), quick_(app)
+{
+    // Language servers CodeMan downloads go in the data folder
+    setServerInstallRoot(dataDir_ / "servers");
+    timers_ = std::make_unique<Timers>(app_);
+    tooltips_ = std::make_unique<Tooltips>(*timers_, document_);
+    tools_ = std::make_unique<ToolWindows>(app_, *tooltips_, document_);
+    editors_ = std::make_unique<EditorArea>(app_, document_->GetElementById("editors"));
+    addToolWindows();
+    findInFiles_ = std::make_unique<FindInFilesView>(app_, *timers_, tools_->content("find"));
+    findInFiles_->baseOptions = [this] { return findOptions(); };
+    findInFiles_->onOpenMatch = [this](const fs::path& path, std::size_t offset, std::size_t length) { openAt(path, offset, length); };
+    findInFiles_->onReplaceAll = [this](const std::vector<FileMatches>& files, const Matcher& matcher, const std::string& with) {
+        return replaceInFiles(files, matcher, with);
+    };
+    findInFiles_->onShowToolWindow = [this](bool show) { setFindWindowVisible(show); };
+    findInFiles_->onMessage = [this](const std::string& text) { message(text); };
+    editors_->onShortcut = [this](Rml::Event& event) { return runEditorShortcut(event); };
+    editors_->onConflict = [this](EditorTab& tab) { showConflict(tab); };
+    project_ = std::make_unique<ProjectView>(app_, tools_->content("project"));
+    structure_ = std::make_unique<StructureView>(document_->GetElementById("structure"));
+    structure_->onJump = [this](std::size_t offset) {
+        if (EditorTab* tab = editors_->active()) {
+            tab->editor->setCaret(offset);
+            tab->editor->revealCaret(true);
+            editors_->focusActive();
+        }
+    };
+    editors_->onSyntaxUpdated = [this](EditorTab& tab) {
+        if (&tab == editors_->active() && tools_->visible("structure"))
+            structure_->show(&tab, true);
+    };
+
+    editors_->onMessage = [this](const std::string& text) { message(text); };
+    editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
+    editors_->onSaved = [this](const fs::path& path) {
+        if (EditorTab* tab = editors_->find(path))
+            servers_->saved(*tab);
+        // Saving a settings file applies it
+        if (path == settings_.userFile() || (hasProject() && path == root_ / ".codeman" / "settings.json"))
+            settings_.reload();
+    };
+
+    // Language servers follow the tabs
+    servers_ = std::make_unique<LanguageServers>(app_, settings_);
+    servers_->onMessage = [this](const std::string& text) { message(text); };
+    servers_->onDiagnostics = [this](const fs::path& file) { diagnosticsChanged(file); };
+    servers_->onStatus = [this] { serverStatusChanged_ = true; };
+    editors_->onTabOpened = [this](EditorTab& tab) {
+        servers_->opened(tab);
+        diagnosticsChanged(tab.path);
+    };
+    editors_->onTabClosing = [this](EditorTab& tab) { servers_->closing(tab); };
+    editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
+    editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) {
+        servers_->changed(tab, change);
+        if (completion_)
+            completion_->textChanged(tab, change);
+    };
+    editors_->onTextReset = [this](EditorTab& tab) { servers_->reset(tab); };
+    editors_->onModifierClick = [this](EditorTab& tab, std::size_t offset) { return insight_->gotoDefinition(tab, offset); };
+    problems_ = std::make_unique<ProblemsView>(document_->GetElementById("problems"));
+    problems_->onOpen = [this](const fs::path& file, const Diagnostic& problem) {
+        const bool utf8 = servers_->utf8(file);
+        app_.post([this, file, problem, utf8, alive = std::weak_ptr<char>(alive_)] {
+            if (!alive.expired())
+                goTo(file, problem.start, utf8);
+        });
+    };
+    insight_ = std::make_unique<CodeInsight>(app_, *timers_, document_, *editors_, *servers_);
+    insight_->onMessage = [this](const std::string& text) { status(text); };
+    completion_ = std::make_unique<CodeCompletion>(app_, document_, *editors_, *servers_);
+    completion_->onMessage = [this](const std::string& text) { status(text); };
+    refactoring_ = std::make_unique<Refactoring>(app_, document_, *editors_, *servers_, settings_);
+    refactoring_->onMessage = [this](const std::string& text) { status(text); };
+    refactoring_->onOpen = [this](const fs::path& path) { goTo(path, {}, true); };
+    refactoring_->projectRoot = [this] { return root_; };
+    annotations_ = std::make_unique<Annotations>(app_, *editors_, *servers_, settings_);
+    hierarchy_ = std::make_unique<HierarchyView>(app_, document_->GetElementById("hierarchy"), *editors_, *servers_);
+    hierarchy_->onMessage = [this](const std::string& text) { status(text); };
+    hierarchy_->onOpen = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
+    cmake_ = std::make_unique<CMakeProjects>(app_, settings_);
+    cmakeView_ = std::make_unique<CMakeView>(document_->GetElementById("cmake"));
+    cmakeView_->onTrust = [this] { cmake_->trust(); };
+    cmake_->onOutput = [this](const std::string& text, bool start) { cmakeView_->output(text, start); };
+    cmake_->onMessage = [this](const std::string& text) { message(text); };
+    cmake_->onCompileCommands = [this](const fs::path& dir) { servers_->setCompileCommandsDir(dir); };
+    cmake_->onTrusted = [this] { saveSessionNow(); };
+    cmake_->onChange = [this] {
+        cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
+        showCMakeProfiles();
+    };
+    refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
+        findInFiles_->showResults(title, root_, std::move(files));
+    };
+    servers_->onApplyEdit = [this](const nlohmann::json& edit, bool utf8, LspClient::ApplyReply reply) {
+        const Refactoring::Applied applied = refactoring_->applyWorkspaceEdit(edit, utf8);
+        if (!applied.ok && !applied.error.empty())
+            message("Couldn't apply the language server's change: " + applied.error);
+        reply(applied.ok, applied.error);
+    };
+    insight_->onNavigate = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
+    listen(document_->GetElementById("status-lsp"), Rml::EventId::Click,
+           [this](Rml::Event& event) { serverMenu(event.GetCurrentElement()); });
+    // After the key or click is done with: Enter also sends a "\n" that the editor would type once it has focus
+    project_->onOpen = [this](const fs::path& path) {
+        app_.post([this, path, alive = std::weak_ptr<char>(alive_)] {
+            if (!alive.expired())
+                openFile(path);
+        });
+    };
+    project_->onMessage = [this](const std::string& text) { message(text); };
+    project_->onRenamed = [this](const fs::path& from, const fs::path& to) {
+        editors_->renamed(from, to);
+        startScan();
+    };
+    project_->onDeleted = [this](const fs::path& path) {
+        editors_->deleted(path);
+        startScan();
+    };
+
+    settings_.loadUser(dataDir_ / "settings.json");
+    // The user's language packs, after the built-in ones
+    PackRegistry& packs = packRegistry();
+    const std::size_t knownErrors = packs.errors().size();
+    packs.addFolder(dataDir_ / "extensions");
+    for (std::size_t i = knownErrors; i < packs.errors().size(); ++i)
+        message("Language pack: " + packs.errors()[i]);
+    settings_.onChange([this] { applySettings(); });
+    addCommands();
+    applySettings();
+
+    // Shortcuts: keys the focused control didn't use bubble up to here
+    listen(document_, Rml::EventId::Keydown, [this](Rml::Event& event) { onKeyDown(event); });
+    listen(document_, Rml::EventId::Keyup, [this](Rml::Event& event) { keymap_.keyUp(KeyChord::fromEvent(event)); });
+
+    Rml::Element* menuBar = document_->GetElementById("menus");
+    for (int i = 0; i < menuBar->GetNumChildren(); ++i) {
+        Rml::Element* title = menuBar->GetChild(i);
+        const Rml::Variant* menu = title->GetAttribute("data-menu");
+        if (!menu)
+            continue;
+        listen(title, Rml::EventId::Mousedown, [this, title, name = menu->Get<Rml::String>()](Rml::Event& event) {
+            if (event.GetParameter<int>("button", 0) == 0)
+                openMenu(name, title);
+        });
+    }
+    Rml::Element* search = document_->GetElementById("search-button");
+    Rml::Element* gear = document_->GetElementById("settings-button");
+    Rml::Element* mainMenu = document_->GetElementById("main-menu-button");
+    Rml::Element* projectWidget = document_->GetElementById("project-widget");
+    listen(search, Rml::EventId::Click, [this](Rml::Event&) { searchEverywhere(); });
+    listen(gear, Rml::EventId::Click, [this](Rml::Event&) { showSettings(); });
+    listen(mainMenu, Rml::EventId::Click, [this, mainMenu](Rml::Event&) { openMainMenu(mainMenu); });
+    listen(projectWidget, Rml::EventId::Click, [this, projectWidget](Rml::Event&) { openProjectMenu(projectWidget); });
+    tooltips_->attach(search, [] { return std::string("Search Everywhere   Double Shift"); }, Tooltips::Side::Below);
+    tooltips_->attach(gear, [this] { return "Settings   " + keymap_.shortcutText("app.settings"); }, Tooltips::Side::Below);
+    tooltips_->attach(mainMenu, [] { return std::string("Main Menu"); }, Tooltips::Side::Below);
+    tooltips_->attach(projectWidget, [] { return std::string("Recent Projects"); }, Tooltips::Side::Below);
+    listen(document_->GetElementById("open-folder"), Rml::EventId::Click, [this](Rml::Event&) { pickFolder(); });
+    listen(document_->GetElementById("status-breadcrumb"), Rml::EventId::Click, [this](Rml::Event& event) {
+        for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
+            if (const Rml::Variant* path = e->GetAttribute("data-path")) {
+                setProjectVisible(true);
+                if (project_->reveal(fs::path(path->Get<Rml::String>())))
+                    project_->focus();
+                return;
+            }
+    });
+    for (const char* id : {"status-ending", "status-encoding", "status-caret", "status-readonly"})
+        listen(document_->GetElementById(id), Rml::EventId::Click, [this, id](Rml::Event& event) {
+            statusMenu(id, event.GetCurrentElement());
+        });
+
+    showWelcome();
+}
+
+Workbench::~Workbench()
+{
+    alive_.reset();
+    // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
+    // the requests still waiting, and their handlers (on the server's reader thread) reach into the objects that
+    // made them. Those post their results, which find the objects gone and do nothing
+    servers_.reset();
+    annotations_.reset();
+    refactoring_.reset();
+    completion_.reset();
+    insight_.reset();
+    findInFiles_.reset();
+    if (scanThread_.joinable())
+        scanThread_.join();
+}
+
+// --- Commands, menus and keys ---
+
+void Workbench::addCommands()
+{
+    auto editor = [this] { return editors_->active() ? editors_->active()->editor : nullptr; };
+    auto haveEditor = [this] { return editors_->active() != nullptr; };
+    auto haveProject = [this] { return hasProject(); };
+
+    commands_.add({"file.openFolder", "Open Folder…", "File", [this] { pickFolder(); }, {}, "folder"});
+    commands_.add({"file.openRecent", "Open Recent…", "File",
+                   [this] {
+                       Rml::Element* menus = document_->GetElementById("menus");
+                       openRecentMenu(menus->IsClassSet("cm-hidden") ? document_->GetElementById("main-menu-button")
+                                                                     : menus->GetChild(0));
+                   },
+                   [this] { return !recent_.all().empty(); }, "clock"});
+    commands_.add({"file.newFile", "New File…", "File", [this] { project_->newFile(); }, haveProject, "file-text"});
+    commands_.add({"file.newFolder", "New Folder…", "File", [this] { project_->newFolder(); }, haveProject});
+    commands_.add({"file.save", "Save", "File",
+                   [this] {
+                       if (EditorTab* tab = editors_->active(); tab && editors_->save(*tab))
+                           status("Saved " + tab->path.filename().string());
+                   },
+                   haveEditor});
+    commands_.add({"file.saveAll", "Save All", "File",
+                   [this] {
+                       const int saved = editors_->saveAll();
+                       status(saved == 1 ? "Saved 1 file" : "Saved " + std::to_string(saved) + " files");
+                   },
+                   haveEditor});
+    commands_.add({"editor.close", "Close Tab", "File", [this] { editors_->closeActive(); }, haveEditor, "x"});
+    commands_.add({"file.closeProject", "Close Project", "File", [this] { closeProject(); }, haveProject});
+    commands_.add({"app.settings", "Settings…", "File", [this] { showSettings(); }, {}, "settings"});
+    commands_.add({"app.openSettingsFile", "Open settings.json", "File", [this] { openUserSettings(); }});
+    commands_.add({"app.showDefaultSettings", "Show Default Settings", "Help", [this] {
+                       const fs::path file = dataDir_ / "default-settings.jsonc";
+                       writeFileAtomically(file, std::string("// CodeMan's defaults. Change them in settings.json, not here: "
+                                                             "this file is written again each time\n") +
+                                                     Settings::defaultsText());
+                       openFile(file);
+                   }});
+    commands_.add({"app.quit", "Exit", "File", [this] { app_.quit(); }});
+
+    auto writable = [this] { return editors_->active() && !editors_->active()->editor->readOnly(); };
+    // An editing command on the active editor's model
+    auto edit = [this, writable](const char* id, const char* title, const char* category, void (EditModel::*action)(),
+                                 bool changesText = true) {
+        commands_.add({id, title, category,
+                       [this, action] {
+                           if (EditorTab* tab = editors_->active())
+                               tab->editor->run([action](EditModel& m) { (m.*action)(); });
+                       },
+                       changesText ? std::function<bool()>(writable) : std::function<bool()>([this] { return editors_->active() != nullptr; })});
+    };
+    commands_.add({"edit.undo", "Undo", "Edit", [editor] { editor()->undo(); }, writable});
+    commands_.add({"edit.redo", "Redo", "Edit", [editor] { editor()->redo(); }, writable});
+    commands_.add({"edit.cut", "Cut", "Edit", [editor] { editor()->cut(); }, haveEditor});
+    commands_.add({"edit.copy", "Copy", "Edit", [editor] { editor()->copy(); }, haveEditor, "copy"});
+    commands_.add({"edit.paste", "Paste", "Edit", [editor] { editor()->paste(); }, writable});
+    commands_.add({"edit.selectAll", "Select All", "Edit", [editor] { editor()->selectAll(); }, haveEditor});
+    edit("edit.duplicate", "Duplicate Line or Selection", "Edit", &EditModel::duplicate);
+    edit("edit.deleteLine", "Delete Line", "Edit", &EditModel::deleteLines);
+    edit("edit.joinLines", "Join Lines", "Edit", &EditModel::joinLines);
+    edit("edit.toggleCase", "Toggle Case", "Edit", &EditModel::toggleCase);
+    edit("edit.commentLine", "Comment with Line Comment", "Code", &EditModel::toggleLineComment);
+    edit("edit.commentBlock", "Comment with Block Comment", "Code", &EditModel::toggleBlockComment);
+    edit("edit.extendSelection", "Extend Selection", "Selection", &EditModel::extendSelection, false);
+    edit("edit.shrinkSelection", "Shrink Selection", "Selection", &EditModel::shrinkSelection, false);
+    edit("edit.unselectOccurrence", "Unselect Occurrence", "Selection", &EditModel::unselectOccurrence, false);
+    edit("edit.selectAllOccurrences", "Select All Occurrences", "Selection", &EditModel::selectAllOccurrences, false);
+    commands_.add({"edit.selectNextOccurrence", "Add Selection for Next Occurrence", "Selection",
+                   [editor] { editor()->run([](EditModel& m) { m.selectNextOccurrence(); }); }, haveEditor});
+    commands_.add({"edit.addCaretAbove", "Add Caret Above", "Selection",
+                   [editor] { editor()->run([](EditModel& m) { m.addCaretVertically(-1); }); }, haveEditor});
+    commands_.add({"edit.addCaretBelow", "Add Caret Below", "Selection",
+                   [editor] { editor()->run([](EditModel& m) { m.addCaretVertically(1); }); }, haveEditor});
+    commands_.add({"edit.moveLineUp", "Move Line Up", "Selection",
+                   [editor] { editor()->run([](EditModel& m) { m.moveLines(-1); }); }, writable});
+    commands_.add({"edit.moveLineDown", "Move Line Down", "Selection",
+                   [editor] { editor()->run([](EditModel& m) { m.moveLines(1); }); }, writable});
+    commands_.add({"edit.newLineAbove", "Start New Line Before Current", "Code",
+                   [editor] { editor()->run([](EditModel& m) { m.startNewLine(true); }); }, writable});
+    // Language servers
+    commands_.add({"navigate.declaration", "Go to Declaration", "Navigate",
+                   [this] {
+                       if (EditorTab* tab = editors_->active(); tab && !insight_->gotoDefinition(*tab, tab->editor->caret()))
+                           status("No language server for " + tab->language + " files");
+                   },
+                   haveEditor});
+    commands_.add({"refactor.rename", "Rename…", "Refactor", [this] { refactoring_->rename(); }, writable});
+    commands_.add({"navigate.findUsages", "Find Usages", "Navigate", [this] { refactoring_->findUsages(); }, haveEditor});
+    commands_.add({"code.reformat", "Reformat Code", "Code", [this] { refactoring_->reformat(); }, writable});
+    commands_.add({"code.autoIndent", "Auto-Indent Lines", "Code",
+                   [this, editor] {
+                       bool indented = false;
+                       editor()->run([&](EditModel& m) { indented = m.autoIndentLines(); });
+                       if (!indented)
+                           status("No indentation rules for " + editors_->active()->language + " files, or the code there is broken");
+                   },
+                   writable});
+    commands_.add({"code.showActions", "Show Context Actions", "Code", [this] { refactoring_->showActions(); }, haveEditor});
+    commands_.add({"navigate.callHierarchy", "Call Hierarchy", "Navigate",
+                   [this] {
+                       hierarchy_->showCalls();
+                       tools_->show("hierarchy", false); // the header names the mode
+                   },
+                   haveEditor});
+    commands_.add({"navigate.typeHierarchy", "Type Hierarchy", "Navigate",
+                   [this] {
+                       hierarchy_->showTypes();
+                       tools_->show("hierarchy", false);
+                   },
+                   haveEditor});
+    commands_.add({"cmake.reload", "Reload CMake Project", "Build",
+                   [this] {
+                       cmake_->reload();
+                       tools_->show("cmake", false);
+                   },
+                   [this] { return hasProject() && cmake_->active(); }, "tm://icons/refresh-cw.svg"});
+    commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); }, [this] { return cmake_->busy(); }});
+    commands_.add({"view.toggleCMake", "CMake", "View", [this] { tools_->activate("cmake"); },
+                   [this] { return hasProject() && cmake_->active(); }, "codeman://icons/file-cmake.svg"});
+    commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
+                   "codeman://icons/hierarchy.svg"});
+    commands_.add({"navigate.switchHeaderSource", "Switch Header/Source", "Navigate",
+                   [this] { refactoring_->switchHeaderSource(); }, haveEditor});
+    commands_.add({"code.completion", "Basic Completion", "Code", [this] { completion_->complete(); }, writable});
+    commands_.add({"code.parameterInfo", "Parameter Info", "Code", [this] { completion_->parameterInfo(); }, haveEditor});
+    commands_.add({"help.quickDocumentation", "Quick Documentation", "Help", [this] { insight_->hoverAtCaret(); }, haveEditor});
+    commands_.add({"navigate.back", "Back", "Navigate", [this] { navigate(true); },
+                   [this] { return !navigationBack_.empty(); }});
+    commands_.add({"navigate.forward", "Forward", "Navigate", [this] { navigate(false); },
+                   [this] { return !navigationForward_.empty(); }});
+    commands_.add({"lsp.restart", "Restart Language Server", "Code",
+                   [this] {
+                       for (const LanguageServers::Status& s : servers_->statuses())
+                           servers_->restart(s.id);
+                   },
+                   [this] { return !servers_->statuses().empty(); }});
+    // The active file's server, when it's missing and its pack has a build to download
+    auto downloadableServer = [this]() -> std::string {
+        EditorTab* tab = editors_->active();
+        const std::string id = tab ? servers_->serverIdFor(*tab) : std::string();
+        for (const LanguageServers::Status& s : servers_->statuses())
+            if (s.id == id && s.state == LanguageServers::State::Missing && !servers_->downloadable(id).empty())
+                return id;
+        return {};
+    };
+    commands_.add({"lsp.downloadServer", "Download Language Server", "Code",
+                   [this, downloadableServer] {
+                       if (const std::string id = downloadableServer(); !id.empty())
+                           servers_->download(id);
+                   },
+                   [downloadableServer] { return !downloadableServer().empty(); }});
+    commands_.add({"view.toggleProblems", "Problems", "View", [this] { tools_->activate("problems"); }, haveProject,
+                   "codeman://icons/problems.svg"});
+
+    // Folding
+    commands_.add({"editor.collapse", "Collapse", "Code",
+                   [editor] { editor()->collapseAt(editor()->caretLine()); }, haveEditor});
+    commands_.add({"editor.expand", "Expand", "Code", [editor] { editor()->expandAt(editor()->caretLine()); }, haveEditor});
+    commands_.add({"editor.collapseAll", "Collapse All", "Code", [editor] { editor()->collapseAll(); }, haveEditor});
+    commands_.add({"editor.expandAll", "Expand All", "Code", [editor] { editor()->expandAll(); }, haveEditor});
+    commands_.add({"edit.matchingBracket", "Move Caret to Matching Brace", "Navigate",
+                   [editor] {
+                       EditorElement* e = editor();
+                       if (const auto pair = e->model().bracketPair(e->caret())) {
+                           // From either bracket to the other; from inside the closing one, to just past the opening
+                           const std::size_t caret = e->caret();
+                           e->setCaret(caret == pair->first || caret == pair->first + 1 ? pair->second : pair->first);
+                       }
+                   },
+                   haveEditor});
+    commands_.add({"edit.indent", "Indent", "Code", [editor] { editor()->run([](EditModel& m) { m.tab(); }); }, writable});
+    commands_.add({"edit.unindent", "Unindent", "Code", [editor] { editor()->run([](EditModel& m) { m.unindent(); }); }, writable});
+
+    // Find
+    commands_.add({"find.find", "Find…", "Edit", [this, editor] { editors_->findBar().open(editor(), false); }, haveEditor, "search"});
+    commands_.add({"find.replace", "Replace…", "Edit", [this, editor] { editors_->findBar().open(editor(), true); }, writable});
+    commands_.add({"find.next", "Find Next", "Edit",
+                   [this, editor] {
+                       editors_->findBar().attach(editor());
+                       editors_->findBar().next();
+                   },
+                   haveEditor});
+    commands_.add({"find.previous", "Find Previous", "Edit",
+                   [this, editor] {
+                       editors_->findBar().attach(editor());
+                       editors_->findBar().previous();
+                   },
+                   haveEditor});
+    auto selectedLine = [this]() -> std::string {
+        EditorTab* tab = editors_->active();
+        if (!tab || tab->editor->model().primary().empty())
+            return {};
+        const std::string text = tab->editor->model().selectedText();
+        return text.find('\n') == std::string::npos && text.size() < 300 ? text : std::string();
+    };
+    commands_.add({"find.inFiles", "Find in Files…", "Edit",
+                   [this, selectedLine] { findInFiles_->open(root_, selectedLine(), false); }, haveProject, "search"});
+    commands_.add({"find.replaceInFiles", "Replace in Files…", "Edit",
+                   [this, selectedLine] { findInFiles_->open(root_, selectedLine(), true); }, haveProject});
+
+    // File properties
+    commands_.add({"file.reload", "Reload from Disk", "File",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           editors_->reload(*tab);
+                   },
+                   haveEditor});
+    commands_.add({"file.toggleReadOnly", "Read-Only", "File",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           editors_->setReadOnly(*tab, !tab->editor->readOnly());
+                   },
+                   haveEditor});
+    commands_.add({"file.lineEndingLF", "Line Endings: LF (Unix and macOS)", "File",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           editors_->setLineEnding(*tab, false);
+                   },
+                   writable});
+    commands_.add({"file.lineEndingCRLF", "Line Endings: CRLF (Windows)", "File",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           editors_->setLineEnding(*tab, true);
+                   },
+                   writable});
+
+    // Tool windows: their shortcuts show, focus and hide them as in IntelliJ
+    commands_.add({"view.toggleProject", "Project", "View", [this] { tools_->activate("project"); }, haveProject, "folder"});
+    commands_.add({"view.toggleNotifications", "Notifications", "View", [this] { tools_->activate("notifications"); },
+                   haveProject, "bell"});
+    commands_.add({"view.toggleStructure", "Structure", "View",
+                   [this] {
+                       tools_->activate("structure");
+                       if (tools_->visible("structure"))
+                           structure_->show(editors_->active(), true);
+                   },
+                   haveProject, "codeman://icons/structure.svg"});
+    commands_.add({"view.hideToolWindows", "Hide All Tool Windows", "View",
+                   [this] {
+                       tools_->hideAll();
+                       editors_->focusActive();
+                   },
+                   haveProject});
+    commands_.add({"view.restoreToolButtons", "Restore Tool Window Buttons", "View", [this] { tools_->restoreButtons(); },
+                   [this] {
+                       for (const std::string& id : tools_->ids())
+                           if (!tools_->onBar(id))
+                               return true;
+                       return false;
+                   }});
+    commands_.add({"view.compact", "Compact Layout", "View",
+                   [this] { settings_.set("workbench.compact", !settings_.get("workbench.compact", false)); }});
+    commands_.add({"view.mainMenuBar", "Main Menu as a Menu Bar", "View", [this] {
+                       const bool bar = !document_->GetElementById("menus")->IsClassSet("cm-hidden");
+                       settings_.set("workbench.mainMenu", std::string(bar ? "button" : "menuBar"));
+                   }});
+    commands_.add({"view.splitRight", "Split Right", "View", [this] { editors_->splitRight(); }, haveEditor});
+    commands_.add({"view.unsplit", "Unsplit", "View", [this] { editors_->unsplit(); },
+                   [this] { return editors_->groupCount() > 1; }});
+    commands_.add({"view.toggleDark", "Dark Mode", "View",
+                   [this] { settings_.set("theme.dark", !settings_.get("theme.dark", true)); }});
+    commands_.add({"view.focusEditor", "Focus Editor", "View",
+                   [this] {
+                       if (editors_->findBar().visible())
+                           editors_->findBar().close();
+                       else
+                           editors_->focusActive();
+                   },
+                   haveEditor});
+    commands_.add({"view.toggleFind", "Find", "View", [this] { tools_->activate("find"); }, haveProject, "search"});
+    commands_.add({"view.softWrap", "Soft-Wrap", "View",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           editors_->setSoftWrap(*tab, !tab->editor->softWrap());
+                   },
+                   haveEditor});
+
+    commands_.add({"navigate.searchEverywhere", "Search Everywhere", "Navigate", [this] { searchEverywhere(); }, {}, "search"});
+    commands_.add({"navigate.gotoFile", "Go to File…", "Navigate", [this] { gotoFile(); }, haveProject, "file-text"});
+    commands_.add({"navigate.findAction", "Find Action…", "Navigate", [this] { findAction(); }});
+    commands_.add({"navigate.recentFiles", "Recent Files…", "Navigate", [this] { recentFiles(); }, haveProject, "clock"});
+    commands_.add({"navigate.gotoLine", "Go to Line:Column…", "Navigate", [this] { gotoLine(); }, haveEditor});
+    commands_.add({"editor.nextTab", "Next Tab", "Navigate", [this] { editors_->cycle(1); }, haveEditor});
+    commands_.add({"editor.previousTab", "Previous Tab", "Navigate", [this] { editors_->cycle(-1); }, haveEditor});
+    commands_.add({"project.reveal", "Select in Project", "Navigate", [this] { revealActive(); },
+                   [this] { return hasProject() && editors_->active(); }});
+
+    commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
+    // One for each tool window that later phases or extensions add without a command of their own
+    for (const std::string& id : tools_->ids()) {
+        const ToolWindowSpec* spec = tools_->spec(id);
+        if (!spec->command.empty() && commands_.find(spec->command))
+            continue;
+        commands_.add({"view.tool." + id, spec->title, "View", [this, id] { tools_->activate(id); }, haveProject, spec->icon});
+    }
+}
+
+void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
+{
+    const auto it = std::find_if(menus.begin(), menus.end(), [&](const auto& m) { return m.first == menu; });
+    if (it == menus.end())
+        return;
+    std::vector<tmui::MenuItem> items;
+    for (const std::string& id : it->second) {
+        const Command* command = commands_.find(id);
+        if (!command)
+            continue;
+        tmui::MenuItem item;
+        item.text = command->title;
+        item.icon = command->icon;
+        item.enabled = commands_.isEnabled(id);
+        item.trailingText = id == "navigate.searchEverywhere" ? "Double Shift" : keymap_.shortcutText(id);
+        if (id == "view.toggleProject")
+            item.selected = hasProject() && tools_->visible("project");
+        if (id == "view.toggleNotifications")
+            item.selected = hasProject() && tools_->visible("notifications");
+        if (id == "view.toggleStructure")
+            item.selected = hasProject() && tools_->visible("structure");
+        if (id == "view.toggleProblems")
+            item.selected = hasProject() && tools_->visible("problems");
+        if (id == "view.toggleHierarchy")
+            item.selected = hasProject() && tools_->visible("hierarchy");
+        if (id == "view.compact")
+            item.selected = settings_.get("workbench.compact", false);
+        if (id == "view.mainMenuBar")
+            item.selected = !document_->GetElementById("menus")->IsClassSet("cm-hidden");
+        if (id == "view.toggleDark")
+            item.selected = settings_.get("theme.dark", true);
+        if (id == "view.toggleFind")
+            item.selected = tools_->visible("find");
+        if (id == "view.softWrap")
+            item.selected = editors_->active() && editors_->active()->editor->softWrap();
+        if (id == "file.toggleReadOnly")
+            item.selected = editors_->active() && editors_->active()->editor->readOnly();
+        if (id == "file.lineEndingLF" || id == "file.lineEndingCRLF")
+            item.selected = editors_->active() && editors_->active()->crlf == (id == "file.lineEndingCRLF");
+        if (id == "file.openRecent")
+            item.onClick = [this, anchor] { openRecentMenu(anchor); };
+        else
+            item.onClick = [this, id] { commands_.run(id); };
+        items.push_back(std::move(item));
+    }
+    anchor->SetClass("cm-open", true);
+    tmui::openMenu(anchor, std::move(items),
+                   {.offsetY = 2.f, .minWidth = 260.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+}
+
+void Workbench::openRecentMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items;
+    for (const RecentProject& project : recent_.all())
+        items.push_back({.text = project.name, .onClick = [this, path = project.path] { openProject(path); },
+                         .icon = "folder", .trailingText = project.path, .selected = fs::path(project.path) == root_});
+    if (items.empty())
+        return;
+    tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 320.f});
+}
+
+void Workbench::onKeyDown(Rml::Event& event)
+{
+    const KeyChord chord = KeyChord::fromEvent(event);
+    if (keymap_.doubleShift(chord)) {
+        commands_.run("navigate.searchEverywhere");
+        event.StopPropagation();
+        return;
+    }
+    const std::string id = keymap_.commandFor(chord);
+    // edit.* keys belong to whatever has focus: the editor ran them already (runEditorShortcut), text fields do their own
+    if (id.empty() || id.rfind("edit.", 0) == 0)
+        return;
+    if (commands_.run(id))
+        event.StopPropagation();
+}
+
+bool Workbench::runEditorShortcut(Rml::Event& event)
+{
+    const std::string id = keymap_.commandFor(KeyChord::fromEvent(event));
+    return !id.empty() && id.rfind("edit.", 0) == 0 && commands_.run(id);
+}
+
+// --- Settings ---
+
+Excludes Workbench::excludes() const { return Excludes(excludePatterns_); }
+
+void Workbench::applySettings()
+{
+    tmui::ThemeSettings theme = app_.theme().settings();
+    theme.palette = settings_.get("theme.palette", std::string("bench"));
+    theme.dark = settings_.get("theme.dark", true);
+    const std::string key = theme.palette + (theme.dark ? "/dark" : "/light");
+    if (key != themeKey_) {
+        themeKey_ = key;
+        app_.theme().setSettings(theme);
+        app_.applyTheme();
+        editors_->setColors(app_.theme().colors());
+    }
+    applyLayoutSettings();
+    if (annotations_)
+        annotations_->settingsChanged();
+    keymap_ = Keymap::defaults();
+    keymap_.applyOverrides(settings_.value("keybindings"));
+    editors_->emptyHints = {{"Search Everywhere", "Double Shift"},
+                            {"Go to File", keymap_.shortcutText("navigate.gotoFile")},
+                            {"Find Action", keymap_.shortcutText("navigate.findAction")},
+                            {"Recent Files", keymap_.shortcutText("navigate.recentFiles")},
+                            {"Project", keymap_.shortcutText("view.toggleProject")}};
+    EditorSettings editor;
+    editor.tabSize = std::clamp(settings_.get("editor.tabSize", 4), 1, 16);
+    editor.insertSpaces = settings_.get("editor.insertSpaces", true);
+    editor.softWrap = settings_.get("editor.softWrap", false);
+    editor.softWrapFiles = settings_.get("editor.softWrapFiles", std::vector<std::string>{});
+    editor.largeFileBytes = std::uintmax_t(std::max(1.0, settings_.get("files.largeFileMB", 20.0)) * 1024 * 1024);
+    editor.readOnlyBytes = std::uintmax_t(std::max(1.0, settings_.get("files.readOnlyMB", 200.0)) * 1024 * 1024);
+    editors_->setSettings(editor);
+
+    auto patterns = settings_.get("files.exclude", std::vector<std::string>{});
+    if (patterns != excludePatterns_) {
+        excludePatterns_ = std::move(patterns);
+        if (hasProject()) {
+            project_->setExcludes(excludes());
+            startScan();
+        }
+    }
+    if (!settings_.error().empty())
+        message(settings_.error());
+}
+
+void Workbench::openUserSettings()
+{
+    const fs::path file = settings_.userFile();
+    std::error_code ec;
+    if (!fs::exists(file, ec))
+        writeFileAtomically(file, "{\n    // Your settings: they go over CodeMan's defaults (Help > Show Default Settings).\n"
+                                  "    // Saving this file applies them.\n}\n");
+    openFile(file);
+}
+
+void Workbench::showSettings()
+{
+    tmui::Dialog dialog = tmui::Dialog::open(app_.context(), {.title = "Settings", .maxWidth = 520.f});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* list = addDiv(content, "cm-settings");
+
+    auto row = [&](const char* label) {
+        Rml::Element* r = addDiv(list, "cm-setting-row");
+        Rml::Element* text = addDiv(r, "tm-body");
+        text->SetInnerRML(label);
+        return r;
+    };
+
+    std::vector<tmui::Option> palettes;
+    for (const tmui::Palette& palette : tmui::Palettes::all())
+        palettes.push_back({.value = palette.id, .label = palette.name});
+    tmui::Segmented(row("Colors"), palettes, settings_.get("theme.palette", std::string("bench")))
+        .onSelect([this](const std::string& value) { settings_.set("theme.palette", value); });
+    tmui::Segmented(row("Mode"), {{.value = "dark", .label = "Dark"}, {.value = "light", .label = "Light"}},
+                    settings_.get("theme.dark", true) ? "dark" : "light")
+        .onSelect([this](const std::string& value) { settings_.set("theme.dark", value == "dark"); });
+    tmui::Segmented(row("Tab size"), {{.value = "2", .label = "2"}, {.value = "4", .label = "4"}, {.value = "8", .label = "8"}},
+                    std::to_string(settings_.get("editor.tabSize", 4)))
+        .onSelect([this](const std::string& value) { settings_.set("editor.tabSize", std::stoi(value)); });
+    tmui::Switch(row("Tab key inserts spaces"), settings_.get("editor.insertSpaces", true), "Tab key inserts spaces")
+        .onChange([this](bool on) { settings_.set("editor.insertSpaces", on); });
+    tmui::Switch(row("Soft-wrap lines"), settings_.get("editor.softWrap", false), "Soft-wrap lines")
+        .onChange([this](bool on) { settings_.set("editor.softWrap", on); });
+    tmui::Segmented(row("Save files"),
+                    {{.value = "afterDelayAndFocusLoss", .label = "Pause or focus loss"},
+                     {.value = "afterDelay", .label = "After a pause"},
+                     {.value = "onFocusLoss", .label = "On focus loss"},
+                     {.value = "off", .label = "Only by hand"}},
+                    settings_.get("files.autoSave", std::string("afterDelayAndFocusLoss")))
+        .onSelect([this](const std::string& value) { settings_.set("files.autoSave", value); });
+
+    Rml::Element* note = addDiv(list, "tm-caption tm-muted");
+    note->SetInnerRML(escapeRml("Everything else, including shortcuts and excluded files, is in settings.json. A project "
+                                "can have its own in .codeman/settings.json."));
+
+    dialog.addAction("Open settings.json", {.variant = tmui::Variant::Ghost}, [this] { openUserSettings(); });
+    dialog.addAction("Done", {.variant = tmui::Variant::Primary}, [] {});
+}
+
+void Workbench::showAbout()
+{
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(), {.title = "CodeMan",
+                         .description = "An IDE for C and C++, with Kotlin and Java to come. Version 0.2.5, Phase 2.5: the "
+                                        "workbench look and tool-window bars. Built on Tm-UI-Kit-Cpp, RmlUi, SDL and "
+                                        "tree-sitter."});
+    dialog.addAction("OK", {.variant = tmui::Variant::Primary}, [] {});
+}
+
+// --- Welcome screen and projects ---
+
+void Workbench::showWelcome()
+{
+    document_->GetElementById("welcome")->SetClass("cm-hidden", hasProject());
+    document_->GetElementById("workspace")->SetClass("cm-hidden", !hasProject());
+    const std::string name = hasProject() ? root_.filename().string() : "";
+    setText(document_->GetElementById("project-name"), name);
+    document_->GetElementById("project-widget")->SetClass("cm-hidden", !hasProject());
+    // The badge: the name's first letters (two words, or a camel-case pair), tinted by a hash of the name
+    std::string initials;
+    for (std::size_t i = 0; i < name.size() && initials.size() < 2; ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        const bool wordStart = i == 0 || name[i - 1] == '-' || name[i - 1] == '_' || name[i - 1] == ' ' || name[i - 1] == '.' ||
+                               (std::isupper(c) && std::islower(static_cast<unsigned char>(name[i - 1])));
+        if (std::isalnum(c) && wordStart)
+            initials += char(std::toupper(c));
+    }
+    if (initials.size() < 2 && name.size() > 1 && std::isalnum(static_cast<unsigned char>(name[1])))
+        initials = std::string(1, char(std::toupper(static_cast<unsigned char>(name[0])))) +
+                   char(std::toupper(static_cast<unsigned char>(name[1])));
+    Rml::Element* badge = document_->GetElementById("project-badge");
+    setText(badge, initials);
+    std::size_t hash = 0;
+    for (char c : name)
+        hash = hash * 31 + static_cast<unsigned char>(c);
+    for (int tone = 0; tone < 5; ++tone)
+        badge->SetClass("cm-tone-" + std::to_string(tone), std::size_t(tone) == hash % 5);
+    if (!hasProject())
+        renderRecent();
+}
+
+void Workbench::renderRecent()
+{
+    Rml::Element* list = document_->GetElementById("recent-list");
+    list->SetInnerRML("");
+    if (recent_.all().empty()) {
+        Rml::Element* empty = addDiv(list, "cm-recent-empty tm-body tm-muted");
+        empty->SetInnerRML("None yet");
+        return;
+    }
+    for (const RecentProject& project : recent_.all()) {
+        std::error_code ec;
+        const bool exists = fs::is_directory(project.path, ec);
+        tmui::ListRow(list, {.title = project.name, .subtitle = exists ? project.path : "Not found: " + project.path,
+                             .icon = "folder"})
+            .onClick([this, path = project.path] { app_.post([this, path] { openProject(path); }); });
+    }
+}
+
+void Workbench::pickFolder()
+{
+    tmui::platform()->pickFolder({.title = "Open Folder", .acceptLabel = "Open",
+                                  .startIn = hasProject() ? root_.parent_path().string() : std::string()},
+                                 [this, alive = std::weak_ptr<char>(alive_)](std::string path) {
+                                     if (!alive.expired() && !path.empty())
+                                         openProject(path);
+                                 });
+}
+
+bool Workbench::openProject(const fs::path& path)
+{
+    std::error_code ec;
+    if (!fs::is_directory(path, ec)) {
+        message("Folder not found: " + path.string());
+        recent_.remove(path.string());
+        if (!hasProject())
+            renderRecent();
+        return false;
+    }
+    if (hasProject())
+        closeProject();
+
+    root_ = fs::weakly_canonical(fs::absolute(path), ec).lexically_normal();
+    if (ec || root_.empty())
+        root_ = fs::absolute(path).lexically_normal();
+    if (!root_.has_filename())
+        root_ = root_.parent_path();
+    ++generation_;
+    recent_.opened(root_);
+    settings_.loadProject(root_ / ".codeman" / "settings.json");
+    servers_->setRoot(root_);
+
+    sessionFile_ = sessionFileFor(dataDir_, root_);
+    const Session session = loadSession(sessionFile_);
+    recentFiles_ = session.recentFiles;
+    // Before the files open, so the language servers start with compile_commands.json
+    cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
+    if (cmake_->active() && !cmake_->trusted())
+        message("This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake Project, "
+                "or Trust and Configure in the CMake window.");
+
+    project_->setRoot(root_, excludes());
+    project_->tree()->expandPaths(session.expandedFolders);
+    project_->refresh({});
+    setProjectView("Project");
+    if (session.toolWindows.is_object()) {
+        tools_->load(session.toolWindows);
+    } else {
+        // A session from before the tool-window bars
+        tools_->load(nullptr);
+        tools_->setSize(Dock::Left, session.projectWidth);
+        if (session.projectVisible)
+            tools_->show("project", false);
+    }
+    showWelcome();
+
+    // The files that were open, in their groups
+    for (const SessionFile& file : session.files) {
+        const fs::path full = root_ / fs::path(file.path);
+        if (EditorTab* tab = editors_->open(full, std::min(file.group, editors_->groupCount()), false)) {
+            tab->editor->setCaret(std::min(file.caret, tab->editor->buffer().length()));
+            pendingScroll_.push_back({tab->path, file.scroll});
+        }
+    }
+    editors_->setSplitRatio(session.splitRatio);
+    for (int g = editors_->groupCount() - 1; g >= 0; --g) {
+        const std::string active = g < int(session.active.size()) ? session.active[std::size_t(g)] : "";
+        int group = 0, index = 0;
+        if (!active.empty() && editors_->find(root_ / fs::path(active), &group, &index))
+            editors_->activate(group, index, false);
+    }
+    if (session.activeGroup < editors_->groupCount()) {
+        const auto tabs = editors_->tabs(session.activeGroup);
+        if (!tabs.empty())
+            editors_->activate(session.activeGroup, editors_->activeIndex(session.activeGroup), false);
+    }
+    if (editors_->active())
+        editors_->focusActive();
+    else
+        project_->focus();
+
+    watcher_ = FileWatcher::start(
+        root_, [this](std::function<void()> task) { app_.post(std::move(task)); },
+        [this](const std::set<fs::path>& folders) { onDiskChange(folders); });
+    if (!watcher_)
+        status("Not watching the project for changes; use Reload from Disk in the tree");
+    startScan();
+    return true;
+}
+
+void Workbench::closeProject()
+{
+    if (!hasProject())
+        return;
+    quick_.close();
+    findInFiles_->close();
+    saveSessionNow();
+    tools_->hideAll();
+    insight_->hideHover();
+    completion_->hide();
+    completion_->hideSignature();
+    editors_->closeAll();
+    cmake_->setRoot({}, {}, false);
+    servers_->setRoot({});
+    navigationBack_.clear();
+    navigationForward_.clear();
+    watcher_.reset();
+    project_->clear();
+    index_.setFiles({});
+    ++generation_;
+    root_.clear();
+    recentFiles_.clear();
+    pendingScroll_.clear();
+    settings_.loadProject({});
+    status("");
+    showWelcome();
+}
+
+void Workbench::shutdown()
+{
+    if (!hasProject()) {
+        editors_->saveAll(); // settings.json opened from the welcome screen
+        return;
+    }
+    saveSessionNow();
+    editors_->saveAll();
+}
+
+std::string Workbench::relative(const fs::path& path) const
+{
+    const fs::path rel = path.lexically_relative(root_);
+    if (rel.empty() || *rel.begin() == "..")
+        return path.generic_string(); // outside the project: keep it whole
+    return rel.generic_string();
+}
+
+Session Workbench::captureSession()
+{
+    Session session;
+    session.groups = editors_->groupCount();
+    session.active.assign(std::size_t(session.groups), "");
+    for (int g = 0; g < session.groups; ++g) {
+        const auto tabs = editors_->tabs(g);
+        for (EditorTab* tab : tabs)
+            session.files.push_back({relative(tab->path), tab->editor->caret(), tab->editor->scrollY(), g});
+        const int active = editors_->activeIndex(g);
+        if (active >= 0)
+            session.active[std::size_t(g)] = relative(tabs[std::size_t(active)]->path);
+    }
+    session.activeGroup = editors_->activeGroup();
+    if (FileTree* tree = project_->tree())
+        session.expandedFolders = tree->expandedPaths();
+    session.recentFiles = recentFiles_;
+    session.projectWidth = tools_->size(tools_->dock("project"));
+    session.splitRatio = editors_->splitRatio();
+    session.projectVisible = tools_->visible("project");
+    session.toolWindows = tools_->save();
+    session.trusted = cmake_->trusted();
+    if (const CMakeProfile* profile = cmake_->profile())
+        session.cmakeProfile = profile->name;
+    return session;
+}
+
+void Workbench::saveSessionNow()
+{
+    if (hasProject() && !saveSession(sessionFile_, captureSession()))
+        std::fprintf(stderr, "codeman: couldn't save the session to %s\n", sessionFile_.string().c_str());
+}
+
+// --- Files ---
+
+void Workbench::openFile(const fs::path& path)
+{
+    editors_->open(path);
+}
+
+void Workbench::noteRecentFile(const fs::path& path)
+{
+    const std::string rel = relative(path);
+    recentFiles_.erase(std::remove(recentFiles_.begin(), recentFiles_.end(), rel), recentFiles_.end());
+    recentFiles_.insert(recentFiles_.begin(), rel);
+    if (recentFiles_.size() > 50)
+        recentFiles_.resize(50);
+}
+
+bool Workbench::isExcluded(const fs::path& path) const
+{
+    const fs::path rel = path.lexically_relative(root_);
+    if (rel.empty() || *rel.begin() == "..")
+        return false;
+    const Excludes patterns = excludes();
+    for (const fs::path& part : rel)
+        if (patterns.matches(part.string()))
+            return true;
+    return false;
+}
+
+void Workbench::showCMakeProfiles()
+{
+    std::vector<std::string> views;
+    for (const CMakeProfile& p : cmake_->profiles())
+        views.push_back("CMake: " + p.displayName);
+    tools_->setViews("cmake", std::move(views));
+}
+
+void Workbench::onDiskChange(const std::set<fs::path>& changed)
+{
+    if (!hasProject())
+        return;
+    cmake_->foldersChanged(changed);
+    std::set<fs::path> folders;
+    bool projectSettings = false;
+    for (const fs::path& path : changed) {
+        if (path.lexically_relative(root_).generic_string().rfind(".codeman", 0) == 0)
+            projectSettings = true;
+        if (!isExcluded(path))
+            folders.insert(path);
+    }
+    if (projectSettings)
+        settings_.reload();
+    if (folders.empty())
+        return;
+    project_->refresh(folders);
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            editors_->checkDisk(tab->path);
+    startScan();
+}
+
+void Workbench::startScan()
+{
+    if (!hasProject())
+        return;
+    if (scanning_) {
+        rescan_ = true;
+        return;
+    }
+    if (scanThread_.joinable())
+        scanThread_.join();
+    scanning_ = true;
+    const int generation = generation_;
+    scanThread_ = std::thread([this, root = root_, patterns = excludes(), generation, alive = std::weak_ptr<char>(alive_)] {
+        std::vector<std::string> files = FileIndex::scan(root, patterns);
+        app_.post([this, files = std::move(files), generation, alive]() mutable {
+            if (alive.expired())
+                return;
+            scanning_ = false;
+            if (generation == generation_)
+                index_.setFiles(std::move(files));
+            if (rescan_ || generation != generation_) {
+                rescan_ = false;
+                startScan();
+            }
+        });
+    });
+}
+
+// --- Finding things ---
+
+std::vector<QuickItem> Workbench::fileItems(const std::string& query, std::size_t count)
+{
+    std::vector<QuickItem> items;
+    for (FileIndex::Result& result : index_.search(query, count)) {
+        // Show the name with its folder after it, matching on the whole path
+        const std::size_t slash = result.path.rfind('/');
+        const std::size_t nameStart = slash == std::string::npos ? 0 : slash + 1;
+        QuickItem item;
+        item.section = "Files";
+        item.text = result.path.substr(nameStart);
+        item.detail = nameStart > 0 ? result.path.substr(0, nameStart - 1) : "";
+        for (int p : result.positions)
+            if (p >= int(nameStart))
+                item.positions.push_back(p - int(nameStart));
+        item.run = [this, path = root_ / fs::path(result.path)] { openFile(path); };
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+std::vector<QuickItem> Workbench::actionItems(const std::string& query, std::size_t count)
+{
+    struct Scored {
+        int score;
+        QuickItem item;
+    };
+    std::vector<Scored> scored;
+    for (const Command& command : commands_.all()) {
+        FuzzyMatch match = fuzzyMatch(query, command.title);
+        if (!match.matched)
+            continue;
+        QuickItem item;
+        item.section = "Actions";
+        item.text = command.title;
+        item.detail = command.category;
+        const std::string keys = command.id == "navigate.searchEverywhere" ? "Double Shift" : keymap_.shortcutText(command.id);
+        if (!keys.empty())
+            item.detail += "  ·  " + keys;
+        item.positions = std::move(match.positions);
+        item.enabled = commands_.isEnabled(command.id);
+        item.run = [this, id = command.id] { commands_.run(id); };
+        scored.push_back({match.score + (item.enabled ? 1000 : 0), std::move(item)});
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) { return a.score > b.score; });
+    std::vector<QuickItem> items;
+    for (std::size_t i = 0; i < scored.size() && i < count; ++i)
+        items.push_back(std::move(scored[i].item));
+    return items;
+}
+
+void Workbench::gotoFile(std::string query)
+{
+    quick_.open("Go to File", indexing() && index_.files().empty() ? "Indexing the project…" : "File name", [this](const std::string& q) {
+        return fileItems(q, 60);
+    }, std::move(query));
+}
+
+void Workbench::findAction(std::string query)
+{
+    quick_.open("Find Action", "Action name", [this](const std::string& q) { return actionItems(q, 60); }, std::move(query));
+}
+
+void Workbench::searchEverywhere()
+{
+    quick_.open("Search Everywhere", "Files and actions", [this](const std::string& q) {
+        std::vector<QuickItem> items;
+        if (hasProject())
+            items = fileItems(q, q.empty() ? 0 : 30);
+        if (q.empty() && hasProject()) {
+            // Nothing typed yet: the files opened last
+            for (const std::string& file : recentFiles_) {
+                if (items.size() >= 10)
+                    break;
+                const std::size_t slash = file.rfind('/');
+                QuickItem item{.section = "Recent files", .text = slash == std::string::npos ? file : file.substr(slash + 1),
+                               .detail = slash == std::string::npos ? "" : file.substr(0, slash)};
+                item.run = [this, path = root_ / fs::path(file)] { openFile(path); };
+                items.push_back(std::move(item));
+            }
+        }
+        for (QuickItem& item : actionItems(q, q.empty() ? 12 : 15))
+            items.push_back(std::move(item));
+        return items;
+    });
+}
+
+void Workbench::recentFiles()
+{
+    quick_.open("Recent Files", "File name", [this](const std::string& q) {
+        std::vector<QuickItem> items;
+        const fs::path current = editors_->active() ? editors_->active()->path : fs::path();
+        for (const std::string& file : recentFiles_) {
+            const fs::path path = root_ / fs::path(file);
+            std::error_code ec;
+            if (path == current || !fs::exists(path, ec))
+                continue;
+            FuzzyMatch match = fuzzyMatch(q, file);
+            if (!match.matched)
+                continue;
+            const std::size_t slash = file.rfind('/');
+            const std::size_t nameStart = slash == std::string::npos ? 0 : slash + 1;
+            QuickItem item{.text = file.substr(nameStart), .detail = nameStart ? file.substr(0, nameStart - 1) : ""};
+            for (int p : match.positions)
+                if (p >= int(nameStart))
+                    item.positions.push_back(p - int(nameStart));
+            item.run = [this, path] { openFile(path); };
+            items.push_back(std::move(item));
+        }
+        return items;
+    });
+}
+
+// --- Layout ---
+
+void Workbench::setProjectVisible(bool visible)
+{
+    if (visible)
+        tools_->show("project", false);
+    else
+        tools_->hide("project");
+}
+
+void Workbench::revealActive()
+{
+    EditorTab* tab = editors_->active();
+    if (!tab)
+        return;
+    setProjectView("Project");
+    setProjectVisible(true);
+    if (project_->reveal(tab->path))
+        project_->focus();
+}
+
+// --- Status ---
+
+void Workbench::message(const std::string& text)
+{
+    tmui::showSnackbar(app_.context(), text);
+    status(text);
+    // Kept in the Notifications window too
+    const std::time_t now = std::time(nullptr);
+    char time[16] = "";
+    if (const std::tm* local = std::localtime(&now))
+        std::strftime(time, sizeof time, "%H:%M", local);
+    notes_.insert(notes_.begin(), {time, text});
+    if (notes_.size() > 200)
+        notes_.resize(200);
+    renderNotifications();
+    if (!tools_->visible("notifications"))
+        tools_->setBadge("notifications", true);
+}
+
+void Workbench::status(const std::string& text) { statusText_ = text; }
+
+void Workbench::afterFrame()
+{
+    // Edits made this frame go to the language servers together
+    servers_->flush();
+    completion_->afterFrame();
+    annotations_->afterFrame();
+    if (!pendingScroll_.empty()) {
+        for (const auto& [path, scroll] : pendingScroll_)
+            if (EditorTab* tab = editors_->find(path))
+                tab->editor->scrollTo(scroll);
+        pendingScroll_.clear();
+    }
+
+    const EditorTab* tab = editors_->active();
+    auto show = [this](const char* id, std::string text) {
+        Rml::Element* element = document_->GetElementById(id);
+        for (auto& [shown, value] : shownStatus_)
+            if (shown == element) {
+                if (value != text) {
+                    value = text;
+                    setText(element, text);
+                }
+                return;
+            }
+        shownStatus_.push_back({element, text});
+        setText(element, text);
+    };
+    show("status-message", statusText_);
+    serverStatusChanged_ = false;
+    if (tab) {
+        const EditorElement& editor = *tab->editor;
+        std::string caret = std::to_string(editor.caretLine() + 1) + ":" + std::to_string(editor.caretColumn());
+        const std::size_t carets = editor.model().selections().size();
+        if (carets > 1)
+            caret += " (" + std::to_string(carets) + " carets)";
+        else if (!editor.model().primary().empty())
+            caret += " (" + std::to_string(editor.model().primary().to() - editor.model().primary().from()) + " chars)";
+        show("status-caret", caret);
+        show("status-readonly", editor.readOnly() ? "Read-only" : "");
+        show("status-ending", tab->crlf ? "CRLF" : "LF");
+        show("status-encoding", encodingName(tab->encoding) + (tab->bom && tab->encoding == Encoding::Utf8 ? " BOM" : ""));
+        const int size = std::clamp(settings_.get("editor.tabSize", 4), 1, 16);
+        show("status-indent", settings_.get("editor.insertSpaces", true) ? std::to_string(size) + " spaces"
+                                                                          : "Tab size " + std::to_string(size));
+        show("status-language", tab->language);
+    } else {
+        for (const char* id : {"status-caret", "status-readonly", "status-ending", "status-encoding", "status-indent", "status-language"})
+            show(id, "");
+    }
+
+    renderBreadcrumb();
+    updateIslandFocus();
+    if (projectView_ == "Open Files" && tools_->visible("project"))
+        renderOpenFiles();
+    if (structure_) {
+        // Only the file the Structure window shows has its outline found as it's parsed
+        const bool shown = tools_->visible("structure");
+        const Syntax* activeSyntax = tab ? tab->editor->syntax() : nullptr;
+        if (tab != outlineTab_ || activeSyntax != outlineSyntax_ || shown != outlineShown_) {
+            outlineTab_ = tab;
+            outlineSyntax_ = activeSyntax;
+            outlineShown_ = shown;
+            for (int g = 0; g < editors_->groupCount(); ++g)
+                for (EditorTab* t : editors_->tabs(g))
+                    if (Syntax* syntax = t->editor->syntax())
+                        syntax->setWantOutline(shown && t == tab);
+        }
+        if (shown) {
+            structure_->show(tab);
+            if (tab)
+                structure_->select(tab->editor->caret());
+        }
+    }
+    if (tools_->visible("notifications"))
+        tools_->setBadge("notifications", false);
+    // The active file's language server: its name and state, and its work in the progress area
+    std::string serverText, serverProgress;
+    if (tab && hasProject()) {
+        const LanguageDef* language = packRegistry().forFile(tab->path);
+        const LanguageServerDef* def = language ? packRegistry().serverFor(language->id) : nullptr;
+        for (const LanguageServers::Status& s : servers_->statuses())
+            if (def && s.id == def->id) {
+                switch (s.state) {
+                case LanguageServers::State::Starting:
+                    serverText = s.name + ": starting";
+                    break;
+                case LanguageServers::State::Ready:
+                    serverText = s.name;
+                    break;
+                case LanguageServers::State::Missing:
+                    serverText = s.name + ": not found";
+                    break;
+                case LanguageServers::State::Downloading:
+                    serverText = s.name + ": downloading";
+                    break;
+                case LanguageServers::State::Stopped:
+                    serverText = s.name + ": stopped";
+                    break;
+                case LanguageServers::State::Crashed:
+                    serverText = s.name + ": crashed";
+                    break;
+                }
+                if (!s.progress.empty())
+                    serverProgress = s.name + ": " + s.progress;
+            }
+    }
+    show("status-lsp", serverText);
+    if (Rml::Element* lsp = document_->GetElementById("status-lsp"))
+        lsp->SetClass("cm-status-problem", serverText.find(':') != std::string::npos && serverText.find("starting") == std::string::npos);
+    const std::string progress = !hasProject() ? ""
+                                 : scanning_ ? "Indexing files…"
+                                 : findInFiles_->searching() ? "Searching…"
+                                 : cmake_->busy()            ? "Configuring CMake…"
+                                                             : serverProgress;
+    if (progress != shownProgress_) {
+        shownProgress_ = progress;
+        document_->GetElementById("status-progress")->SetClass("cm-hidden", progress.empty());
+        setText(document_->GetElementById("status-progress-text"), progress);
+    }
+
+    std::string title = "CodeMan";
+    if (hasProject()) {
+        title = root_.filename().string();
+        if (tab)
+            title += " – " + relative(tab->path) + (tab->dirty() ? " •" : "");
+    }
+    if (title != shownTitle_) {
+        shownTitle_ = title;
+        SDL_SetWindowTitle(app_.window().sdlWindow(), title.c_str());
+    }
+}
+
+// --- Phase 2: find, line jumps, conflicts, autosave ---
+
+void Workbench::openAt(const fs::path& path, std::size_t offset, std::size_t length)
+{
+    EditorTab* tab = editors_->open(path);
+    if (!tab)
+        return;
+    const std::size_t size = tab->editor->buffer().length();
+    tab->editor->select(std::min(offset, size), std::min(offset + length, size));
+    tab->editor->revealCaret(true);
+    tab->editor->focusEditor();
+}
+
+void Workbench::gotoLine()
+{
+    EditorTab* tab = editors_->active();
+    if (!tab)
+        return;
+    EditorElement* editor = tab->editor;
+    const std::string current = std::to_string(editor->caretLine() + 1) + ":" + std::to_string(editor->caretColumn());
+    tmui::editText(app_.context(),
+                   {.label = "Go to Line:Column",
+                    .value = current,
+                    .hint = "Line, or line:column (1 to " + std::to_string(editor->buffer().lineCount()) + ")",
+                    .placeholder = "120:8"},
+                   [this, path = tab->path](const std::string& text) {
+                       EditorTab* tab = editors_->find(path);
+                       if (!tab)
+                           return true;
+                       long line = 0, column = 1;
+                       const int read = std::sscanf(text.c_str(), " %ld%*[:, ]%ld", &line, &column);
+                       if (read < 1 || line < 1)
+                           return false;
+                       EditorElement* editor = tab->editor;
+                       const std::size_t l = std::min<std::size_t>(std::size_t(line - 1), editor->buffer().lineCount() - 1);
+                       const std::size_t offset = editor->model().offsetAtColumn(l, std::size_t(std::max(1L, column) - 1));
+                       editor->setCaret(offset);
+                       editor->revealCaret(true);
+                       editor->focusEditor();
+                       return true;
+                   });
+}
+
+void Workbench::showConflict(EditorTab& tab)
+{
+    const fs::path path = tab.path;
+    auto dialog = tmui::Dialog::open(app_.context(),
+                                     {.title = path.filename().string() + " changed on disk",
+                                      .description = "It also has changes here that aren't saved. Load the file from "
+                                                     "disk (undo brings your changes back), or keep yours and save over it?",
+                                      .dismissOnOutsideClick = false});
+    dialog.addAction("Keep Mine", {.variant = tmui::Variant::Secondary}, [this, path, dialog]() mutable {
+        dialog.close();
+        if (EditorTab* t = editors_->find(path))
+            editors_->save(*t);
+    });
+    dialog.addAction("Load from Disk", {.variant = tmui::Variant::Primary}, [this, path, dialog]() mutable {
+        dialog.close();
+        if (EditorTab* t = editors_->find(path))
+            editors_->reload(*t);
+    });
+}
+
+void Workbench::setFindWindowVisible(bool visible)
+{
+    if (visible) {
+        tools_->show("find", true);
+    } else {
+        tools_->hide("find");
+        editors_->focusActive();
+    }
+}
+
+void Workbench::statusMenu(const std::string& which, Rml::Element* anchor)
+{
+    EditorTab* tab = editors_->active();
+    if (!tab)
+        return;
+    const fs::path path = tab->path;
+    std::vector<tmui::MenuItem> items;
+    if (which == "status-ending") {
+        for (bool crlf : {false, true}) {
+            tmui::MenuItem item;
+            item.text = crlf ? "CRLF (Windows)" : "LF (Unix and macOS)";
+            item.selected = tab->crlf == crlf;
+            item.enabled = !tab->editor->readOnly();
+            item.onClick = [this, path, crlf] {
+                if (EditorTab* t = editors_->find(path))
+                    editors_->setLineEnding(*t, crlf);
+            };
+            items.push_back(std::move(item));
+        }
+    } else if (which == "status-encoding") {
+        for (Encoding encoding : allEncodings()) {
+            tmui::MenuItem item;
+            item.text = "Reopen as " + encodingName(encoding);
+            item.selected = tab->encoding == encoding;
+            item.enabled = !tab->dirty();
+            item.onClick = [this, path, encoding] {
+                if (EditorTab* t = editors_->find(path))
+                    editors_->reload(*t, encoding);
+            };
+            items.push_back(std::move(item));
+        }
+        for (Encoding encoding : allEncodings()) {
+            if (encoding == tab->encoding)
+                continue;
+            tmui::MenuItem item;
+            item.text = "Convert and save as " + encodingName(encoding);
+            item.enabled = !tab->editor->readOnly();
+            item.onClick = [this, path, encoding] {
+                if (EditorTab* t = editors_->find(path))
+                    editors_->convertEncoding(*t, encoding);
+            };
+            items.push_back(std::move(item));
+        }
+    } else if (which == "status-caret") {
+        commands_.run("navigate.gotoLine");
+        return;
+    } else if (which == "status-readonly") {
+        commands_.run("file.toggleReadOnly");
+        return;
+    }
+    if (items.empty())
+        return;
+    tmui::openMenu(anchor, std::move(items), {.offsetY = -4.f, .minWidth = 220.f});
+}
+
+FindInFilesOptions Workbench::findOptions()
+{
+    FindInFilesOptions options;
+    options.excludes = excludes();
+    options.useGitIgnore = settings_.get("search.useGitIgnore", true);
+    // Editors' text, saved or not, is what gets searched for open files
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            options.openFiles.emplace(tab->path.lexically_normal(), tab->editor->buffer().snapshot());
+    return options;
+}
+
+std::size_t Workbench::replaceInFiles(const std::vector<FileMatches>& files, const Matcher& matcher, const std::string& with)
+{
+    std::size_t replaced = 0;
+    std::vector<std::string> failed;
+    for (const FileMatches& file : files) {
+        if (EditorTab* tab = editors_->find(file.path)) {
+            // Open files change in their editor, as one undoable edit, and get saved
+            if (tab->editor->readOnly())
+                continue;
+            const std::string text = tab->editor->buffer().text();
+            const auto matches = matcher.findAll(text);
+            std::vector<TextEdit> edits;
+            for (const MatchRange& m : matches)
+                edits.push_back({m.first, m.second, matcher.expand(text, m, with)});
+            if (edits.empty())
+                continue;
+            replaced += edits.size();
+            tab->editor->run([&](EditModel& m) { m.apply(std::move(edits)); });
+            editors_->save(*tab);
+            continue;
+        }
+        TextFile text = readTextFile(file.path);
+        if (!text.ok || text.binary) {
+            failed.push_back(file.path.filename().string());
+            continue;
+        }
+        const auto matches = matcher.findAll(text.text);
+        if (matches.empty())
+            continue;
+        std::string out;
+        std::size_t at = 0;
+        for (const MatchRange& m : matches) {
+            out.append(text.text, at, m.first - at);
+            out += matcher.expand(text.text, m, with);
+            at = m.second;
+        }
+        out.append(text.text, at, std::string::npos);
+        if (text.crlf) {
+            // Replacements typed with \n get the file's line breaks
+            std::string fixed;
+            for (std::size_t i = 0; i < out.size(); ++i) {
+                if (out[i] == '\n' && (i == 0 || out[i - 1] != '\r'))
+                    fixed += '\r';
+                fixed += out[i];
+            }
+            out = std::move(fixed);
+        }
+        std::string error;
+        if (!writeTextFile(file.path, out, text.bom, text.encoding, &error)) {
+            failed.push_back(file.path.filename().string() + " (" + error + ")");
+            continue;
+        }
+        replaced += matches.size();
+    }
+    if (!failed.empty())
+        message("Couldn't replace in " + std::to_string(failed.size()) + (failed.size() == 1 ? " file: " : " files, like ") + failed.front());
+    return replaced;
+}
+
+void Workbench::saveQuietly()
+{
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            if (tab->dirty() && !tab->editor->readOnly())
+                editors_->save(*tab);
+}
+
+void Workbench::tick()
+{
+    if (!hasProject())
+        return;
+    const std::string mode = settings_.get("files.autoSave", std::string("afterDelayAndFocusLoss"));
+    const bool onFocus = mode == "onFocusLoss" || mode == "afterDelayAndFocusLoss";
+    const bool afterDelay = mode == "afterDelay" || mode == "afterDelayAndFocusLoss";
+
+    const bool focused = (SDL_GetWindowFlags(app_.window().sdlWindow()) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    if (focused != windowFocused_) {
+        windowFocused_ = focused;
+        if (!focused && onFocus)
+            saveQuietly();
+    }
+    // After a pause in typing: a timer per edit, checked against the latest edit when it fires
+    if (afterDelay && editors_->lastEdit() != autosavedEdit_) {
+        autosavedEdit_ = editors_->lastEdit();
+        const int seconds = std::clamp(settings_.get("files.autoSaveDelay", 15), 1, 3600);
+        timers_->restart(autosaveTimer_, std::chrono::seconds(seconds), [this, edit = autosavedEdit_] {
+            if (editors_->lastEdit() == edit)
+                saveQuietly();
+        });
+    }
+}
+
+// --- Phase 2.5: tool windows, the top bar and the status bar ---
+
+void Workbench::addToolWindows()
+{
+    tools_->shortcutText = [this](const std::string& command) { return keymap_.shortcutText(command); };
+    tools_->onFocusEditor = [this] { editors_->focusActive(); };
+
+    tools_->add({.id = "project",
+                 .title = "Project",
+                 .icon = "folder",
+                 .dock = Dock::Left,
+                 .command = "view.toggleProject",
+                 .create =
+                     [](Rml::Element* content) {
+                         content->SetInnerRML("<tm-lazy-column id=\"project-tree\"/>"
+                                              "<div id=\"open-files\" class=\"tm-scroll cm-hidden\"/>");
+                     },
+                 .focus =
+                     [this] {
+                         if (projectView_ == "Open Files")
+                             document_->GetElementById("open-files")->Focus();
+                         else
+                             project_->focus();
+                     },
+                 .actions = {{"codeman://icons/crosshair.svg", "Select Opened File", [this] { revealActive(); }},
+                             {"codeman://icons/collapse-all.svg", "Collapse All", [this] { project_->collapseAll(); }}},
+                 .views = {"Project", "Open Files"},
+                 .view = [this] { return projectView_; },
+                 .setView = [this](const std::string& view) { setProjectView(view); }});
+    tools_->add({.id = "find",
+                 .title = "Find",
+                 .icon = "search",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleFind",
+                 .focus = [this] { findInFiles_->focusToolWindow(); },
+                 // Its results aren't kept, so an empty window doesn't come back with the project
+                 .restore = false});
+    tools_->add({.id = "notifications",
+                 .title = "Notifications",
+                 .icon = "bell",
+                 .dock = Dock::Right,
+                 .command = "view.toggleNotifications",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"notifications\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("notifications")->Focus(); },
+                 .actions = {{"trash-2", "Clear All", [this] {
+                                  notes_.clear();
+                                  renderNotifications();
+                              }}}});
+    tools_->add({.id = "structure",
+                 .title = "Structure",
+                 .icon = "codeman://icons/structure.svg",
+                 .dock = Dock::Left,
+                 .command = "view.toggleStructure",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"structure\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("structure")->Focus(); }});
+    tools_->add({.id = "problems",
+                 .title = "Problems",
+                 .icon = "codeman://icons/problems.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleProblems",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"problems\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("problems")->Focus(); }});
+    tools_->add({.id = "cmake",
+                 .title = "CMake",
+                 .icon = "codeman://icons/file-cmake.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleCMake",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"cmake\"/>"); },
+                 .focus = [this] { cmakeView_->focus(); },
+                 .actions = {{"refresh-cw", "Reload CMake Project", [this] { cmake_->reload(); }},
+                             {"x", "Stop", [this] { cmake_->stop(); }}},
+                 // Its views are the project's profiles (showCMakeProfiles)
+                 .view = [this] { return cmake_ && cmake_->profile() ? "CMake: " + cmake_->profile()->displayName : std::string("CMake"); },
+                 .setView = [this](const std::string& view) {
+                     for (const CMakeProfile& p : cmake_->profiles())
+                         if (view == "CMake: " + p.displayName)
+                             cmake_->setProfile(p.name);
+                 }});
+    tools_->add({.id = "hierarchy",
+                 .title = "Hierarchy",
+                 .icon = "codeman://icons/hierarchy.svg",
+                 .dock = Dock::Right,
+                 .command = "view.toggleHierarchy",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"hierarchy\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { hierarchy_->focus(); },
+                 .views = HierarchyView::modeNames(),
+                 .view = [this] { return hierarchy_->modeName(); },
+                 .setView = [this](const std::string& view) { hierarchy_->setMode(view); },
+                 // Its tree isn't kept
+                 .restore = false});
+    tools_->load(nullptr);
+    renderNotifications();
+
+    listen(document_->GetElementById("open-files"), Rml::EventId::Click, [this](Rml::Event& event) {
+        for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
+            if (const Rml::Variant* path = e->GetAttribute("data-path")) {
+                const fs::path file = path->Get<Rml::String>();
+                app_.post([this, file, alive = std::weak_ptr<char>(alive_)] {
+                    if (!alive.expired())
+                        openFile(file);
+                });
+                return;
+            }
+    });
+}
+
+void Workbench::setProjectView(const std::string& view)
+{
+    projectView_ = view == "Open Files" ? view : "Project";
+    const bool files = projectView_ == "Open Files";
+    document_->GetElementById("project-tree")->SetClass("cm-hidden", files);
+    document_->GetElementById("open-files")->SetClass("cm-hidden", !files);
+    shownOpenFiles_.clear();
+    if (files)
+        renderOpenFiles();
+    if (tools_->visible("project"))
+        tools_->show("project", true); // the header shows the view's name
+}
+
+void Workbench::renderOpenFiles()
+{
+    std::vector<EditorTab*> tabs;
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            if (std::find_if(tabs.begin(), tabs.end(), [&](EditorTab* t) { return t->path == tab->path; }) == tabs.end())
+                tabs.push_back(tab);
+    const EditorTab* active = editors_->active();
+    std::string key = active ? active->path.string() : "";
+    for (const EditorTab* tab : tabs)
+        key += '\n' + tab->path.string();
+    if (key == shownOpenFiles_)
+        return;
+    shownOpenFiles_ = key;
+
+    std::string rml;
+    for (const EditorTab* tab : tabs) {
+        const FileIcon icon = fileIcon(tab->path);
+        const std::string where = relative(tab->path.parent_path());
+        rml += "<div class=\"cm-open-file" + std::string(tab == active ? " cm-selected" : "") + "\" data-path=\"" +
+               escapeRml(tab->path.string()) + "\">";
+        rml += "<svg class=\"cm-tree-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
+        rml += "<span class=\"tm-body\">" + escapeRml(tab->path.filename().string()) + "</span>";
+        if (!where.empty() && where != ".")
+            rml += "<span class=\"tm-caption tm-faint\">" + escapeRml(where) + "</span>";
+        rml += "</div>";
+    }
+    if (tabs.empty())
+        rml = "<div class=\"cm-open-files-empty tm-body tm-muted\">No open files</div>";
+    document_->GetElementById("open-files")->SetInnerRML(rml);
+}
+
+void Workbench::renderNotifications()
+{
+    Rml::Element* list = document_->GetElementById("notifications");
+    if (!list)
+        return;
+    std::string rml;
+    for (const auto& [time, text] : notes_)
+        rml += "<div class=\"cm-note\"><span class=\"tm-caption tm-faint\">" + escapeRml(time) +
+               "</span><span class=\"tm-body\">" + escapeRml(text) + "</span></div>";
+    if (notes_.empty())
+        rml = "<div class=\"cm-notes-empty tm-body tm-muted\">No notifications</div>";
+    list->SetInnerRML(rml);
+}
+
+void Workbench::renderBreadcrumb()
+{
+    const EditorTab* tab = editors_->active();
+    const std::string key = !hasProject() ? "" : root_.string() + "\n" + (tab ? tab->path.string() : "");
+    if (key == shownCrumbs_)
+        return;
+    shownCrumbs_ = key;
+    Rml::Element* crumbs = document_->GetElementById("status-breadcrumb");
+    if (!hasProject()) {
+        crumbs->SetInnerRML("");
+        return;
+    }
+    // project › folder › file; the parts inside the project reveal themselves in the tree when clicked
+    std::vector<std::pair<std::string, fs::path>> parts;
+    parts.push_back({root_.filename().string(), root_});
+    if (tab) {
+        const fs::path rel = tab->path.lexically_relative(root_);
+        if (rel.empty() || *rel.begin() == "..") {
+            parts.clear();
+            parts.push_back({tab->path.parent_path().filename().string(), {}});
+            parts.push_back({tab->path.filename().string(), {}});
+        } else {
+            fs::path at = root_;
+            for (const fs::path& part : rel) {
+                at /= part;
+                parts.push_back({part.string(), at});
+            }
+        }
+    }
+    std::string rml;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0)
+            rml += "<svg class=\"cm-crumb-sep\" src=\"tm://icons/chevron-right.svg\"/>";
+        rml += "<span class=\"cm-crumb tm-caption" + std::string(i + 1 == parts.size() ? " cm-last" : "") + "\"";
+        if (!parts[i].second.empty())
+            rml += " data-path=\"" + escapeRml(parts[i].second.string()) + "\"";
+        rml += ">" + escapeRml(parts[i].first) + "</span>";
+    }
+    crumbs->SetInnerRML(rml);
+}
+
+void Workbench::updateIslandFocus()
+{
+    // The panel holding the keyboard focus gets an outline
+    Rml::Element* island = nullptr;
+    for (Rml::Element* e = app_.context()->GetFocusElement(); e; e = e->GetParentNode())
+        if (e->IsClassSet("cm-island")) {
+            island = e;
+            break;
+        }
+    if (island == focusedIsland_.get())
+        return;
+    if (Rml::Element* old = focusedIsland_.get())
+        old->SetClass("cm-island-focus", false);
+    focusedIsland_ = island ? island->GetObserverPtr() : Rml::ObserverPtr<Rml::Element>();
+    if (island)
+        island->SetClass("cm-island-focus", true);
+}
+
+void Workbench::applyLayoutSettings()
+{
+    document_->SetClass("cm-compact", settings_.get("workbench.compact", false));
+    // The main menu: a menu bar, or one button. "auto" is the button on Windows and Linux, as in the new IntelliJ UI
+    std::string mode = settings_.get("workbench.mainMenu", std::string("auto"));
+    if (mode == "auto") {
+#ifdef __APPLE__
+        mode = "menuBar";
+#else
+        mode = "button";
+#endif
+    }
+    const bool bar = mode == "menuBar";
+    document_->GetElementById("menus")->SetClass("cm-hidden", !bar);
+    document_->GetElementById("main-menu-button")->SetClass("cm-hidden", bar);
+}
+
+void Workbench::openMainMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items;
+    Rml::Element* menuBar = document_->GetElementById("menus");
+    for (int i = 0; i < menuBar->GetNumChildren(); ++i) {
+        Rml::Element* title = menuBar->GetChild(i);
+        const Rml::Variant* menu = title->GetAttribute("data-menu");
+        if (!menu)
+            continue;
+        const std::string name = menu->Get<Rml::String>();
+        items.push_back({.text = title->GetInnerRML(), .onClick = [this, name, anchor] {
+                             // After this menu has gone
+                             app_.post([this, name, anchor, alive = std::weak_ptr<char>(alive_)] {
+                                 if (!alive.expired())
+                                     openMenu(name, anchor);
+                             });
+                         },
+                         .trailingText = "›"});
+    }
+    tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 200.f});
+}
+
+void Workbench::openProjectMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items;
+    for (const RecentProject& project : recent_.all())
+        items.push_back({.text = project.name, .onClick = [this, path = project.path] { openProject(path); },
+                         .icon = "folder", .trailingText = project.path, .selected = fs::path(project.path) == root_});
+    items.push_back({.text = "Open Folder…", .onClick = [this] { pickFolder(); }, .icon = "plus"});
+    items.push_back({.text = "Close Project", .onClick = [this] { closeProject(); }, .icon = "x", .enabled = hasProject()});
+    anchor->SetClass("cm-open", true);
+    tmui::openMenu(anchor, std::move(items),
+                   {.offsetY = 2.f, .minWidth = 320.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+}
+
+// --- Phase 3: language servers ---
+
+void Workbench::diagnosticsChanged(const fs::path& file)
+{
+    const auto& all = servers_->diagnostics();
+    const auto it = all.find(file);
+    if (EditorTab* tab = editors_->find(file))
+        tab->editor->setDiagnostics(it == all.end() ? std::vector<Diagnostic>{} : it->second, servers_->utf8(file));
+    problems_->show(all, [this](const fs::path& folder) { return relative(folder); });
+    tools_->setBadge("problems", problems_->errors() > 0);
+    app_.requestRedraw();
+}
+
+void Workbench::goTo(const fs::path& file, LspPosition position, bool utf8)
+{
+    // Where we were, for Back
+    if (EditorTab* from = editors_->active()) {
+        navigationBack_.push_back({from->path, from->editor->caret()});
+        if (navigationBack_.size() > 100)
+            navigationBack_.erase(navigationBack_.begin());
+        navigationForward_.clear();
+    }
+    EditorTab* tab = editors_->open(file);
+    if (!tab)
+        return;
+    const std::size_t offset = fromLspPosition(tab->editor->buffer(), position, utf8);
+    tab->editor->select(offset, offset);
+    tab->editor->revealCaret(true);
+    tab->editor->focusEditor();
+}
+
+void Workbench::navigate(bool back)
+{
+    auto& from = back ? navigationBack_ : navigationForward_;
+    auto& to = back ? navigationForward_ : navigationBack_;
+    while (!from.empty()) {
+        const auto [path, offset] = from.back();
+        from.pop_back();
+        EditorTab* tab = editors_->open(path);
+        if (!tab)
+            continue; // gone since
+        if (EditorTab* here = editors_->active(); here && here != tab)
+            to.push_back({here->path, here->editor->caret()});
+        else if (here)
+            to.push_back({here->path, here->editor->caret()});
+        tab->editor->select(std::min(offset, tab->editor->buffer().length()), std::min(offset, tab->editor->buffer().length()));
+        tab->editor->revealCaret(true);
+        tab->editor->focusEditor();
+        return;
+    }
+}
+
+void Workbench::serverMenu(Rml::Element* anchor)
+{
+    EditorTab* tab = editors_->active();
+    const LanguageDef* language = tab ? packRegistry().forFile(tab->path) : nullptr;
+    const LanguageServerDef* def = language ? packRegistry().serverFor(language->id) : nullptr;
+    if (!def)
+        return;
+    std::vector<tmui::MenuItem> items;
+    for (const LanguageServers::Status& s : servers_->statuses()) {
+        if (s.id != def->id)
+            continue;
+        tmui::MenuItem info;
+        info.text = s.state == LanguageServers::State::Missing ? "Not found" : s.detail;
+        info.enabled = false;
+        items.push_back(std::move(info));
+        tmui::MenuItem restart;
+        restart.text = "Restart " + s.name;
+        restart.onClick = [this, id = s.id] { servers_->restart(id); };
+        items.push_back(std::move(restart));
+        if (s.state == LanguageServers::State::Ready || s.state == LanguageServers::State::Starting) {
+            tmui::MenuItem stop;
+            stop.text = "Stop " + s.name;
+            stop.onClick = [this, id = s.id] { servers_->stop(id); };
+            items.push_back(std::move(stop));
+        }
+        if (const std::string offer = servers_->downloadable(s.id); s.state == LanguageServers::State::Missing && !offer.empty()) {
+            tmui::MenuItem get;
+            get.text = "Download " + offer;
+            get.onClick = [this, id = s.id] { servers_->download(id); };
+            items.push_back(std::move(get));
+        }
+        if (s.state == LanguageServers::State::Downloading) {
+            tmui::MenuItem cancel;
+            cancel.text = "Cancel the Download";
+            cancel.onClick = [this, id = s.id] { servers_->cancelDownload(id); };
+            items.push_back(std::move(cancel));
+        }
+        if (s.state == LanguageServers::State::Missing && !def->install.empty()) {
+            tmui::MenuItem how;
+            how.text = "How to install it";
+            how.onClick = [this, text = def->install] { message(text); };
+            items.push_back(std::move(how));
+        }
+    }
+    if (!items.empty())
+        tmui::openMenu(anchor, std::move(items), {.offsetY = -4.f, .minWidth = 260.f});
+}
+
+} // namespace cm

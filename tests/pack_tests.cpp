@@ -1,0 +1,259 @@
+#include "TempDir.hpp"
+#include "core/TextBuffer.hpp"
+#include "ext/Packs.hpp"
+#include "ui/TextLayout.hpp"
+
+#include <doctest/doctest.h>
+
+#include <algorithm>
+#include <chrono>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace {
+
+std::string kindAt(const cm::Syntax& syntax, const cm::TextBuffer& buffer, std::size_t offset)
+{
+    std::string found;
+    for (const cm::HighlightSpan& span : syntax.highlights(buffer, 0, buffer.length()))
+        if (span.start <= offset && offset < span.end)
+            found = syntax.kinds()[span.kind];
+    return found;
+}
+
+} // namespace
+
+TEST_CASE("the built-in packs give C++ and CMake with every query compiling")
+{
+    const cm::PackRegistry& packs = cm::packRegistry();
+    CHECK(packs.errors().empty());
+    const cm::LanguageDef* cpp = packs.forFile("src/main.cpp");
+    REQUIRE(cpp);
+    CHECK(cpp->id == "cpp");
+    CHECK(cpp->name == "C++");
+    CHECK(cpp->config.lineComment == "//");
+    CHECK(cpp->config.blockCommentEnd == "*/");
+    CHECK(packs.forFile("include/Thing.HPP") == cpp); // extensions match in any case
+    const cm::LanguageDef* cmake = packs.forFile("CMakeLists.txt");
+    REQUIRE(cmake);
+    CHECK(cmake->name == "CMake");
+    CHECK(cmake->config.lineComment == "#");
+    CHECK(packs.forFile("cmake/Deps.cmake") == cmake);
+    CHECK(packs.forFile("notes.txt") == nullptr);
+
+    for (const cm::LanguageDef* def : {cpp, cmake}) {
+        auto syntax = cm::Syntax::create(def->spec);
+        REQUIRE(syntax);
+        CHECK(syntax->hasFolds());
+        CHECK(syntax->hasOutline());
+    }
+}
+
+TEST_CASE("C++ folds hide what's between a block's first and last lines")
+{
+    auto syntax = cm::Syntax::create(cm::cppLanguage());
+    REQUIRE(syntax);
+    cm::TextBuffer buffer("namespace app {\n"      // 0
+                          "int main()\n"           // 1
+                          "{\n"                    // 2
+                          "    if (x) {\n"         // 3
+                          "        go();\n"        // 4
+                          "    }\n"                // 5
+                          "    return 0;\n"        // 6
+                          "}\n"                    // 7
+                          "}\n");                  // 8
+    syntax->parse(buffer);
+    const auto folds = syntax->folds();
+    // The namespace's declaration_list (0-8) and the function body (2-7); the if's block has nothing to hide
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{0, 8}) != folds.end());
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{2, 7}) != folds.end());
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{3, 5}) != folds.end());
+    for (const cm::FoldRange& f : folds)
+        CHECK(f.endLine >= f.startLine + 2);
+}
+
+TEST_CASE("the C++ outline lists namespaces, classes, functions and fields, nested")
+{
+    auto syntax = cm::Syntax::create(cm::cppLanguage());
+    REQUIRE(syntax);
+    cm::TextBuffer buffer("#define LIMIT 10\n"
+                          "namespace app {\n"
+                          "class Widget {\n"
+                          "public:\n"
+                          "    void draw();\n"
+                          "    int width = 0;\n"
+                          "};\n"
+                          "void Widget::draw() { }\n"
+                          "}\n"
+                          "int main() { return 0; }\n");
+    syntax->parse(buffer);
+    const auto items = syntax->outline(buffer);
+    std::vector<std::string> seen;
+    for (const cm::OutlineItem& item : items)
+        seen.push_back(item.kind + ":" + item.name + "@" + std::to_string(item.depth));
+    const std::vector<std::string> expected = {"macro:LIMIT@0",  "namespace:app@0",        "class:Widget@1",
+                                               "function:draw@2", "field:width@2",          "function:Widget::draw@1",
+                                               "function:main@0"};
+    CHECK(seen == expected);
+    REQUIRE(!items.empty());
+    CHECK(items[1].context == "namespace");
+    CHECK(buffer.text(items[2].nameStart, 6) == "Widget");
+}
+
+TEST_CASE("the CMake pack highlights commands and outlines targets")
+{
+    const cm::LanguageDef* cmake = cm::packRegistry().language("cmake");
+    REQUIRE(cmake);
+    auto syntax = cm::Syntax::create(cmake->spec);
+    REQUIRE(syntax);
+    cm::TextBuffer buffer("# build\n"
+                          "project(demo CXX)\n"
+                          "option(DEMO_TESTS \"tests\" ON)\n"
+                          "add_executable(demo main.cpp)\n"
+                          "function(helper name)\n"
+                          "  message(STATUS ${name})\n"
+                          "endfunction()\n");
+    syntax->parse(buffer);
+    CHECK(kindAt(*syntax, buffer, 0) == "comment");
+    CHECK(kindAt(*syntax, buffer, 9).rfind("function", 0) == 0); // project
+    std::vector<std::string> seen;
+    for (const cm::OutlineItem& item : syntax->outline(buffer))
+        seen.push_back(item.kind + ":" + item.name);
+    const std::vector<std::string> expected = {"namespace:demo", "field:DEMO_TESTS", "target:demo", "function:helper"};
+    CHECK(seen == expected);
+    const auto folds = syntax->folds();
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{4, 6}) != folds.end());
+}
+
+TEST_CASE("packs from a folder add languages, replace built-in ones and report problems")
+{
+    TempDir dir;
+    dir.write("ini/codeman-extension.json", R"json({
+        // comments are fine
+        "id": "ini", "name": "INI",
+        "languages": [{ "id": "ini", "name": "INI", "extensions": ["ini", ".CFG"], "lineComment": ";" }]
+    })json");
+    dir.write("broken/codeman-extension.json", "{ not json");
+    dir.write("bad-grammar/codeman-extension.json", R"json({
+        "id": "bad", "languages": [{ "id": "bad", "extensions": [".bad"], "grammar": "builtin:nope" },
+                                   { "id": "worse", "extensions": [".w"], "lineComment": 3 }]
+    })json");
+    dir.write("cmake-override/codeman-extension.json", R"json({
+        "id": "my-cmake", "languages": [{ "id": "cmake", "name": "CMake (mine)", "filenames": ["CMakeLists.txt"] }]
+    })json");
+
+    cm::PackRegistry packs;
+    packs.addBuiltin();
+    const cm::LanguageDef* before = packs.language("cmake");
+    packs.addFolder(dir.path);
+    packs.addFolder(dir.path / "missing"); // nothing there: no error
+
+    const cm::LanguageDef* ini = packs.forFile("setup.cfg");
+    REQUIRE(ini);
+    CHECK(ini->name == "INI");
+    CHECK(ini->config.lineComment == ";");
+    CHECK(ini->spec.language == nullptr);
+    CHECK(packs.forFile("x.ini") == ini);
+
+    const cm::LanguageDef* cmake = packs.forFile("CMakeLists.txt");
+    CHECK(cmake == before); // replaced in place, so pointers held elsewhere stay good
+    CHECK(cmake->name == "CMake (mine)");
+
+    const auto& errors = packs.errors();
+    auto mentions = [&](const std::string& text) {
+        return std::any_of(errors.begin(), errors.end(), [&](const std::string& e) { return e.find(text) != std::string::npos; });
+    };
+    CHECK(mentions("isn't valid JSON"));
+    CHECK(mentions("builtin:nope"));
+    CHECK(mentions("manifest entry"));
+    CHECK(packs.language("bad") != nullptr); // loads, without a grammar
+    CHECK(packs.language("worse") == nullptr);
+}
+
+TEST_CASE("background parses find folds, and the outline while it's wanted, on their thread")
+{
+    auto syntax = cm::Syntax::create(cm::cppLanguage());
+    REQUIRE(syntax);
+    cm::TextBuffer buffer("struct A {\n    int x;\n    int y;\n};\nint f()\n{\n    return 1;\n}\n");
+    std::mutex mutex;
+    std::vector<std::function<void()>> tasks;
+    syntax->setWantOutline(true);
+    syntax->startBackground(
+        buffer, [&](std::function<void()> task) { std::lock_guard lock(mutex); tasks.push_back(std::move(task)); }, [] {});
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (syntax->parsing() && std::chrono::steady_clock::now() < deadline) {
+        std::vector<std::function<void()>> run;
+        {
+            std::lock_guard lock(mutex);
+            run.swap(tasks);
+        }
+        for (auto& task : run)
+            task();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE_FALSE(syntax->parsing());
+    CHECK(syntax->folds() == std::vector<cm::FoldRange>{{0, 3}, {5, 7}});
+    CHECK(syntax->outlineFound());
+    std::vector<std::string> names;
+    for (const cm::OutlineItem& item : syntax->lastOutline())
+        names.push_back(item.name);
+    CHECK(names == std::vector<std::string>{"A", "x", "y", "f"});
+}
+
+TEST_CASE("a row map skips lines with no rows, as folds hide them")
+{
+    cm::RowMap rows;
+    rows.reset(10);
+    for (std::size_t line : {3, 4, 5})
+        rows.setRows(line, 0); // lines 2-6 folded: 3, 4 and 5 hidden
+    rows.setRows(8, 2);        // and line 8 wraps
+    CHECK(rows.totalRows() == 8);
+    CHECK(rows.rowOf(2) == 2);
+    CHECK(rows.rowOf(6) == 3);
+    CHECK(rows.lineAt(2) == 2);
+    CHECK(rows.lineAt(3) == 6); // the row after line 2's is line 6's, not a hidden line's
+    CHECK(rows.lineAt(5) == 8);
+    CHECK(rows.lineAt(6) == 8);
+    CHECK(rows.lineAt(7) == 9);
+}
+
+TEST_CASE("packs name language servers, found on PATH or in versioned install folders")
+{
+    const cm::LanguageServerDef* clangd = cm::packRegistry().serverFor("cpp");
+    REQUIRE(clangd);
+    CHECK(clangd->id == "clangd");
+    CHECK(clangd->command.front() == "clangd");
+    CHECK(cm::packRegistry().forFile("x.c")->lspLanguageId("x.c") == "c");
+    CHECK(cm::packRegistry().forFile("x.cpp")->lspLanguageId("x.cpp") == "cpp");
+
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    TempDir dir;
+    dir.write("tools/llvm-9/bin/codeman-test-server" + exe, "old");
+    dir.write("tools/llvm-12/bin/codeman-test-server" + exe, "new");
+    const std::string pattern = (dir.path / "tools/llvm-*/bin").generic_string();
+    dir.write("pack/codeman-extension.json", R"json({ "id": "srv", "languageServers": [{
+        "id": "test-server", "languages": ["ini"], "command": ["codeman-test-server", "--stdio"],
+        "find": ["codeman-test-server"],
+        "searchPaths": { "linux": [")json" + pattern + R"json("], "macos": [")json" + pattern + R"json("],
+                         "windows": [")json" + pattern + R"json("] } },
+        { "id": "broken" }] })json");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    const cm::LanguageServerDef* server = packs.serverFor("ini");
+    REQUIRE(server);
+    CHECK(server->command == std::vector<std::string>{"codeman-test-server", "--stdio"});
+    // Newest version first: llvm-12 before llvm-9
+    CHECK(cm::findServerProgram(*server) == (dir.path / "tools/llvm-12/bin" / ("codeman-test-server" + exe)).string());
+    // A configured path wins
+    const auto old = dir.path / "tools/llvm-9/bin" / ("codeman-test-server" + exe);
+    CHECK(cm::findServerProgram(*server, old.string()) == old.string());
+    CHECK(packs.server("broken") == nullptr);
+    CHECK_FALSE(packs.errors().empty());
+}

@@ -1,0 +1,103 @@
+{
+    "id": "cpp",
+    "name": "C and C++",
+    "version": "0.5.0",
+    "description": "C and C++: highlighting, folding and structure through tree-sitter, and clangd for diagnostics, hover and navigation.",
+    "languages": [
+        {
+            "id": "cpp",
+            "name": "C++",
+            "extensions": [".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".ixx", ".cppm", ".ino", ".cu", ".cuh", ".m", ".mm"],
+            "grammar": "builtin:cpp",
+            "queries": {
+                "highlights": [
+                    "queries/highlights-c.scm",
+                    "queries/highlights-cpp.scm"
+                ],
+                "folds": [
+                    "queries/folds.scm"
+                ],
+                "outline": [
+                    "queries/outline.scm"
+                ],
+                "indents": [
+                    "queries/indents.scm"
+                ]
+            },
+            "lineComment": "//",
+            "blockComment": [
+                "/*",
+                "*/"
+            ],
+            "brackets": "()[]{}",
+            "quotes": "\"'",
+            "languageIds": {
+                ".c": "c",
+                ".m": "objective-c",
+                ".mm": "objective-cpp",
+                ".cu": "cuda-cpp",
+                ".cuh": "cuda-cpp"
+            }
+        }
+    ],
+    "languageServers": [
+        {
+            "id": "clangd",
+            "name": "clangd",
+            "languages": [
+                "cpp"
+            ],
+            "command": [
+                "clangd",
+                "--background-index",
+                "--header-insertion=never",
+                "--log=error"
+            ],
+            "find": [
+                "clangd",
+                "clangd-21",
+                "clangd-20",
+                "clangd-19",
+                "clangd-18",
+                "clangd-17"
+            ],
+            "searchPaths": {
+                "linux": [
+                    "/usr/lib/llvm-*/bin"
+                ],
+                "macos": [
+                    "/opt/homebrew/opt/llvm/bin",
+                    "/usr/local/opt/llvm/bin",
+                    "/Library/Developer/CommandLineTools/usr/bin"
+                ],
+                "windows": [
+                    "C:/Program Files/LLVM/bin",
+                    "C:/Program Files (x86)/LLVM/bin"
+                ]
+            },
+            "compileCommandsArgument": "--compile-commands-dir={dir}",
+            "download": {
+                "version": "23.1.0",
+                "program": "clangd_23.1.0/bin/clangd",
+                "files": {
+                    "linux-x86_64": {
+                        "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-linux-23.1.0.zip",
+                        "sha256": "e53b1a96196095faedb7642cf64964f7fb9ad4a0c1f00dd2c172a3d9dcbafdfd",
+                        "size": 117949007
+                    },
+                    "macos": {
+                        "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-mac-23.1.0.zip",
+                        "sha256": "1082e6638223b785ca2daf0939f13afcd0bb95c84ee9a4bbaff4745365159253",
+                        "size": 100060151
+                    },
+                    "windows": {
+                        "url": "https://github.com/clangd/clangd/releases/download/23.1.0/clangd-windows-23.1.0.zip",
+                        "sha256": "23412a240756a162e7b98a282f36aa2a23a88db5ce16a0cbc4fef7253768c810",
+                        "size": 29690805
+                    }
+                }
+            },
+            "install": "Install clangd (Ubuntu: sudo apt install clangd. macOS: xcode-select --install, or brew install llvm. Windows: the LLVM installer), or set lsp.clangd.path."
+        }
+    ]
+}

@@ -1,0 +1,71 @@
+# First-party packs
+
+CodeMan's own language support, written as Tier 1 packs (see [docs/PLAN.md](../docs/PLAN.md)): a folder with a
+`codeman-extension.json` manifest and query files, and no code. They're built into the app. Packs of the same form in
+`<data folder>/extensions/` load at start and can add languages or replace these.
+
+The highlight and fold queries come from the grammars' own repositories, under the MIT license:
+
+- `cpp/queries/highlights-c.scm`: [tree-sitter-c](https://github.com/tree-sitter/tree-sitter-c) v0.24.1
+- `cpp/queries/highlights-cpp.scm`: [tree-sitter-cpp](https://github.com/tree-sitter/tree-sitter-cpp) v0.23.4
+- `cmake/queries/highlights.scm` and `folds.scm`: [tree-sitter-cmake](https://github.com/uyha/tree-sitter-cmake)
+  v0.7.6, with its two `#lua-match?` patterns rewritten as `#match?`
+
+The outline and indents queries, and the C++ folds, are CodeMan's own.
+
+## The manifest
+
+```json
+{
+    "id": "cpp", "name": "C and C++", "version": "0.1.0",
+    "languages": [{
+        "id": "cpp", "name": "C++",
+        "extensions": [".cpp", ".h"], "filenames": ["CMakeLists.txt"],
+        "grammar": "builtin:cpp",
+        "queries": { "highlights": ["queries/highlights.scm"], "folds": ["queries/folds.scm"], "outline": ["queries/outline.scm"] },
+        "lineComment": "//", "blockComment": ["/*", "*/"], "brackets": "()[]{}", "quotes": "\"'"
+    }]
+}
+```
+
+- `grammar`: `builtin:<name>` for one built into CodeMan (`cpp`, `cmake`), or
+  `{ "library": "grammars/libtree-sitter-x.so", "symbol": "tree_sitter_x" }` for a grammar built as a shared
+  library. The library's path is relative to the pack. On Windows it's a `.dll`, and on macOS a `.dylib`.
+- `queries`: each kind takes one or more files, joined in order.
+  - `highlights` uses tree-sitter's capture names (`@keyword`, `@function.call`, ...). Captures starting with `_`
+    are for predicates only.
+  - `folds` marks regions with `@fold`.
+  - `outline` marks items with `@item.<kind>`, their `@name` and an optional `@context`.
+  - `indents` places new lines, and lines re-indented with Ctrl+Alt+I. A line goes where the innermost node holding
+    it, and starting on an earlier line, puts it:
+    - `@indent`: the node's lines go one level in from the line it starts on. Several starting on one line count once.
+    - `@outdent`: a line starting with this goes back to the holding node's level (`}`, `else`).
+    - `@indent.open`: the node goes on after its last line (`case 1:`).
+    - `@indent.ignore`: lines inside it are left alone (comments, strings).
+
+    A line with a sibling before it on its own line lines up with that sibling instead, so a file's own style carries
+    on. Without an `indents` query, Enter keeps the line's indentation and adds a level after an opening bracket.
+- Predicates: `#eq?`, `#match?` (ECMAScript regular expressions), `#any-of?` and their `#not-` forms.
+- `languageIds` (optional): the LSP `languageId` for some extensions, where it isn't the language's `id`
+  (`{ ".c": "c" }`).
+
+## Language servers
+
+```json
+"languageServers": [{
+    "id": "clangd", "name": "clangd", "languages": ["cpp"],
+    "command": ["clangd", "--background-index"],
+    "find": ["clangd", "clangd-21"],
+    "searchPaths": { "linux": ["/usr/lib/llvm-*/bin"], "macos": ["/opt/homebrew/opt/llvm/bin"], "windows": ["C:/Program Files/LLVM/bin"] },
+    "initializationOptions": {}, "settings": {},
+    "install": "How to get it, shown when it isn't found"
+}]
+```
+
+- `command`: the program and its arguments. The program is found by:
+  1. the `lsp.<id>.path` setting;
+  2. the names in `find`, on PATH;
+  3. those names in `searchPaths` for this platform. A `*` in a folder matches any name, newest first.
+- `languages`: the language ids it serves. The last pack loaded wins a language.
+- `settings`: answers `workspace/configuration`, by section.
+- Users can add arguments with `lsp.<id>.args`, and turn a server off with `lsp.<id>.enabled`.

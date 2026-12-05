@@ -1,0 +1,26 @@
+<rml>
+<head>
+    <title>CodeMan spike</title>
+    <link type="text/rcss" href="tm://rcss/tm-tokens.rcss"/>
+    <link type="text/rcss" href="tm://rcss/tm-base.rcss"/>
+    <link type="text/rcss" href="tm://rcss/tm-components.rcss"/>
+    <link type="text/rcss" href="spike.rcss"/>
+</head>
+<body>
+    <div id="top" class="tm-glass"><div class="tm-noise"/>
+        <span class="tm-subtitle" id="title">CodeMan</span>
+        <span class="tm-caption tm-muted" id="file"/>
+        <div id="top-spacer"/>
+        <tm-badge id="lsp-badge" tone="neutral">No language server</tm-badge>
+    </div>
+    <div id="editor-frame" class="tm-surface">
+        <cm-editor id="editor" class="tm-numeric"/>
+    </div>
+    <div id="status">
+        <span class="tm-caption" id="status-caret"/>
+        <span class="tm-caption tm-muted" id="status-diagnostic"/>
+        <div id="status-spacer"/>
+        <span class="tm-caption tm-faint" id="status-timing"/>
+    </div>
+</body>
+</rml>

@@ -1,0 +1,1272 @@
+// codeman: the IDE.
+//
+//   codeman [folder]                       opens the folder, or the last project
+//   codeman --data-dir dir                 keeps settings and sessions in dir instead of the user's data folder
+//   codeman --screenshot out.png [folder]  renders one frame to a PNG and exits
+//   codeman --selftest [dir]               drives the app with SDL events, checks what happens, exits 0 if all pass
+//   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
+
+#include "Workbench.hpp"
+#include "core/Process.hpp"
+#include "core/Sha256.hpp"
+#include "core/Zip.hpp"
+#include "ext/Packs.hpp"
+#include "CodeCompletion.hpp"
+#include "Refactoring.hpp"
+
+#include "ui/EditorElement.hpp"
+
+#include <tmui/tmui.hpp>
+
+#include <RmlUi/Core.h>
+#include <RmlUi/Debugger.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <random>
+#include <string>
+#include <vector>
+
+TMUI_DECLARE_RESOURCES(codeman)
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Options {
+    std::string folder;
+    std::string dataDir;
+    std::string screenshot;
+    bool selftest = false;
+    bool bench = false;
+    std::size_t benchLines = 1'000'000;
+    std::string selftestDir;
+    bool light = false;
+};
+
+Options parseArgs(int argc, char** argv)
+{
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (arg == "--data-dir")
+            options.dataDir = next();
+        else if (arg == "--screenshot")
+            options.screenshot = next();
+        else if (arg == "--bench") {
+            options.bench = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                options.benchLines = std::stoul(next());
+        } else if (arg == "--light")
+            options.light = true;
+        else if (arg == "--selftest") {
+            options.selftest = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                options.selftestDir = next();
+        } else if (!arg.empty() && arg[0] != '-')
+            options.folder = arg;
+    }
+    return options;
+}
+
+fs::path userDataDir()
+{
+    char* path = SDL_GetPrefPath("CodeMan", "CodeMan");
+    fs::path dir = path ? fs::path(path) : fs::current_path() / ".codeman-data";
+    SDL_free(path);
+    return dir;
+}
+
+void writeFile(const fs::path& path, const std::string& text)
+{
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+std::string readFile(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// --- Self-test ---
+
+class SelfTest {
+public:
+    SelfTest(tmui::App& app, Rml::ElementDocument* document, cm::Workbench& workbench, fs::path project, std::string dir)
+        : app_(app), document_(document), bench_(workbench), project_(std::move(project)), dir_(std::move(dir))
+    {
+    }
+
+    int run()
+    {
+        using cm::EditorTab;
+        frames(3);
+        snap("welcome.png");
+        check("Starts on the welcome screen", visible("welcome") && !visible("workspace"));
+
+        check("Opens the project", bench_.openProject(project_));
+        frames(3);
+        check("The workspace replaces the welcome screen", !visible("welcome") && visible("workspace"));
+        const auto& rows = bench_.project().tree()->rows();
+        check("The tree lists the project without excluded folders", rows.size() == 4 && rows[1]->name == "src");
+
+        // Keyboard in the tree: down to src, open it, down to main.cpp, Enter opens it
+        bench_.project().focus();
+        frames(1);
+
+        key(SDLK_DOWN);
+        key(SDLK_RIGHT);
+        key(SDLK_DOWN);
+        key(SDLK_DOWN);
+        key(SDLK_RETURN);
+        frames(3);
+        EditorTab* tab = bench_.editors().active();
+        check("Arrows and Enter in the tree open a file", tab && tab->path.filename() == "main.cpp");
+        if (!tab)
+            std::printf("       tree focused: %d, selected: %s, rows: %zu\n", focused("project-tree"),
+                        bench_.project().selected().string().c_str(), bench_.project().tree()->rows().size());
+        check("The opened file's editor has focus", tab && tab->editor->IsPseudoClassSet("focus"));
+        if (!tab)
+            return finish();
+
+        text("// edited");
+        key(SDLK_RETURN);
+        frames(2);
+        check("Typing marks the tab changed", tab->dirty());
+        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_S); });
+        frames(1);
+        check("Ctrl+S saves", !tab->dirty() && readFile(project_ / "src/main.cpp").rfind("// edited\n", 0) == 0);
+        snap("project.png");
+
+        // Go to File
+        waitFor([&] { return !bench_.indexing(); }, 5000);
+        withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_N); });
+        frames(2);
+        check("Ctrl+Shift+N opens Go to File", bench_.quickOpen().isOpen() && bench_.quickOpen().title() == "Go to File");
+        text("readme");
+        frames(2);
+        const auto& found = bench_.quickOpen().items();
+        check("Go to File finds by fuzzy name", !found.empty() && found[0].text == "README.md");
+        snap("goto-file.png");
+        key(SDLK_RETURN);
+        frames(3);
+        tab = bench_.editors().active();
+        check("Enter opens the file found", !bench_.quickOpen().isOpen() && tab && tab->path.filename() == "README.md");
+
+        // Find Action
+        withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_A); });
+        frames(2);
+        text("split right");
+        frames(2);
+        check("Find Action finds Split Right",
+              !bench_.quickOpen().items().empty() && bench_.quickOpen().items()[0].text == "Split Right");
+        key(SDLK_RETURN);
+        frames(3);
+        check("Split Right makes a second group with the file in it",
+              bench_.editors().groupCount() == 2 && bench_.editors().activeGroup() == 1 &&
+                  bench_.editors().active()->path.filename() == "README.md");
+        snap("split.png");
+
+        // Double Shift
+        key(SDLK_LSHIFT);
+        key(SDLK_LSHIFT);
+        frames(2);
+        check("Double Shift opens Search Everywhere",
+              bench_.quickOpen().isOpen() && bench_.quickOpen().title() == "Search Everywhere");
+        snap("search-everywhere.png");
+        key(SDLK_ESCAPE);
+        frames(2);
+        check("Escape closes it", !bench_.quickOpen().isOpen());
+
+        // Alt+1: to the tree, then hide it
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_1); });
+        frames(1);
+        check("Alt+1 focuses the project tree", focused("project-tree"));
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_1); });
+        frames(1);
+        check("Alt+1 again hides it and goes back to the editor",
+              !bench_.projectVisible() && bench_.editors().active()->editor->IsPseudoClassSet("focus"));
+
+        // Changes made outside CodeMan
+        writeFile(project_ / "src/added.cpp", "// new\n");
+        writeFile(project_ / "src/main.cpp", "int main() { return 1; }\n");
+        const bool sawFile = waitFor([&] { return bench_.project().tree()->find(project_ / "src/added.cpp") != nullptr; }, 8000);
+        waitFor([&] {
+            cm::EditorTab* t = bench_.editors().find(project_ / "src/main.cpp");
+            return t && t->editor->buffer().text() == "int main() { return 1; }\n";
+        }, 3000);
+        check("A file made outside shows in the tree", sawFile);
+        waitFor([&] { return !bench_.indexing(); }, 5000);
+        const auto& files = bench_.index().files();
+        check("and in Go to File", std::find(files.begin(), files.end(), "src/added.cpp") != files.end());
+        EditorTab* mainTab = bench_.editors().find(project_ / "src/main.cpp");
+        check("An open file changed outside reloads",
+              mainTab && mainTab->editor->buffer().text() == "int main() { return 1; }\n");
+
+        // Session: close and open again
+        bench_.editors().active()->editor->setCaret(3);
+        bench_.closeProject();
+        frames(2);
+        check("Closing the project goes back to the welcome screen", visible("welcome"));
+        snap("welcome-recent.png");
+        bench_.openProject(project_);
+        frames(3);
+        check("Reopening restores both groups and their files",
+              bench_.editors().groupCount() == 2 && bench_.editors().tabs(0).size() == 1 &&
+                  bench_.editors().tabs(1).size() == 1);
+        check("and which file was active, and where the caret was",
+              bench_.editors().active() && bench_.editors().active()->path.filename() == "README.md" &&
+                  bench_.editors().active()->editor->caret() == 3);
+        check("and the hidden project tree", !bench_.projectVisible());
+
+        // Phase 2: editing commands, find, find in files
+        if (EditorTab* t = bench_.editors().active()) {
+            const std::size_t lines = t->editor->buffer().lineCount();
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_D); });
+            frames(1);
+            check("Ctrl+D duplicates the line", t->editor->buffer().lineCount() == lines + 1);
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            frames(1);
+            check("Ctrl+Z undoes it", t->editor->buffer().lineCount() == lines);
+
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_F); });
+            frames(2);
+            cm::FindBar& find = bench_.editors().findBar();
+            check("Ctrl+F opens the find bar", find.visible());
+            find.setQuery({.pattern = "e"});
+            frames(1);
+            check("and it counts matches", !find.summary().empty() && find.summary() != "No results");
+            snap("find.png");
+            key(SDLK_ESCAPE);
+            frames(1);
+            check("Escape closes it", !find.visible());
+        }
+        bench_.findInFiles().open(project_, "main", false);
+        frames(1);
+        waitFor([&] { return !bench_.findInFiles().searching(); }, 5000);
+        frames(1);
+        check("Find in Files finds matches", bench_.findInFiles().matchCount() > 0);
+        snap("find-in-files.png");
+        bench_.findInFiles().openInToolWindow();
+        frames(2);
+        check("and keeps them in the Find window", visible("bottom-panel") && bench_.findInFiles().toolRows() > 0);
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_3); });
+        frames(1);
+        check("Alt+3 hides the Find window", !visible("bottom-panel"));
+
+        // Closing a changed tab saves it
+        bench_.editors().focusActive();
+        text("Z");
+        frames(1);
+        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_F4); });
+        frames(2);
+        check("Ctrl+F4 closes the tab and saves it", readFile(project_ / "README.md").substr(0, 4) == "# HZ" ||
+                                                        readFile(project_ / "README.md").find('Z') != std::string::npos);
+        check("Closing a group's last tab removes the group", bench_.editors().groupCount() == 1);
+
+        // Phase 2.5: the tool-window bars, tooltips, moving windows, the layout across a restart
+        cm::ToolWindows& tools = bench_.toolWindows();
+        check("Project, Find and Notifications have buttons on the bars",
+              parentId(stripeButton("project")) == "stripe-left-top" && parentId(stripeButton("find")) == "stripe-left-bottom" &&
+                  parentId(stripeButton("notifications")) == "stripe-right-top");
+        click(stripeButton("notifications"));
+        frames(2);
+        check("Clicking a bar button opens its window", tools.visible("notifications") && visible("right-panel") &&
+                                                            stripeButton("notifications")->IsClassSet("cm-selected"));
+        click(stripeButton("notifications"));
+        frames(2);
+        check("and clicking it again hides it", !tools.visible("notifications") && !visible("right-panel"));
+        mouseMove(centre(stripeButton("project")));
+        Rml::Element* tooltip = document_->QuerySelector(".cm-tooltip");
+        waitFor([&] { return !tooltip->IsClassSet("cm-hidden"); }, 2000);
+        check("Hovering a button shows its name and shortcut",
+              !tooltip->IsClassSet("cm-hidden") && tooltip->GetInnerRML() == "Project   Alt+1");
+        drag(stripeButton("find"), centre(document_->GetElementById("stripe-right-top")));
+        frames(3);
+        check("Dragging a button to the other bar moves its window",
+              tools.dock("find") == cm::Dock::Right && parentId(stripeButton("find")) == "stripe-right-top");
+        check("and the drag didn't count as a click", !tools.visible("find"));
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_3); });
+        frames(2);
+        check("Alt+3 opens Find in its new place", tools.visible("find") && visible("right-panel") && !visible("bottom-panel"));
+        tools.moveTo("notifications", cm::Dock::Bottom);
+        tools.show("notifications", false);
+        tools.show("project", false);
+        tools.setSize(cm::Dock::Left, 333.f);
+        frames(2);
+        check("Move to puts a window in another panel", visible("bottom-panel") && parentId(stripeButton("notifications")) == "stripe-left-bottom");
+        snap("islands.png");
+        bench_.closeProject();
+        frames(2);
+        bench_.openProject(project_);
+        frames(3);
+        check("The layout survives closing and reopening the project",
+              tools.dock("find") == cm::Dock::Right && tools.dock("notifications") == cm::Dock::Bottom &&
+                  tools.visible("project") && tools.visible("notifications") && int(tools.size(cm::Dock::Left)) == 333);
+        tools.spec("project")->setView("Open Files");
+        frames(2);
+        Rml::Element* openFiles = document_->GetElementById("open-files");
+        check("The Project window's Open Files view lists the open files",
+              visible("open-files") && !visible("project-tree") && openFiles->GetNumChildren() == int(bench_.editors().tabs(0).size()));
+        tools.spec("project")->setView("Project");
+        frames(1);
+        click(document_->GetElementById("main-menu-button"));
+        frames(2);
+        snap("main-menu.png");
+        key(SDLK_ESCAPE);
+        frames(1);
+        bench_.settings().set("workbench.compact", true);
+        frames(2);
+        check("workbench.compact turns the gaps and corners off", document_->IsClassSet("cm-compact"));
+        snap("compact.png");
+        bench_.settings().set("workbench.compact", false);
+        frames(1);
+
+        // Phase 3: language packs, folding and the Structure window
+        writeFile(project_ / "src/shapes.cpp", "#include <vector>\n"                // 0
+                                               "namespace shapes {\n"              // 1
+                                               "struct Point {\n"                  // 2
+                                               "    int x = 0;\n"                  // 3
+                                               "    int y = 0;\n"                  // 4
+                                               "};\n"                              // 5
+                                               "double area(const Point& p)\n"     // 6
+                                               "{\n"                               // 7
+                                               "    double a = p.x;\n"             // 8
+                                               "    a *= p.y;\n"                   // 9
+                                               "    return a;\n"                   // 10
+                                               "}\n"                               // 11
+                                               "} // namespace shapes\n");         // 12
+        bench_.openAt(project_ / "src/shapes.cpp", 0, 0);
+        frames(2);
+        tab = bench_.editors().active();
+        cm::EditorElement* shapes = tab ? tab->editor : nullptr;
+        const bool parsed = shapes && waitFor([&] { return !shapes->foldRegions().empty(); }, 3000);
+        check("A C++ file gets fold regions from the cpp pack", parsed && tab->language == "C++");
+        if (shapes) {
+            const std::size_t before = shapes->rowCount();
+            shapes->setCaret(tab->editor->buffer().lineStart(9));
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_MINUS); });
+            frames(1);
+            check("Ctrl+- collapses the block around the caret",
+                  shapes->collapsedFolds().size() == 1 && shapes->collapsedFolds()[0] == cm::FoldRange{7, 11} &&
+                      shapes->rowCount() == before - 3 && shapes->caretLine() == 7);
+            snap("folded.png");
+            text("x");
+            frames(1);
+            check("Typing on a collapsed region's first line keeps it collapsed", shapes->collapsedFolds().size() == 1);
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_EQUALS); });
+            frames(1);
+            check("Ctrl+= expands it", shapes->collapsedFolds().empty() && shapes->rowCount() == before);
+            withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_MINUS); });
+            frames(1);
+            check("Collapse All folds every region", shapes->collapsedFolds().size() == shapes->foldRegions().size() &&
+                                                         shapes->rowCount() < before);
+            shapes->setCaret(tab->editor->buffer().lineStart(4));
+            frames(1);
+            check("Moving the caret into a collapsed region opens it", !shapes->lineHidden(4));
+            shapes->expandAll();
+            frames(1);
+        }
+
+        // Structure: Alt+7
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_7); });
+        frames(2);
+        cm::StructureView& structure = bench_.structure();
+        std::string outline;
+        for (const cm::OutlineItem& item : structure.items())
+            outline += item.name + "/" + std::to_string(item.depth) + " ";
+        check("Alt+7 shows the file's structure", tools.visible("structure") && visible("left-panel") &&
+                                                      outline == "shapes/0 Point/1 x/2 y/2 area/1 ");
+        if (outline != "shapes/0 Point/1 x/2 y/2 area/1 ")
+            std::printf("       outline: %s\n", outline.c_str());
+        Rml::Element* list = document_->GetElementById("structure");
+        if (list && list->GetNumChildren() >= 5 && shapes) {
+            click(list->GetChild(4)); // area
+            frames(2);
+            check("Clicking an item goes to it", shapes->caretLine() == 6 && structure.selected() == 4);
+            shapes->setCaret(tab->editor->buffer().lineStart(3) + 6);
+            frames(2);
+            check("The item at the caret is selected", structure.selected() == 2);
+        } else {
+            check("Clicking an item goes to it", false);
+            check("The item at the caret is selected", false);
+        }
+        snap("structure.png");
+
+        // CMake
+        writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\nproject(demo CXX)\n"
+                                               "add_executable(demo src/main.cpp)\n");
+        bench_.openAt(project_ / "CMakeLists.txt", 0, 0);
+        frames(2);
+        tab = bench_.editors().active();
+        waitFor([&] { return structure.itemCount() == 2; }, 3000);
+        check("CMakeLists.txt is CMake, with its targets in Structure",
+              tab && tab->language == "CMake" && tab->editor->syntax() && structure.itemCount() == 2);
+        tools.hide("structure");
+        frames(1);
+
+        // Indentation from the cmake pack's indents query
+        if (tab && tab->language == "CMake" && tab->editor->syntax()) {
+            cm::EditorElement* e = tab->editor;
+            auto settle = [&] { return waitFor([&] { return e->syntax()->hasTree() && !e->syntax()->parsing(); }, 3000); };
+            e->setCaret(e->buffer().length());
+            e->focusEditor();
+            text("if(WIN32)");
+            key(SDLK_RETURN);
+            text("endif()");
+            const std::size_t ifLine = e->caretLine() - 1;
+            e->setCaret(e->buffer().lineEnd(ifLine));
+            settle();
+            key(SDLK_RETURN);
+            text("message(hi)");
+            check("Enter inside an if() block goes one level in", e->buffer().lineText(ifLine + 1) == "    message(hi)");
+            // Reformat Code without a language server fixes the indentation
+            e->run([&](cm::EditModel& m) { m.apply({{m.buffer().lineStart(ifLine + 1), m.buffer().lineStart(ifLine + 1) + 4, ""}}); });
+            settle();
+            withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_L); });
+            check("Ctrl+Alt+L indents a CMake file", e->buffer().lineText(ifLine + 1) == "    message(hi)");
+            for (int i = 0; i < 20 && tab->dirty(); ++i)
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            check("Undo takes it all back", !tab->dirty());
+        }
+
+        // Phase 3: clangd, when it's installed
+        const cm::LanguageServerDef* clangd = cm::packRegistry().server("clangd");
+        if (!clangd || cm::findServerProgram(*clangd).empty()) {
+            std::printf("[skip] clangd isn't installed, so the language server checks didn't run\n");
+        } else {
+            const fs::path demo = project_ / "src/lsp_demo.cpp";
+            writeFile(demo, "struct Point { int x; };\n"      // 0
+                            "int area(const Point& p)\n"      // 1
+                            "{\n"                             // 2
+                            "    return p.x;\n"               // 3
+                            "}\n"                             // 4
+                            "int main()\n"                    // 5
+                            "{\n"                             // 6
+                            "    Point p{2};\n"               // 7
+                            "    int a = area(p);\n"          // 8
+                            "    return a + missing;\n"       // 9
+                            "}\n");
+            bench_.openAt(demo, 0, 0);
+            frames(2);
+            cm::EditorTab* lspTab = bench_.editors().find(demo);
+            auto& servers = bench_.languageServers();
+            const bool reported = waitFor([&] { return servers.diagnostics().count(demo) != 0; }, 30000);
+            const std::string firstMessage = reported ? servers.diagnostics().at(demo)[0].message : "";
+            check("clangd reports an error, in the editor and in Problems",
+                  reported && firstMessage.find("missing") != std::string::npos && lspTab &&
+                      !lspTab->editor->diagnostics().empty() && bench_.problems().errors() >= 1);
+            if (!reported)
+                std::printf("       servers: %zu, first: %s\n", servers.statuses().size(),
+                            servers.statuses().empty() ? "" : servers.statuses()[0].detail.c_str());
+            tools.show("problems", false);
+            frames(2);
+            snap("problems.png");
+            if (lspTab) {
+                const std::string source = lspTab->editor->buffer().text();
+                lspTab->editor->setCaret(source.find("area(p)") + 1);
+                lspTab->editor->focusEditor();
+                frames(1);
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Q); });
+                waitFor([&] { return bench_.insight().hoverVisible(); }, 15000);
+                check("Ctrl+Q shows clangd's documentation for the name at the caret",
+                      bench_.insight().hoverVisible() && bench_.insight().hoverText().find("area") != std::string::npos);
+                snap("hover.png");
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_B); });
+                check("Ctrl+B goes to the definition", waitFor([&] { return lspTab->editor->caretLine() == 1; }, 15000) &&
+                                                           !bench_.insight().hoverVisible());
+                withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LALT, [&] { key(SDLK_LEFT); });
+                frames(1);
+                check("Ctrl+Alt+Left comes back", lspTab->editor->caretLine() == 8);
+
+                // Fixing the error, as typed: the edit goes over as an incremental change
+                const std::size_t at = lspTab->editor->buffer().text().find("missing");
+                lspTab->editor->select(at, at + 7);
+                text("0");
+                check("Fixing it clears the error", waitFor([&] { return servers.diagnostics().count(demo) == 0; }, 30000) &&
+                                                       lspTab->editor->diagnostics().empty() && bench_.problems().errors() == 0);
+                // Restarting brings it back up, with the file open again
+                bench_.commands().run("lsp.restart");
+                frames(1);
+                const bool back = waitFor([&] {
+                    for (const auto& st : servers.statuses())
+                        if (st.state == cm::LanguageServers::State::Ready && st.openFiles >= 1)
+                            return true;
+                    return false;
+                }, 30000);
+                check("Restart Language Server starts clangd again", back);
+
+                // Completion: typing a name pops it up; Enter inserts the call, with its parameter selected
+                cm::CodeCompletion& completion = bench_.completion();
+                cm::EditorElement* ed = lspTab->editor;
+                ed->setCaret(ed->buffer().lineEnd(8));
+                ed->focusEditor();
+                frames(1);
+                key(SDLK_RETURN);
+                text("ar");
+                const bool popped = waitFor([&] { return completion.visible() && !completion.shownLabels().empty(); }, 20000);
+                const auto labels = completion.shownLabels();
+                check("Typing a name pops up clangd's completions", popped && labels[0].rfind("area", 0) == 0);
+                if (!labels.empty())
+                    std::printf("       first: %s (%zu shown)\n", labels[0].c_str(), labels.size());
+                snap("completion.png");
+                key(SDLK_RETURN);
+                frames(1);
+                auto lineOf = [&](std::size_t line) { return ed->buffer().lineText(line); };
+                auto selected = [&] {
+                    const cm::Selection& s = ed->model().primary();
+                    return ed->buffer().text(s.from(), s.to() - s.from());
+                };
+                check("Enter inserts the call, with its parameter selected",
+                      !completion.visible() && lineOf(9) == "    area(const Point &p)" && selected() == "const Point &p");
+                if (lineOf(9) != "    area(const Point &p)")
+                    std::printf("       line: '%s', selected '%s'\n", lineOf(9).c_str(), selected().c_str());
+                const bool info = waitFor([&] { return completion.signatureVisible(); }, 15000);
+                check("Parameter info shows the call's signature, with the parameter marked",
+                      info && completion.signatureText().find("[const Point &p]") != std::string::npos);
+                if (info)
+                    std::printf("       signature: %s\n", completion.signatureText().c_str());
+                snap("parameter-info.png");
+                text("p");
+                key(SDLK_TAB);
+                text(";");
+                frames(1);
+                check("Typing over the parameter and pressing Tab leaves the call", lineOf(9) == "    area(p);");
+                if (lineOf(9) != "    area(p);")
+                    std::printf("       line: '%s'\n", lineOf(9).c_str());
+                // After "." the members
+                key(SDLK_RETURN);
+                text("p.");
+                const bool members = waitFor([&] { return completion.visible(); }, 20000);
+                const auto memberLabels = completion.shownLabels();
+                check("After \".\" it offers the members", members && !memberLabels.empty() && memberLabels[0] == "x");
+                key(SDLK_ESCAPE);
+                frames(1);
+                check("Escape closes it", !completion.visible());
+                text("x;");
+                frames(1);
+                check("Parameter info closes outside the call", waitFor([&] { return !completion.signatureVisible(); }, 5000));
+
+                // Find Usages: Alt+F7 on the function's name
+                cm::Refactoring& refactor = bench_.refactoring();
+                auto now = [&] { return ed->buffer().text(); };
+                auto count = [&](const std::string& needle) {
+                    std::size_t n = 0;
+                    const std::string all = now();
+                    for (std::size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1))
+                        ++n;
+                    return n;
+                };
+                ed->setCaret(now().find("area(const") + 1);
+                frames(1);
+                withModifier(SDL_KMOD_LALT, [&] { key(SDLK_F7); });
+                const bool usages = waitFor([&] { return !refactor.busy() && bench_.findInFiles().toolRows() > 0; }, 15000);
+                // The file's row, then the definition and two calls
+                check("Alt+F7 lists the usages in the Find window", usages && tools.visible("find") &&
+                                                                       bench_.findInFiles().toolRows() == 4);
+                if (usages)
+                    std::printf("       rows: %zu\n", bench_.findInFiles().toolRows());
+                snap("usages.png");
+                tools.hide("find");
+
+                // Rename: everywhere, as one undo step
+                refactor.renameTo(*lspTab, now().find("area(const") + 1, "surface");
+                check("Rename changes the definition and every call",
+                      waitFor([&] { return !refactor.busy() && count("surface") == 3; }, 15000) && count("area") == 0);
+                ed->focusEditor();
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+                frames(1);
+                check("One Ctrl+Z undoes the rename", count("area") == 3 && count("surface") == 0);
+
+                // A quick fix from clangd: removing shapes.cpp's unused #include
+                const fs::path shapesFile = project_ / "src/shapes.cpp";
+                bench_.openAt(shapesFile, 0, 0);
+                frames(2);
+                cm::EditorTab* shapesTab = bench_.editors().find(shapesFile);
+                const bool unused = waitFor([&] {
+                    const auto& all = servers.diagnostics();
+                    const auto it = all.find(shapesFile);
+                    return it != all.end() && !it->second.empty();
+                }, 30000);
+                std::vector<cm::CodeAction> actions;
+                bool answered = false;
+                if (shapesTab) {
+                    shapesTab->editor->setCaret(3);
+                    refactor.requestActions(*shapesTab, [&](std::vector<cm::CodeAction> list) {
+                        actions = std::move(list);
+                        answered = true;
+                    });
+                }
+                waitFor([&] { return answered; }, 15000);
+                const bool fixOffered = !actions.empty() && actions[0].kind == "quickfix";
+                check("Alt+Enter offers clangd's fix for the problem on the line first", unused && fixOffered);
+                if (!actions.empty())
+                    std::printf("       first action: %s (%s)\n", actions[0].title.c_str(), actions[0].kind.c_str());
+                const std::string firstLine = shapesTab ? shapesTab->editor->buffer().lineText(0) : "";
+                bench_.commands().run("code.showActions");
+                waitFor([&] { return !refactor.busy(); }, 15000);
+                frames(2);
+                snap("actions.png");
+                key(SDLK_ESCAPE);
+                frames(1);
+                if (fixOffered && shapesTab)
+                    refactor.runAction(*shapesTab, actions[0]);
+                frames(1);
+                check("Choosing it fixes the code", shapesTab && firstLine.find("#include") == 0 &&
+                                                        shapesTab->editor->buffer().text().find("#include <vector>") == std::string::npos);
+                if (shapesTab) {
+                    shapesTab->editor->focusEditor();
+                    withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+                }
+                bench_.openAt(demo, 0, 0);
+                frames(2);
+                ed->focusEditor();
+
+                // Reformat Code: clang-format's default style
+                ed->setCaret(ed->buffer().length());
+                text("int   messy (  ){return 1;}\n");
+                withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LALT, [&] { key(SDLK_L); });
+                check("Ctrl+Alt+L reformats the file",
+                      waitFor([&] { return !refactor.busy() && now().find("int messy() { return 1; }") != std::string::npos; },
+                              15000));
+                if (now().find("int messy() { return 1; }") == std::string::npos)
+                    std::printf("       text:\n%s\n", now().c_str());
+
+                // Switch Header/Source
+                writeFile(project_ / "src/lsp_demo.h", "struct Point;\nint area(const Point& p);\n");
+                bench_.commands().run("navigate.switchHeaderSource");
+                check("Switch Header/Source opens the header",
+                      waitFor([&] {
+                          const cm::EditorTab* active = bench_.editors().active();
+                          return !refactor.busy() && active && active->path.filename() == "lsp_demo.h";
+                      }, 15000));
+                // A server's edit can't write outside the project unseen
+                {
+                    const fs::path outside = project_.parent_path() / "codeman-outside.h";
+                    writeFile(outside, "int x;\n");
+                    const nlohmann::json edit = {
+                        {"changes", {{cm::LspClient::fileUri(outside.string()),
+                                      nlohmann::json::array({{{"range", {{"start", {{"line", 0}, {"character", 4}}},
+                                                                         {"end", {{"line", 0}, {"character", 5}}}}},
+                                                              {"newText", "y"}}})}}}};
+                    const auto applied = refactor.applyWorkspaceEdit(edit, true);
+                    check("Edits to files outside the project are refused", !applied.ok && readFile(outside) == "int x;\n");
+                    fs::remove(outside);
+                }
+                bench_.commands().run("navigate.switchHeaderSource");
+                waitFor([&] {
+                    const cm::EditorTab* active = bench_.editors().active();
+                    return !refactor.busy() && active && active->path == demo;
+                }, 15000);
+
+                // Semantic highlighting: clangd says which names are parameters
+                const std::size_t param = now().find("&p)") + 1; // clang-format made it "const Point &p"
+                auto spanAt = [&](std::size_t offset) -> std::string {
+                    for (const auto& span : ed->semanticTokens())
+                        if (span.start <= offset && offset < span.end)
+                            return ed->semanticKinds()[span.kind];
+                    return "";
+                };
+                check("clangd's semantic tokens mark a parameter as one",
+                      waitFor([&] { return spanAt(param) == "variable.parameter"; }, 20000));
+                if (spanAt(param) != "variable.parameter")
+                    std::printf("       at the parameter: '%s' (%zu spans)\n", spanAt(param).c_str(), ed->semanticTokens().size());
+
+                // Inlay hints: the type auto deduces, drawn after the name, pushing the rest along
+                ed->setCaret(ed->buffer().lineEnd(7));
+                ed->focusEditor();
+                key(SDLK_RETURN);
+                text("auto q = area(p);");
+                key(SDLK_ESCAPE);
+                const std::size_t q = now().find("auto q") + 6;
+                auto hintAt = [&](std::size_t offset) -> std::string {
+                    for (const auto& h : ed->inlayHints())
+                        if (h.offset == offset)
+                            return h.label;
+                    return "";
+                };
+                const bool hinted = waitFor([&] { return hintAt(q).find("int") != std::string::npos; }, 20000);
+                frames(2);
+                const float cell = ed->pointOf(q).x - ed->pointOf(q - 1).x;
+                const float gap = ed->pointOf(q + 1).x - ed->pointOf(q).x;
+                check("Inlay hints show the type auto deduces, and the text after it moves along",
+                      hinted && cell > 0 && gap > cell * 3);
+                if (!hinted)
+                    std::printf("       %zu hints\n", ed->inlayHints().size());
+                snap("inlay-hints.png");
+                bench_.settings().set("editor.inlayHints", false);
+                frames(2);
+                check("Turning editor.inlayHints off takes them away", ed->inlayHints().empty() &&
+                                                                          ed->pointOf(q + 1).x - ed->pointOf(q).x == cell);
+                bench_.settings().set("editor.inlayHints", true);
+                frames(1);
+
+                // Call hierarchy. A caller with a name of its own: clangd takes the two main()s in the project for one
+                auto& hierarchy = bench_.hierarchy();
+                auto rowNames = [&] {
+                    std::string out;
+                    for (const auto& row : hierarchy.rows())
+                        out += row.name + "/" + std::to_string(row.depth) + " ";
+                    return out;
+                };
+                ed->setCaret(ed->buffer().length());
+                ed->focusEditor();
+                text("\nint twice() { Point t{3}; return area(t) + area(t); }\n");
+                key(SDLK_ESCAPE);
+                ed->setCaret(now().find("area(const") + 1);
+                frames(1);
+                // Callers come from clangd's index, which catches up with the edit: Ctrl+Alt+H until twice is there
+                bool callers = false;
+                for (int attempt = 0; attempt < 10 && !callers; ++attempt) {
+                    withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_H); });
+                    callers = waitFor([&] { return !hierarchy.busy() && rowNames().find("twice/1") != std::string::npos; }, 2000);
+                }
+                check("Ctrl+Alt+H shows the function's callers in the Hierarchy window",
+                      callers && tools.visible("hierarchy") && hierarchy.modeName() == "Callers" &&
+                          rowNames().rfind("area/0 ", 0) == 0 && rowNames().find("main/1") != std::string::npos);
+                if (!callers)
+                    std::printf("       rows: '%s', status: %s\n", rowNames().c_str(), hierarchy.status().c_str());
+                snap("call-hierarchy.png");
+                int twiceRow = -1;
+                for (std::size_t i = 0; i < hierarchy.rows().size(); ++i)
+                    if (hierarchy.rows()[i].name == "twice")
+                        twiceRow = int(i);
+                hierarchy.activate(twiceRow);
+                frames(1);
+                check("A caller's row goes to its call", bench_.editors().active() == lspTab &&
+                                                             ed->buffer().lineText(ed->caretLine()).find("area(t)") != std::string::npos);
+
+                // Callees: area calls nothing; twice calls area (twice, which is one row). Ctrl+Alt+H keeps the mode
+                hierarchy.setMode("Callees");
+                const bool none = waitFor([&] { return !hierarchy.busy() && !hierarchy.rows().empty() &&
+                                                       hierarchy.rows()[0].expanded; }, 20000);
+                check("Callees of a function that calls nothing is just the function", none && rowNames() == "area/0 ");
+                ed->setCaret(now().find("int twice") + 5);
+                ed->focusEditor();
+                frames(1);
+                withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_H); });
+                const bool callees = waitFor([&] { return !hierarchy.busy() && rowNames() == "twice/0 area/1 "; }, 20000);
+                check("Callees lists what the function calls", callees && hierarchy.modeName() == "Callees");
+                if (!callees)
+                    std::printf("       rows: '%s'\n", rowNames().c_str());
+                hierarchy.setMode("Callers");
+
+                // Type hierarchy: a struct derived from Point
+                ed->setCaret(ed->buffer().length());
+                ed->focusEditor();
+                text("struct Square : Point { int y; };\n");
+                key(SDLK_ESCAPE);
+                ed->setCaret(now().find("struct Point") + 8);
+                ed->focusEditor();
+                frames(1);
+                // clangd must have seen the edit: Ctrl+H until Square shows up
+                bool subtypes = false;
+                for (int attempt = 0; attempt < 10 && !subtypes; ++attempt) {
+                    withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_H); });
+                    subtypes = waitFor([&] { return !hierarchy.busy() && rowNames() == "Point/0 Square/1 "; }, 2000);
+                }
+                check("Ctrl+H shows the type's subtypes", subtypes && hierarchy.modeName() == "Subtypes");
+                if (!subtypes)
+                    std::printf("       rows: '%s', status: %s\n", rowNames().c_str(), hierarchy.status().c_str());
+                hierarchy.setMode("Supertypes");
+                check("Supertypes of a type with no base shows just the type",
+                      waitFor([&] { return !hierarchy.busy() && rowNames() == "Point/0 " && hierarchy.rows()[0].expanded; }, 20000));
+                tools.hide("hierarchy");
+                frames(1);
+            }
+            tools.hide("problems");
+            frames(1);
+        }
+
+#ifndef _WIN32
+        // Downloading a language server: a stand-in pack whose server comes as a zip, from a file:// URL
+        {
+            const fs::path archive = project_.parent_path() / "fakels-1.0.zip";
+            cm::writeZip(archive, {{"fakels-1.0/bin/fakels", "#!/bin/sh\nexec cat >/dev/null\n"}});
+            const std::string sum = cm::sha256File(archive).value_or("");
+            const std::string manifest = R"({ "id": "selftest", "name": "Self-test", "version": "1",
+                "languages": [{ "id": "fakelang", "name": "Fake", "extensions": [".fake"] }],
+                "languageServers": [{ "id": "fakels", "name": "FakeLS", "languages": ["fakelang"],
+                    "command": ["codeman-selftest-fakels"],
+                    "download": { "version": "1.0", "program": "fakels-1.0/bin/fakels",
+                        "files": { ")" + cm::platformKeys().back() + R"(": { "url": ")" +
+                                         cm::LspClient::fileUri(archive.string()) + R"(", "sha256": ")" + sum +
+                                         R"(", "size": )" + std::to_string(fs::file_size(archive)) + "}}}}]}";
+            cm::packRegistry().addPack(manifest, [](const std::string&) { return std::nullopt; }, "self-test");
+            const fs::path fake = project_ / "notes.fake";
+            writeFile(fake, "hello\n");
+            bench_.openAt(fake, 0, 0);
+            frames(2);
+            auto& servers = bench_.languageServers();
+            auto stateOf = [&] {
+                for (const auto& s : servers.statuses())
+                    if (s.id == "fakels")
+                        return s.state;
+                return cm::LanguageServers::State::Stopped;
+            };
+            check("A missing server with a download is offered", stateOf() == cm::LanguageServers::State::Missing &&
+                                                                     servers.downloadable("fakels") == "FakeLS 1.0 (0 MB)" &&
+                                                                     bench_.commands().isEnabled("lsp.downloadServer"));
+            bench_.commands().run("lsp.downloadServer");
+            const bool started = stateOf() == cm::LanguageServers::State::Downloading &&
+                                 waitFor([&] { return !servers.downloading("fakels"); }, 15000);
+            const fs::path installed = cm::serverInstallRoot() / "fakels/1.0/fakels-1.0/bin/fakels";
+            check("Download Language Server installs it and starts it",
+                  started && fs::is_regular_file(installed) && stateOf() == cm::LanguageServers::State::Starting);
+            if (!started || stateOf() != cm::LanguageServers::State::Starting)
+                std::printf("       state %d, installed %d\n", int(stateOf()), int(fs::is_regular_file(installed)));
+            servers.stop("fakels");
+            bench_.commands().run("editor.close");
+            frames(1);
+        }
+#endif
+
+        // Phase 4: the project as CMake sees it, when cmake is installed
+        if (cm::findOnPath("cmake").empty()) {
+            std::printf("[skip] cmake isn't installed, so the CMake checks didn't run\n");
+        } else {
+            auto& cmake = bench_.cmake();
+            const fs::path build = project_ / "cmake-build-debug";
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\n");
+            check("A CMake project isn't configured until it's trusted",
+                  cmake.active() && cmake.state() == cm::CMakeProjects::State::Untrusted && !fs::exists(build) &&
+                      cmake.profile() && cmake.profile()->name == "Debug");
+            bench_.commands().run("cmake.reload");
+            const bool configured = waitFor([&] { return !cmake.busy(); }, 60000);
+            const cm::CMakeTarget* demo = cmake.model().target("demo");
+            check("Reload CMake Project configures it, and its targets come from the File API",
+                  configured && cmake.state() == cm::CMakeProjects::State::Ready && demo && demo->type == "EXECUTABLE" &&
+                      demo->sources == std::vector<fs::path>{project_ / "src/main.cpp"} && cmake.trusted());
+            if (cmake.state() != cm::CMakeProjects::State::Ready)
+                std::printf("       %s\n", cmake.output().c_str());
+            check("Its output is in the CMake window", tools.visible("cmake") &&
+                                                           bench_.cmakeView().lineCount() > 3 &&
+                                                           cmake.output().find("Found 1 target") != std::string::npos);
+            check("Language servers are pointed at its compile_commands.json",
+                  fs::is_regular_file(build / "compile_commands.json") &&
+                      bench_.languageServers().compileCommandsDir() == build);
+            if (const cm::LanguageServerDef* clangd = cm::packRegistry().server("clangd");
+                clangd && !cm::findServerProgram(*clangd).empty()) {
+                bench_.openAt(project_ / "src/main.cpp", 0, 0);
+                frames(2);
+                const std::string wanted = "--compile-commands-dir=" + build.string();
+                const bool given = waitFor([&] {
+                    for (const auto& s : bench_.languageServers().statuses())
+                        if (s.id == "clangd" && std::find(s.command.begin(), s.command.end(), wanted) != s.command.end())
+                            return true;
+                    return false;
+                }, 15000);
+                check("clangd starts with --compile-commands-dir for the build folder", given);
+                bench_.commands().run("editor.close");
+                frames(1);
+            }
+
+            // Editing CMakeLists.txt configures it again, through the file watcher
+            const int runs = cmake.runs();
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\nadd_library(shapes STATIC src/shapes.cpp)\n");
+            const bool again = waitFor([&] { return cmake.runs() > runs && !cmake.busy(); }, 60000);
+            check("Changing CMakeLists.txt reconfigures, and the new target shows",
+                  again && cmake.model().target("shapes") && cmake.model().targets.front().name == "demo");
+
+            // A broken CMakeLists.txt: said, and the last good model stays
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/nowhere.cpp)\n");
+            const int before = cmake.runs();
+            bench_.commands().run("cmake.reload");
+            waitFor([&] { return cmake.runs() > before && !cmake.busy(); }, 60000);
+            check("A CMake error fails the configure and keeps the last model",
+                  cmake.state() == cm::CMakeProjects::State::Failed && cmake.model().target("shapes") &&
+                      cmake.output().find("CMake Error") != std::string::npos);
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\n");
+            const int fixed = cmake.runs();
+            bench_.commands().run("cmake.reload");
+            waitFor([&] { return cmake.runs() > fixed && !cmake.busy(); }, 60000);
+            const cm::Session saved = bench_.currentSession();
+            check("The session keeps the trust and the profile",
+                  cmake.state() == cm::CMakeProjects::State::Ready && saved.trusted && saved.cmakeProfile == "Debug");
+            tools.hide("cmake");
+            frames(1);
+        }
+
+        // Settings apply as they change
+        bench_.settings().set("theme.dark", false);
+        frames(2);
+        check("A setting changes the theme", !app_.theme().settings().dark);
+        snap("light.png");
+        tools.moveTo("find", cm::Dock::Bottom);
+        tools.show("project", false);
+        frames(2);
+        snap("islands-light.png");
+        bench_.settings().set("theme.dark", true);
+        frames(1);
+
+        return finish();
+    }
+
+private:
+    int finish()
+    {
+        std::printf("\n%d of %d checks passed\n", passed_, total_);
+        return passed_ == total_ ? 0 : 1;
+    }
+
+    void check(const char* name, bool ok)
+    {
+        ++total_;
+        passed_ += ok ? 1 : 0;
+        std::printf("[%s] %s\n", ok ? "pass" : "FAIL", name);
+    }
+
+    bool visible(const char* id)
+    {
+        Rml::Element* element = document_->GetElementById(id);
+        return element && !element->IsClassSet("cm-hidden");
+    }
+
+    bool focused(const char* id)
+    {
+        Rml::Element* element = document_->GetElementById(id);
+        return element && element->IsPseudoClassSet("focus");
+    }
+
+    void frames(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            app_.frame({.wait = false, .forceRender = true});
+            bench_.afterFrame();
+        }
+    }
+
+    bool waitFor(const std::function<bool()>& done, int ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            frames(1);
+            SDL_Delay(10);
+        }
+        return done();
+    }
+
+    void snap(const char* name)
+    {
+        if (dir_.empty())
+            return;
+        app_.frame({.wait = false, .forceRender = true, .screenshot = (fs::path(dir_) / name).string()});
+    }
+
+    SDL_Window* window() const { return app_.window().sdlWindow(); }
+
+    Rml::Element* stripeButton(const char* tool)
+    {
+        for (const char* group : {"stripe-left-top", "stripe-left-bottom", "stripe-right-top"}) {
+            Rml::Element* g = document_->GetElementById(group);
+            for (int i = 0; i < g->GetNumChildren(); ++i)
+                if (const Rml::Variant* id = g->GetChild(i)->GetAttribute("data-tool"); id && id->Get<Rml::String>() == tool)
+                    return g->GetChild(i);
+        }
+        return nullptr;
+    }
+    static std::string parentId(Rml::Element* element)
+    {
+        return element && element->GetParentNode() ? element->GetParentNode()->GetId() : "";
+    }
+    static Rml::Vector2f centre(Rml::Element* element)
+    {
+        return element->GetAbsoluteOffset(Rml::BoxArea::Border) + element->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+    }
+    // The mouse, in the document's pixels; SDL takes window points
+    void mouseMove(Rml::Vector2f at)
+    {
+        mouse_ = at / SDL_GetWindowPixelDensity(window());
+        SDL_Event event{};
+        event.type = SDL_EVENT_MOUSE_MOTION;
+        event.motion.windowID = SDL_GetWindowID(window());
+        event.motion.x = mouse_.x;
+        event.motion.y = mouse_.y;
+        SDL_PushEvent(&event);
+        frames(1);
+    }
+    void mouseButton(bool down, Uint8 button = SDL_BUTTON_LEFT)
+    {
+        SDL_Event event{};
+        event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        event.button.windowID = SDL_GetWindowID(window());
+        event.button.button = button;
+        event.button.down = down;
+        event.button.clicks = 1;
+        event.button.x = mouse_.x;
+        event.button.y = mouse_.y;
+        SDL_PushEvent(&event);
+        frames(1);
+    }
+    void click(Rml::Element* element)
+    {
+        if (!element)
+            return;
+        mouseMove(centre(element));
+        mouseButton(true);
+        mouseButton(false);
+    }
+    void drag(Rml::Element* element, Rml::Vector2f to)
+    {
+        if (!element)
+            return;
+        const Rml::Vector2f from = centre(element);
+        mouseMove(from);
+        mouseButton(true);
+        for (int step = 1; step <= 4; ++step)
+            mouseMove(from + (to - from) * (float(step) / 4.f));
+        mouseButton(false);
+    }
+
+    void key(SDL_Keycode code)
+    {
+        for (bool down : {true, false}) {
+            SDL_Event event{};
+            event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            event.key.windowID = SDL_GetWindowID(window());
+            event.key.key = code;
+            event.key.mod = SDL_GetModState();
+            event.key.down = down;
+            SDL_PushEvent(&event);
+            // RmlUi's SDL code reads modifiers from SDL_GetModState when it handles the event, so handle it now
+            frames(1);
+        }
+    }
+
+    void withModifier(SDL_Keymod mod, const std::function<void()>& action)
+    {
+        SDL_SetModState(mod);
+        action();
+        SDL_SetModState(SDL_KMOD_NONE);
+    }
+
+    void text(const char* utf8)
+    {
+        // One event per character, as typing sends them; literals only, they outlive the events
+        for (const char* c = utf8; *c; ++c) {
+            static thread_local std::string buffers[256];
+            std::string& one = buffers[static_cast<unsigned char>(*c)];
+            one.assign(1, *c);
+            SDL_Event event{};
+            event.type = SDL_EVENT_TEXT_INPUT;
+            event.text.windowID = SDL_GetWindowID(window());
+            event.text.text = one.c_str();
+            SDL_PushEvent(&event);
+            frames(1);
+        }
+    }
+
+    tmui::App& app_;
+    Rml::ElementDocument* document_;
+    cm::Workbench& bench_;
+    fs::path project_;
+    std::string dir_;
+    int passed_ = 0, total_ = 0;
+    Rml::Vector2f mouse_{};
+};
+
+/** C++ that looks like real code, so highlighting has every kind of token to do */
+std::string generateSource(std::size_t lines)
+{
+    static const char* const shapes[] = {
+        "// Section %zu: generated for the bench",
+        "static int value_%zu = %zu; // a counter",
+        "std::string name_%zu = \"item number %zu\";",
+        "for (int i = 0; i < %zu; ++i) { total += i * 2; }",
+        "if (value_%zu > 0x%zx) { return compute(value_%zu); }",
+        "struct Point%zu { float x = 0.f, y = 1.5f; };",
+        "    auto result = transform(begin, end, [](auto v) { return v + %zu; });",
+        "",
+    };
+    std::string out;
+    out.reserve(lines * 48);
+    char line[256];
+    for (std::size_t i = 0; i < lines; ++i) {
+        std::snprintf(line, sizeof line, shapes[i % 8], i, i, i);
+        out += line;
+        if (i + 1 < lines)
+            out += '\n';
+    }
+    return out;
+}
+
+void printSummary(const char* what, std::vector<double> ms)
+{
+    if (ms.empty())
+        return;
+    std::sort(ms.begin(), ms.end());
+    double sum = 0;
+    for (double m : ms)
+        sum += m;
+    std::printf("%-28s mean %.2f ms, median %.2f, 95th %.2f, worst %.2f\n", what, sum / double(ms.size()),
+                ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+}
+
+/** Scrolls a generated file in the whole workbench: islands, bars and side panels, as people see it */
+int runBench(tmui::App& app, cm::Workbench& workbench, const fs::path& project, std::size_t lines)
+{
+    using Clock = std::chrono::steady_clock;
+    const fs::path file = project / "src" / "generated.cpp";
+    writeFile(file, generateSource(lines));
+    // Highlighting on, as in the spike's numbers
+    workbench.settings().set("files.largeFileMB", 4096.0);
+    workbench.openProject(project);
+    workbench.toolWindows().show("project", false);
+    workbench.toolWindows().show("notifications", false);
+    auto frame = [&] {
+        const auto start = Clock::now();
+        app.frame({.wait = false, .forceRender = true});
+        workbench.afterFrame();
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    const auto openStart = Clock::now();
+    cm::EditorTab* tab = workbench.editors().open(file);
+    if (!tab)
+        return 1;
+    frame();
+    const double firstFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - openStart).count();
+    cm::EditorElement* editor = tab->editor;
+    const auto parseStart = Clock::now();
+    while (editor->syntax() && (!editor->syntax()->hasTree() || editor->syntax()->parsing()) &&
+           Clock::now() - parseStart < std::chrono::seconds(180))
+        frame();
+    for (int i = 0; i < 10; ++i)
+        frame();
+
+    std::vector<double> scroll, render;
+    for (int i = 0; i < 600; ++i) {
+        editor->scrollBy(editor->lineHeight() * 3);
+        scroll.push_back(frame());
+        render.push_back(editor->stats().lastRenderMs);
+    }
+    std::printf("file: %zu lines, highlighted: %s\n", lines, editor->syntax() && editor->syntax()->hasTree() ? "yes" : "no");
+    std::printf("open to first frame: %.1f ms\n", firstFrameMs);
+    printSummary("scroll frame", scroll);
+    printSummary("  of which editor OnRender", render);
+    std::printf("renderer: %s\n", app.window().rendererName());
+    return 0;
+}
+
+/** A small project for the self-test, in a fresh temporary folder */
+fs::path makeSampleProject(const fs::path& base)
+{
+    const fs::path root = base / "sample-project";
+    writeFile(root / "src/main.cpp", "#include \"util/strings.hpp\"\n\nint main() {\n    return 0;\n}\n");
+    writeFile(root / "src/util/strings.hpp", "#pragma once\n\n#include <string>\n\nstd::string trim(std::string text);\n");
+    writeFile(root / "README.md", "# Sample\n\nA project for CodeMan's self-test.\n");
+    writeFile(root / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.24)\nproject(sample CXX)\nadd_executable(sample src/main.cpp)\n");
+    writeFile(root / "build/main.o", "not shown");
+    return root;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const Options options = parseArgs(argc, argv);
+    tmui::Resources::mount("codeman", TMUI_RESOURCES(codeman));
+
+    // Self-tests use a throwaway data folder and project, so they never touch the user's
+    fs::path scratch;
+    if (options.selftest || options.bench) {
+        std::random_device random;
+        scratch = fs::temp_directory_path() / ("codeman-selftest-" + std::to_string(random()));
+        fs::create_directories(scratch);
+    }
+
+    tmui::AppOptions appOptions{.window = {.title = "CodeMan", .width = 1280, .height = 820},
+                                .organization = "CodeMan",
+                                .appName = "CodeMan",
+                                .rememberTheme = false};
+    appOptions.theme.dark = !options.light;
+    if (options.bench)
+        appOptions.window.vsync = false;
+    auto app = tmui::App::create(appOptions);
+    if (!app)
+        return 1;
+    Rml::Debugger::Initialise(app->context());
+    cm::EditorElement::registerElement();
+    // RmlUi's SDL backend has no key for "=" (only SDLK_PLUS, which no US keyboard sends), so Ctrl+= wouldn't reach
+    // the keymap. SDL runs this filter on each event before queueing it, and queues the event as the filter leaves it
+    SDL_SetEventFilter(
+        [](void*, SDL_Event* event) {
+            if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) && event->key.key == SDLK_EQUALS)
+                event->key.key = SDLK_PLUS;
+            return true;
+        },
+        nullptr);
+
+    Rml::ElementDocument* document = app->loadDocument("codeman://workbench.rml");
+    if (!document)
+        return 1;
+
+    const fs::path dataDir = !scratch.empty() ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
+    int result = 0;
+    {
+        cm::Workbench workbench(*app, document, dataDir);
+        if (options.light)
+            workbench.settings().set("theme.dark", false);
+
+        if (options.bench) {
+            result = runBench(*app, workbench, makeSampleProject(scratch), options.benchLines);
+            workbench.shutdown();
+        } else if (options.selftest) {
+            if (!options.selftestDir.empty())
+                fs::create_directories(options.selftestDir);
+            SelfTest test(*app, document, workbench, makeSampleProject(scratch), options.selftestDir);
+            result = test.run();
+            workbench.shutdown();
+        } else {
+            if (!options.folder.empty())
+                workbench.openProject(options.folder);
+            else if (workbench.settings().get("startup.reopenLastProject", true)) {
+                cm::RecentProjects recent(dataDir / "recent-projects.json");
+                if (!recent.all().empty() && fs::is_directory(recent.all().front().path))
+                    workbench.openProject(recent.all().front().path);
+            }
+
+            if (!options.screenshot.empty()) {
+                for (int i = 0; i < 4; ++i) {
+                    app->frame({.wait = false, .forceRender = true});
+                    workbench.afterFrame();
+                }
+                app->frame({.wait = false, .forceRender = true, .screenshot = options.screenshot});
+            } else {
+                SDL_Window* window = app->window().sdlWindow();
+                for (;;) {
+                    const tmui::FrameResult frame = app->frame();
+                    if (!frame.running)
+                        break;
+                    workbench.tick();
+                    if (frame.rendered)
+                        workbench.afterFrame();
+                    // F8: RmlUi's debugger
+                    if (SDL_GetKeyboardFocus() == window && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F8]) {
+                        Rml::Debugger::SetVisible(!Rml::Debugger::IsVisible());
+                        while (SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F8])
+                            SDL_PumpEvents();
+                    }
+                }
+            }
+            workbench.shutdown();
+        }
+    }
+    if (!scratch.empty()) {
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+    }
+    return result;
+}

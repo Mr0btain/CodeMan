@@ -1,0 +1,8 @@
+build/
+.cache/
+.idea/
+cmake-build-*/
+CMakeUserPresets.json
+*.png
+!docs/**/*.png
+.idea/

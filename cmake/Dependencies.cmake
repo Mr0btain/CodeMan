@@ -1,0 +1,138 @@
+# CodeMan's own third party libraries, fetched at pinned versions like the kit's. All MIT.
+include(FetchContent)
+
+# --- tree-sitter: incremental parsing for highlighting, folding and outline ---
+FetchContent_Declare(treesitter
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
+    GIT_TAG v0.25.9
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build   # only the sources; the library is built below
+)
+FetchContent_Declare(treesitter_c
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-c.git
+    GIT_TAG v0.24.1
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_Declare(treesitter_cpp
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-cpp.git
+    GIT_TAG v0.23.4
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_Declare(treesitter_cmake
+    GIT_REPOSITORY https://github.com/uyha/tree-sitter-cmake.git
+    GIT_TAG v0.7.6
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake)
+
+add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
+target_include_directories(cm_treesitter SYSTEM
+    PUBLIC "${treesitter_SOURCE_DIR}/lib/include"
+    PRIVATE "${treesitter_SOURCE_DIR}/lib/src" "${treesitter_SOURCE_DIR}/lib/src/wasm")
+set_target_properties(cm_treesitter PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+    target_compile_definitions(cm_treesitter PRIVATE _POSIX_C_SOURCE=200112L _DEFAULT_SOURCE)
+endif()
+
+# The C++ grammar. Its parser.c is large; build it optimized even in Debug so parsing stays fast
+add_library(cm_grammar_cpp STATIC
+    "${treesitter_cpp_SOURCE_DIR}/src/parser.c"
+    "${treesitter_cpp_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_cpp PRIVATE "${treesitter_cpp_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_cpp PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_cpp PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_cpp PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_cpp PRIVATE -O2 -w)
+endif()
+
+# The CMake grammar, for the cmake pack
+add_library(cm_grammar_cmake STATIC
+    "${treesitter_cmake_SOURCE_DIR}/src/parser.c"
+    "${treesitter_cmake_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_cmake PRIVATE "${treesitter_cmake_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_cmake PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_cmake PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_cmake PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_cmake PRIVATE -O2 -w)
+endif()
+
+# --- miniz: reading the zip archives language servers are downloaded in ---
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+    URL_HASH SHA256=f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-build   # one .c file, built below
+)
+FetchContent_MakeAvailable(miniz)
+add_library(cm_miniz STATIC "${miniz_SOURCE_DIR}/miniz.c")
+target_include_directories(cm_miniz PUBLIC "${miniz_SOURCE_DIR}")
+# Its own names only: FreeType may bring zlib's
+target_compile_definitions(cm_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+set_target_properties(cm_miniz PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(cm_miniz PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_miniz PRIVATE -O2 -w)
+endif()
+
+# --- nlohmann/json: JSON-RPC for LSP and DAP ---
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+set(JSON_Install OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(json)
+
+# --- PCRE2 (BSD): regular expressions for find and replace, in a file and across the project ---
+# Only the 8-bit library, static, with the JIT. efsw below forces the cache's BUILD_STATIC_LIBS off, so shadow it here
+set(BUILD_STATIC_LIBS ON)
+set(PCRE2_BUILD_PCRE2_8 ON CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2_16 OFF CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2_32 OFF CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_JIT ON CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_UNICODE ON CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2GREP OFF CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PCRE2_STATIC_PIC ON CACHE BOOL "" FORCE)
+FetchContent_Declare(pcre2
+    GIT_REPOSITORY https://github.com/PCRE2Project/pcre2.git
+    GIT_TAG pcre2-10.45
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+FetchContent_MakeAvailable(pcre2)
+unset(BUILD_STATIC_LIBS)
+
+# --- efsw: watching the project for changes made outside CodeMan ---
+# BUILD_SHARED_LIBS is off (the kit sets it), so the efsw target itself is static; skip its extra copy and tools
+set(BUILD_STATIC_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)
+set(BUILD_AGENT OFF CACHE BOOL "" FORCE)
+set(EFSW_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(efsw
+    GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
+    GIT_TAG 1.7.4
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+FetchContent_MakeAvailable(efsw)
+
+# --- doctest: unit tests (the kit only fetches it when it builds its own tests) ---
+if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
+    FetchContent_Declare(doctest
+        GIT_REPOSITORY https://github.com/doctest/doctest.git
+        GIT_TAG v2.5.3
+        GIT_SHALLOW TRUE
+        SYSTEM
+    )
+    set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(doctest)
+endif()
