@@ -7,6 +7,7 @@
 //   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
 
 #include "Workbench.hpp"
+#include "core/Process.hpp"
 #include "core/Sha256.hpp"
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
@@ -828,6 +829,76 @@ public:
             frames(1);
         }
 #endif
+
+        // Phase 4: the project as CMake sees it, when cmake is installed
+        if (cm::findOnPath("cmake").empty()) {
+            std::printf("[skip] cmake isn't installed, so the CMake checks didn't run\n");
+        } else {
+            auto& cmake = bench_.cmake();
+            const fs::path build = project_ / "cmake-build-debug";
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\n");
+            check("A CMake project isn't configured until it's trusted",
+                  cmake.active() && cmake.state() == cm::CMakeProjects::State::Untrusted && !fs::exists(build) &&
+                      cmake.profile() && cmake.profile()->name == "Debug");
+            bench_.commands().run("cmake.reload");
+            const bool configured = waitFor([&] { return !cmake.busy(); }, 60000);
+            const cm::CMakeTarget* demo = cmake.model().target("demo");
+            check("Reload CMake Project configures it, and its targets come from the File API",
+                  configured && cmake.state() == cm::CMakeProjects::State::Ready && demo && demo->type == "EXECUTABLE" &&
+                      demo->sources == std::vector<fs::path>{project_ / "src/main.cpp"} && cmake.trusted());
+            if (cmake.state() != cm::CMakeProjects::State::Ready)
+                std::printf("       %s\n", cmake.output().c_str());
+            check("Its output is in the CMake window", tools.visible("cmake") &&
+                                                           bench_.cmakeView().lineCount() > 3 &&
+                                                           cmake.output().find("Found 1 target") != std::string::npos);
+            check("Language servers are pointed at its compile_commands.json",
+                  fs::is_regular_file(build / "compile_commands.json") &&
+                      bench_.languageServers().compileCommandsDir() == build);
+            if (const cm::LanguageServerDef* clangd = cm::packRegistry().server("clangd");
+                clangd && !cm::findServerProgram(*clangd).empty()) {
+                bench_.openAt(project_ / "src/main.cpp", 0, 0);
+                frames(2);
+                const std::string wanted = "--compile-commands-dir=" + build.string();
+                const bool given = waitFor([&] {
+                    for (const auto& s : bench_.languageServers().statuses())
+                        if (s.id == "clangd" && std::find(s.command.begin(), s.command.end(), wanted) != s.command.end())
+                            return true;
+                    return false;
+                }, 15000);
+                check("clangd starts with --compile-commands-dir for the build folder", given);
+                bench_.commands().run("editor.close");
+                frames(1);
+            }
+
+            // Editing CMakeLists.txt configures it again, through the file watcher
+            const int runs = cmake.runs();
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\nadd_library(shapes STATIC src/shapes.cpp)\n");
+            const bool again = waitFor([&] { return cmake.runs() > runs && !cmake.busy(); }, 60000);
+            check("Changing CMakeLists.txt reconfigures, and the new target shows",
+                  again && cmake.model().target("shapes") && cmake.model().targets.front().name == "demo");
+
+            // A broken CMakeLists.txt: said, and the last good model stays
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/nowhere.cpp)\n");
+            const int before = cmake.runs();
+            bench_.commands().run("cmake.reload");
+            waitFor([&] { return cmake.runs() > before && !cmake.busy(); }, 60000);
+            check("A CMake error fails the configure and keeps the last model",
+                  cmake.state() == cm::CMakeProjects::State::Failed && cmake.model().target("shapes") &&
+                      cmake.output().find("CMake Error") != std::string::npos);
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\n");
+            const int fixed = cmake.runs();
+            bench_.commands().run("cmake.reload");
+            waitFor([&] { return cmake.runs() > fixed && !cmake.busy(); }, 60000);
+            const cm::Session saved = bench_.currentSession();
+            check("The session keeps the trust and the profile",
+                  cmake.state() == cm::CMakeProjects::State::Ready && saved.trusted && saved.cmakeProfile == "Debug");
+            tools.hide("cmake");
+            frames(1);
+        }
 
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);

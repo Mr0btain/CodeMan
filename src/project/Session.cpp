@@ -95,7 +95,8 @@ Json Session::toJson() const
     return {{"files", files},       {"active", active},
             {"activeGroup", activeGroup}, {"groups", groups},
             {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
-            {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows}};
+            {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
+            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}};
 }
 
 Session Session::fromJson(const Json& json)
@@ -117,6 +118,8 @@ Session Session::fromJson(const Json& json)
         session.projectVisible = json.value("projectVisible", true);
         if (json.contains("toolWindows") && json["toolWindows"].is_object())
             session.toolWindows = json["toolWindows"];
+        session.cmakeProfile = json.value("cmakeProfile", std::string());
+        session.trusted = json.value("trusted", false);
     } catch (const Json::exception&) {
         return Session{};
     }

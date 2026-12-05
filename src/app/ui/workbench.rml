@@ -16,6 +16,7 @@
             <span class="cm-menu tm-label" data-menu="view">View</span>
             <span class="cm-menu tm-label" data-menu="navigate">Navigate</span>
             <span class="cm-menu tm-label" data-menu="code">Code</span>
+            <span class="cm-menu tm-label" data-menu="build">Build</span>
             <span class="cm-menu tm-label" data-menu="help">Help</span>
         </div>
         <div id="project-widget" class="cm-topbar-widget">

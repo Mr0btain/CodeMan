@@ -91,9 +91,16 @@ void LanguageServers::start(Server& server)
     }
     std::vector<std::string> command = def.command;
     command[0] = program;
+    if (!def.compileCommandsArgument.empty() && !compileCommandsDir_.empty()) {
+        std::string arg = def.compileCommandsArgument;
+        if (const std::size_t at = arg.find("{dir}"); at != std::string::npos)
+            arg.replace(at, 5, compileCommandsDir_.string());
+        command.push_back(arg);
+    }
     for (const std::string& arg : settings_.getFromUser("lsp." + def.id + ".args", std::vector<std::string>()))
         command.push_back(arg);
 
+    server.command = command;
     LspClient::Options options;
     options.command = command;
     options.rootPath = root_.string();
@@ -324,6 +331,21 @@ void LanguageServers::restart(const std::string& id)
     start(server); // the documents open again once it's ready
 }
 
+void LanguageServers::setCompileCommandsDir(const fs::path& dir)
+{
+    if (dir == compileCommandsDir_)
+        return;
+    compileCommandsDir_ = dir;
+    // Running servers that take it start again with it; the rest pick it up when they start
+    std::vector<std::string> again;
+    for (const auto& [id, server] : servers_)
+        if (!server->def->compileCommandsArgument.empty() &&
+            (server->state == State::Starting || server->state == State::Ready))
+            again.push_back(id);
+    for (const std::string& id : again)
+        restart(id);
+}
+
 std::string LanguageServers::downloadable(const std::string& id) const
 {
     const LanguageServerDef* def = packRegistry().server(id);
@@ -466,6 +488,7 @@ std::vector<LanguageServers::Status> LanguageServers::statuses() const
         s.state = server->state;
         s.detail = server->detail;
         s.openFiles = int(server->documents.size());
+        s.command = server->command;
         if (auto install = installs_.find(id); install != installs_.end())
             s.progress = install->second.progress;
         // The first piece of work going, as "Indexing 40%"

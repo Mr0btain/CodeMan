@@ -331,6 +331,7 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         def.initializationOptions = entry.value("initializationOptions", Json());
         def.settings = entry.value("settings", Json::object());
         def.install = entry.value("install", std::string());
+        def.compileCommandsArgument = entry.value("compileCommandsArgument", std::string());
         def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });

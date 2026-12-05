@@ -46,7 +46,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
@@ -54,6 +54,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
                   "project.reveal"}},
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
+    {"build", {"cmake.reload", "cmake.stop"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -154,6 +155,17 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     hierarchy_ = std::make_unique<HierarchyView>(app_, document_->GetElementById("hierarchy"), *editors_, *servers_);
     hierarchy_->onMessage = [this](const std::string& text) { status(text); };
     hierarchy_->onOpen = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
+    cmake_ = std::make_unique<CMakeProjects>(app_, settings_);
+    cmakeView_ = std::make_unique<CMakeView>(document_->GetElementById("cmake"));
+    cmakeView_->onTrust = [this] { cmake_->trust(); };
+    cmake_->onOutput = [this](const std::string& text, bool start) { cmakeView_->output(text, start); };
+    cmake_->onMessage = [this](const std::string& text) { message(text); };
+    cmake_->onCompileCommands = [this](const fs::path& dir) { servers_->setCompileCommandsDir(dir); };
+    cmake_->onTrusted = [this] { saveSessionNow(); };
+    cmake_->onChange = [this] {
+        cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
+        showCMakeProfiles();
+    };
     refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
         findInFiles_->showResults(title, root_, std::move(files));
     };
@@ -368,6 +380,15 @@ void Workbench::addCommands()
                        tools_->show("hierarchy", false);
                    },
                    haveEditor});
+    commands_.add({"cmake.reload", "Reload CMake Project", "Build",
+                   [this] {
+                       cmake_->reload();
+                       tools_->show("cmake", false);
+                   },
+                   [this] { return hasProject() && cmake_->active(); }, "tm://icons/refresh-cw.svg"});
+    commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); }, [this] { return cmake_->busy(); }});
+    commands_.add({"view.toggleCMake", "CMake", "View", [this] { tools_->activate("cmake"); },
+                   [this] { return hasProject() && cmake_->active(); }, "codeman://icons/file-cmake.svg"});
     commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
                    "codeman://icons/hierarchy.svg"});
     commands_.add({"navigate.switchHeaderSource", "Switch Header/Source", "Navigate",
@@ -828,6 +849,11 @@ bool Workbench::openProject(const fs::path& path)
     sessionFile_ = sessionFileFor(dataDir_, root_);
     const Session session = loadSession(sessionFile_);
     recentFiles_ = session.recentFiles;
+    // Before the files open, so the language servers start with compile_commands.json
+    cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
+    if (cmake_->active() && !cmake_->trusted())
+        message("This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake Project, "
+                "or Trust and Configure in the CMake window.");
 
     project_->setRoot(root_, excludes());
     project_->tree()->expandPaths(session.expandedFolders);
@@ -890,6 +916,7 @@ void Workbench::closeProject()
     completion_->hide();
     completion_->hideSignature();
     editors_->closeAll();
+    cmake_->setRoot({}, {}, false);
     servers_->setRoot({});
     navigationBack_.clear();
     navigationForward_.clear();
@@ -944,6 +971,9 @@ Session Workbench::captureSession()
     session.splitRatio = editors_->splitRatio();
     session.projectVisible = tools_->visible("project");
     session.toolWindows = tools_->save();
+    session.trusted = cmake_->trusted();
+    if (const CMakeProfile* profile = cmake_->profile())
+        session.cmakeProfile = profile->name;
     return session;
 }
 
@@ -981,10 +1011,19 @@ bool Workbench::isExcluded(const fs::path& path) const
     return false;
 }
 
+void Workbench::showCMakeProfiles()
+{
+    std::vector<std::string> views;
+    for (const CMakeProfile& p : cmake_->profiles())
+        views.push_back("CMake: " + p.displayName);
+    tools_->setViews("cmake", std::move(views));
+}
+
 void Workbench::onDiskChange(const std::set<fs::path>& changed)
 {
     if (!hasProject())
         return;
+    cmake_->foldersChanged(changed);
     std::set<fs::path> folders;
     bool projectSettings = false;
     for (const fs::path& path : changed) {
@@ -1300,6 +1339,7 @@ void Workbench::afterFrame()
     const std::string progress = !hasProject() ? ""
                                  : scanning_ ? "Indexing files…"
                                  : findInFiles_->searching() ? "Searching…"
+                                 : cmake_->busy()            ? "Configuring CMake…"
                                                              : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;
@@ -1613,6 +1653,22 @@ void Workbench::addToolWindows()
                  .command = "view.toggleProblems",
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"problems\" class=\"tm-scroll\"/>"); },
                  .focus = [this] { document_->GetElementById("problems")->Focus(); }});
+    tools_->add({.id = "cmake",
+                 .title = "CMake",
+                 .icon = "codeman://icons/file-cmake.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleCMake",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"cmake\"/>"); },
+                 .focus = [this] { cmakeView_->focus(); },
+                 .actions = {{"refresh-cw", "Reload CMake Project", [this] { cmake_->reload(); }},
+                             {"x", "Stop", [this] { cmake_->stop(); }}},
+                 // Its views are the project's profiles (showCMakeProfiles)
+                 .view = [this] { return cmake_ && cmake_->profile() ? "CMake: " + cmake_->profile()->displayName : std::string("CMake"); },
+                 .setView = [this](const std::string& view) {
+                     for (const CMakeProfile& p : cmake_->profiles())
+                         if (view == "CMake: " + p.displayName)
+                             cmake_->setProfile(p.name);
+                 }});
     tools_->add({.id = "hierarchy",
                  .title = "Hierarchy",
                  .icon = "codeman://icons/hierarchy.svg",

@@ -396,6 +396,16 @@ void ToolWindows::setBadge(const std::string& id, bool badge)
     }
 }
 
+void ToolWindows::setViews(const std::string& id, std::vector<std::string> views)
+{
+    Window* w = find(id);
+    if (!w)
+        return;
+    w->spec.views = std::move(views);
+    if (docks_[int(w->dock)].active == id)
+        renderHeader(w->dock);
+}
+
 void ToolWindows::setSize(Dock dock, float size)
 {
     const float lo = dock == Dock::Bottom ? 80.f : 160.f;

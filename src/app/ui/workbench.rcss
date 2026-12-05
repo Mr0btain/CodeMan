@@ -367,6 +367,24 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 #hierarchy .cm-structure-item { gap: 4dp; }
 #hierarchy .cm-open-files-empty { padding-left: 24dp; }
 
+/* CMake: the configure output, and asking for trust */
+#cmake { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-cmake-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12dp;
+    margin: 4dp 8dp;
+    padding: 8dp 12dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-warning-soft);
+}
+.cm-cmake-banner span { flex: 1 1 auto; }
+.cm-cmake-log { flex: 1 1 0; min-height: 0; padding: 4dp 12dp; focus: auto; }
+.cm-cmake-line { font-family: var(--tm-font-mono); white-space: pre-wrap; }
+.cm-cmake-error { color: var(--tm-danger); }
+.cm-cmake-warning { color: var(--tm-warning); }
+
 /* Structure: the active file's outline */
 #structure { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
 .cm-structure-item {

@@ -13,13 +13,15 @@ Phases 1, 2 and 2.5 are in.
   soft wrap, encodings and line endings, find and replace, Find in Files, autosave and a large-file mode.
 - **Phase 2.5 (the workbench look):** rounded panels on the window background, tool-window bars down both edges
   (drag a button to move its window), a project widget, a ☰ main menu, a status-bar breadcrumb, and file-type icons.
-- **Phase 3 (language support, in progress):** language packs (C++ and CMake built in, more from the data folder),
+- **Phase 3 (language support):** language packs (C++ and CMake built in, more from the data folder),
   code folding, a Structure tool window, and clangd: diagnostics and a Problems window, hover, go to definition, completion, parameter info, rename, find usages, reformat, quick fixes, semantic highlighting, inlay hints, call and type hierarchies, indentation from the syntax tree, and downloading a pinned clangd when the system has none.
+- **Phase 4 (CMake projects, in progress):** profiles from CMake presets, configuring in a trusted project, targets
+  from CMake's File API, a CMake tool window, and clangd pointed at the build's `compile_commands.json`.
 
 See [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/PHASE0.md](docs/PHASE0.md) for the spike,
 [docs/PHASE1.md](docs/PHASE1.md) for the shell, [docs/PHASE2.md](docs/PHASE2.md) for the editor,
-[docs/PHASE2.5.md](docs/PHASE2.5.md) for the workbench look and [docs/PHASE3.md](docs/PHASE3.md) for language
-support.
+[docs/PHASE2.5.md](docs/PHASE2.5.md) for the workbench look, [docs/PHASE3.md](docs/PHASE3.md) for language
+support and [docs/PHASE4.md](docs/PHASE4.md) for CMake projects.
 
 ```bash
 cmake --preset release          # Windows: windows-x64 or windows-arm64; macOS: macos-universal

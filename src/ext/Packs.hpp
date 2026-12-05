@@ -58,6 +58,8 @@ struct LanguageServerDef {
     nlohmann::json settings = nlohmann::json::object();
     /** What to tell someone who doesn't have it */
     std::string install;
+    /** An argument pointing the server at a compile_commands.json folder, with "{dir}" for it, or empty */
+    std::string compileCommandsArgument;
     /** A pinned build CodeMan can download for this platform (the manifest's "download"), if there is one */
     struct Download {
         std::string version;

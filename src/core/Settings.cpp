@@ -39,6 +39,9 @@ const char* const defaults = R"({
     "lsp": {
         "clangd": { "enabled": true, "path": "", "args": [] }
     },
+    // CMake projects. "path" picks the program (empty: cmake on PATH); "autoReload" configures again when a CMake
+    // file changes. Only your own settings can set "path"
+    "cmake": { "path": "", "autoReload": true },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one

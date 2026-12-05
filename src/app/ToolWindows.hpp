@@ -96,6 +96,8 @@ public:
     void restoreButtons();
     /** A dot on the window's button, for something new in it */
     void setBadge(const std::string& id, bool badge);
+    /** Replaces the views its header switches between (a project's CMake profiles); the header shows them at once */
+    void setViews(const std::string& id, std::vector<std::string> views);
 
     /** A panel's width (left, right) or height (bottom), in dp */
     float size(Dock dock) const { return docks_[int(dock)].size; }

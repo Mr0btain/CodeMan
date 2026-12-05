@@ -43,6 +43,8 @@ public:
         /** Its current work ("Indexing 40%"), or empty */
         std::string progress;
         int openFiles = 0;
+        /** What it was started with */
+        std::vector<std::string> command;
     };
 
     LanguageServers(tmui::App& app, Settings& settings);
@@ -63,6 +65,12 @@ public:
 
     void restart(const std::string& id);
     void stop(const std::string& id);
+    /**
+     * The folder with the build's compile_commands.json (empty: none). Servers that take one (the pack's
+     * compileCommandsArgument) restart with it when it changes
+     */
+    void setCompileCommandsDir(const std::filesystem::path& dir);
+    const std::filesystem::path& compileCommandsDir() const { return compileCommandsDir_; }
 
     /** What [id]'s download is ("clangd 23.1.0 (118 MB)"), if it's missing and the pack has one for this platform */
     std::string downloadable(const std::string& id) const;
@@ -106,6 +114,7 @@ private:
         std::unique_ptr<LspClient> client;
         State state = State::Stopped;
         std::string detail;
+        std::vector<std::string> command;
         bool utf8 = false;
         std::map<EditorTab*, Document> documents;
         std::map<std::string, LspProgress> progress; // by token
@@ -123,6 +132,7 @@ private:
     tmui::App& app_;
     Settings& settings_;
     std::filesystem::path root_;
+    std::filesystem::path compileCommandsDir_;
     std::map<std::string, std::unique_ptr<Server>> servers_;
     std::map<std::filesystem::path, std::vector<Diagnostic>> diagnostics_;
     std::map<std::filesystem::path, std::string> diagnosticsServer_;
