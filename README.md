@@ -16,7 +16,8 @@ Phases 1, 2 and 2.5 are in.
 - **Phase 3 (language support):** language packs (C++ and CMake built in, more from the data folder),
   code folding, a Structure tool window, and clangd: diagnostics and a Problems window, hover, go to definition, completion, parameter info, rename, find usages, reformat, quick fixes, semantic highlighting, inlay hints, call and type hierarchies, indentation from the syntax tree, and downloading a pinned clangd when the system has none.
 - **Phase 4 (CMake projects, in progress):** profiles from CMake presets, configuring in a trusted project, targets
-  from CMake's File API, a CMake tool window, and clangd pointed at the build's `compile_commands.json`.
+  from CMake's File API, a CMake tool window, clangd pointed at the build's `compile_commands.json`, and Build,
+  Rebuild and Clean per target with clickable compiler errors in a Build window.
 
 See [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/PHASE0.md](docs/PHASE0.md) for the spike,
 [docs/PHASE1.md](docs/PHASE1.md) for the shell, [docs/PHASE2.md](docs/PHASE2.md) for the editor,

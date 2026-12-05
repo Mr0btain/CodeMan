@@ -54,7 +54,8 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
                   "project.reveal"}},
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
-    {"build", {"cmake.reload", "cmake.stop"}},
+    {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
+               "cmake.reload", "cmake.stop", "view.toggleBuild"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -162,9 +163,51 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     cmake_->onMessage = [this](const std::string& text) { message(text); };
     cmake_->onCompileCommands = [this](const fs::path& dir) { servers_->setCompileCommandsDir(dir); };
     cmake_->onTrusted = [this] { saveSessionNow(); };
+    builds_ = std::make_unique<Builds>(app_, *cmake_);
+    buildView_ = std::make_unique<BuildView>(document_->GetElementById("build"));
     cmake_->onChange = [this] {
         cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
         showCMakeProfiles();
+        showBuildTarget();
+        builds_->cmakeChanged();
+    };
+    builds_->onStart = [this] { buildView_->clear(); };
+    builds_->onLine = [this](const std::string& text, int index) {
+        std::string tone;
+        bool clickable = false;
+        if (index >= 0) {
+            const BuildProblem& p = builds_->problems()[index];
+            tone = p.severity == BuildProblem::Severity::Error     ? "error"
+                   : p.severity == BuildProblem::Severity::Warning ? "warning"
+                                                                   : "note";
+            clickable = !p.file.empty();
+        } else if (text.rfind("FAILED:", 0) == 0 || text.rfind("ninja: build stopped", 0) == 0 ||
+                   text.find(" failed in ") != std::string::npos) {
+            tone = "error";
+        } else if (text.find(" finished in ") != std::string::npos) {
+            tone = "success";
+        }
+        buildView_->addLine(text, index, tone, clickable);
+    };
+    builds_->onMessage = [this](const std::string& text) { message(text); };
+    builds_->onChange = [this] { showBuildTarget(); };
+    builds_->onFinished = [this](bool ok) {
+        tools_->setBadge("build", !tools_->visible("build"));
+        status(builds_->title() + (ok ? " finished" : " failed") + ": " + std::to_string(builds_->errors()) +
+               (builds_->errors() == 1 ? " error, " : " errors, ") + std::to_string(builds_->warnings()) +
+               (builds_->warnings() == 1 ? " warning" : " warnings"));
+        // A failed build shows its first error
+        if (!ok && !tools_->visible("build"))
+            tools_->show("build", false);
+    };
+    buildView_->onOpen = [this](int index) {
+        if (index < 0 || std::size_t(index) >= builds_->problems().size())
+            return;
+        const BuildProblem p = builds_->problems()[index];
+        app_.post([this, p, alive = std::weak_ptr<char>(alive_)] {
+            if (!alive.expired())
+                goTo(p.file, {std::max(p.line - 1, 0), std::max(p.column - 1, 0)}, true);
+        });
     };
     refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
         findInFiles_->showResults(title, root_, std::move(files));
@@ -233,6 +276,27 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     tooltips_->attach(gear, [this] { return "Settings   " + keymap_.shortcutText("app.settings"); }, Tooltips::Side::Below);
     tooltips_->attach(mainMenu, [] { return std::string("Main Menu"); }, Tooltips::Side::Below);
     tooltips_->attach(projectWidget, [] { return std::string("Recent Projects"); }, Tooltips::Side::Below);
+    // The build target and Build, in the top bar's run slot
+    Rml::Element* run = document_->GetElementById("topbar-run");
+    run->SetInnerRML("<div id=\"build-target\" class=\"cm-topbar-widget cm-hidden\">"
+                     "<svg class=\"cm-widget-icon\" src=\"codeman://icons/file-cmake.svg\"/>"
+                     "<span id=\"build-target-name\" class=\"tm-label\"/>"
+                     "<svg class=\"cm-widget-chevron\" src=\"tm://icons/chevron-down.svg\"/></div>");
+    Rml::Element* target = document_->GetElementById("build-target");
+    listen(target, Rml::EventId::Click, [this, target](Rml::Event&) { openBuildTargetMenu(target); });
+    tooltips_->attach(target, [] { return std::string("Build Target"); }, Tooltips::Side::Below);
+    tmui::IconButtonOptions small{.variant = tmui::Variant::Ghost, .size = tmui::Size::Small};
+    tmui::IconButton buildButton(run, "codeman://icons/build.svg", "Build", small);
+    buildButton.element()->SetId("build-button");
+    buildButton.onClick([this] { commands_.run("build.build"); });
+    tooltips_->attach(buildButton.element(), [this] { return "Build   " + keymap_.shortcutText("build.build"); },
+                      Tooltips::Side::Below);
+    tmui::IconButton stopButton(run, "codeman://icons/stop.svg", "Stop Build", small);
+    stopButton.element()->SetId("build-stop-button");
+    stopButton.onClick([this] { builds_->stop(); });
+    tooltips_->attach(stopButton.element(), [this] { return "Stop Build   " + keymap_.shortcutText("build.stop"); },
+                      Tooltips::Side::Below);
+    showBuildTarget();
     listen(document_->GetElementById("open-folder"), Rml::EventId::Click, [this](Rml::Event&) { pickFolder(); });
     listen(document_->GetElementById("status-breadcrumb"), Rml::EventId::Click, [this](Rml::Event& event) {
         for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
@@ -387,6 +451,18 @@ void Workbench::addCommands()
                    },
                    [this] { return hasProject() && cmake_->active(); }, "tm://icons/refresh-cw.svg"});
     commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); }, [this] { return cmake_->busy(); }});
+    auto canBuild = [this] { return hasProject() && cmake_->active(); };
+    commands_.add({"build.build", "Build", "Build", [this] { startBuild(BuildAction::Build); }, canBuild,
+                   "codeman://icons/build.svg"});
+    commands_.add({"build.buildProject", "Build Project", "Build", [this] { startBuild(BuildAction::Build, ""); }, canBuild});
+    commands_.add({"build.rebuild", "Rebuild", "Build", [this] { startBuild(BuildAction::Rebuild); }, canBuild});
+    commands_.add({"build.clean", "Clean", "Build", [this] { startBuild(BuildAction::Clean, ""); }, canBuild});
+    commands_.add({"build.stop", "Stop Build", "Build", [this] { builds_->stop(); }, [this] { return builds_->busy(); }});
+    commands_.add({"build.chooseTarget", "Select Build Target…", "Build",
+                   [this] { openBuildTargetMenu(document_->GetElementById("build-target")); },
+                   [this] { return hasProject() && cmake_->active() && !cmake_->model().targets.empty(); }});
+    commands_.add({"view.toggleBuild", "Build", "View", [this] { tools_->activate("build"); }, canBuild,
+                   "codeman://icons/build.svg"});
     commands_.add({"view.toggleCMake", "CMake", "View", [this] { tools_->activate("cmake"); },
                    [this] { return hasProject() && cmake_->active(); }, "codeman://icons/file-cmake.svg"});
     commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
@@ -851,6 +927,8 @@ bool Workbench::openProject(const fs::path& path)
     recentFiles_ = session.recentFiles;
     // Before the files open, so the language servers start with compile_commands.json
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
+    builds_->reset();
+    builds_->setTarget(session.buildTarget);
     if (cmake_->active() && !cmake_->trusted())
         message("This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake Project, "
                 "or Trust and Configure in the CMake window.");
@@ -916,6 +994,7 @@ void Workbench::closeProject()
     completion_->hide();
     completion_->hideSignature();
     editors_->closeAll();
+    builds_->reset();
     cmake_->setRoot({}, {}, false);
     servers_->setRoot({});
     navigationBack_.clear();
@@ -974,6 +1053,7 @@ Session Workbench::captureSession()
     session.trusted = cmake_->trusted();
     if (const CMakeProfile* profile = cmake_->profile())
         session.cmakeProfile = profile->name;
+    session.buildTarget = builds_->target();
     return session;
 }
 
@@ -1009,6 +1089,55 @@ bool Workbench::isExcluded(const fs::path& path) const
         if (patterns.matches(part.string()))
             return true;
     return false;
+}
+
+void Workbench::showBuildTarget()
+{
+    Rml::Element* widget = document_->GetElementById("build-target");
+    if (!widget || !builds_)
+        return;
+    const bool show = hasProject() && cmake_->active();
+    widget->SetClass("cm-hidden", !show);
+    document_->GetElementById("build-button")->SetClass("cm-hidden", !show || builds_->busy());
+    document_->GetElementById("build-stop-button")->SetClass("cm-hidden", !show || !builds_->busy());
+    const std::string& target = builds_->target();
+    Rml::Element* name = document_->GetElementById("build-target-name");
+    const std::string text = escapeRml(target.empty() ? "All Targets" : target);
+    if (name->GetInnerRML() != text)
+        name->SetInnerRML(text);
+}
+
+void Workbench::openBuildTargetMenu(Rml::Element* anchor)
+{
+    if (!anchor || !hasProject() || !cmake_->active())
+        return;
+    std::vector<tmui::MenuItem> items;
+    items.push_back({.text = "All Targets", .onClick = [this] { builds_->setTarget(""); saveSessionNow(); },
+                     .icon = "codeman://icons/build.svg", .selected = builds_->target().empty()});
+    for (const CMakeTarget* t : builds_->targets())
+        items.push_back({.text = t->name,
+                         .onClick = [this, name = t->name] { builds_->setTarget(name); saveSessionNow(); },
+                         .icon = t->type == "EXECUTABLE" ? "codeman://icons/run.svg" : "codeman://icons/file-cmake.svg",
+                         .trailingText = describeTargetType(t->type),
+                         .selected = builds_->target() == t->name});
+    if (items.size() == 1)
+        items.push_back({.text = cmake_->busy() ? "Configuring…" : "No targets yet: reload the CMake project",
+                         .enabled = false});
+    anchor->SetClass("cm-open", true);
+    tmui::openMenu(anchor, std::move(items),
+                   {.offsetY = 2.f, .minWidth = 260.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+}
+
+void Workbench::startBuild(BuildAction action, std::optional<std::string> target)
+{
+    if (!hasProject())
+        return;
+    // Building reads the files from disk
+    saveQuietly();
+    if (builds_->build(target ? *target : builds_->target(), action))
+        tools_->show("build", false);
+    else if (cmake_->state() == CMakeProjects::State::Untrusted)
+        tools_->show("cmake", false);
 }
 
 void Workbench::showCMakeProfiles()
@@ -1340,6 +1469,7 @@ void Workbench::afterFrame()
                                  : scanning_ ? "Indexing files…"
                                  : findInFiles_->searching() ? "Searching…"
                                  : cmake_->busy()            ? "Configuring CMake…"
+                                 : builds_->busy()           ? builds_->title() + "…"
                                                              : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;
@@ -1669,6 +1799,17 @@ void Workbench::addToolWindows()
                          if (view == "CMake: " + p.displayName)
                              cmake_->setProfile(p.name);
                  }});
+    tools_->add({.id = "build",
+                 .title = "Build",
+                 .icon = "codeman://icons/build.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleBuild",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"build\"/>"); },
+                 .focus = [this] { buildView_->focus(); },
+                 .actions = {{"codeman://icons/build.svg", "Build", [this] { startBuild(BuildAction::Build); }},
+                             {"x", "Stop", [this] { builds_->stop(); }}},
+                 // Its output isn't kept
+                 .restore = false});
     tools_->add({.id = "hierarchy",
                  .title = "Hierarchy",
                  .icon = "codeman://icons/hierarchy.svg",

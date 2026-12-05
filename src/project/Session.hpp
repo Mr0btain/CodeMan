@@ -57,6 +57,8 @@ struct Session {
     // data folder, so a project can't declare itself trusted
     std::string cmakeProfile;
     bool trusted = false;
+    // The target Build builds; empty: all of them
+    std::string buildTarget;
 
     nlohmann::json toJson() const;
     static Session fromJson(const nlohmann::json& json);

@@ -96,7 +96,7 @@ Json Session::toJson() const
             {"activeGroup", activeGroup}, {"groups", groups},
             {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
-            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}};
+            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"buildTarget", buildTarget}};
 }
 
 Session Session::fromJson(const Json& json)
@@ -120,6 +120,7 @@ Session Session::fromJson(const Json& json)
             session.toolWindows = json["toolWindows"];
         session.cmakeProfile = json.value("cmakeProfile", std::string());
         session.trusted = json.value("trusted", false);
+        session.buildTarget = json.value("buildTarget", std::string());
     } catch (const Json::exception&) {
         return Session{};
     }

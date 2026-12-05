@@ -636,3 +636,20 @@ cm-editor {
 /* --- Settings --- */
 .cm-settings { display: flex; flex-direction: column; gap: 16dp; }
 .cm-setting-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16dp; }
+
+/* Build: the last build's output, with its problems clickable */
+#build { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-build-log { flex: 1 1 0; min-height: 0; padding: 4dp 12dp; focus: auto; }
+.cm-build-line { font-family: var(--tm-font-mono); white-space: pre-wrap; }
+.cm-build-error { color: var(--tm-danger); }
+.cm-build-warning { color: var(--tm-warning); }
+.cm-build-note { color: var(--tm-text-muted); }
+.cm-build-success { color: var(--tm-success); }
+.cm-build-link { cursor: pointer; }
+.cm-build-link:hover { text-decoration: underline; }
+/* The top bar's build target and Build button */
+#build-target { max-width: 240dp; }
+#build-target-name { overflow: hidden; white-space: nowrap; }
+#build-target.cm-hidden, #build-button.cm-hidden { display: none; }
+.cm-widget-icon { width: 16dp; height: 16dp; image-color: var(--tm-text-muted); }
+#build-stop-button { image-color: var(--tm-danger); }

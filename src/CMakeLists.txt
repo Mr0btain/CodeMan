@@ -17,6 +17,7 @@ add_library(codeman-core STATIC
     lsp/Semantic.cpp
     lsp/Hierarchy.cpp
     lsp/WorkspaceEdit.cpp
+    project/BuildOutput.cpp
     project/CMake.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp

@@ -25,6 +25,13 @@ const CMakeProfile* CMakeProjects::profile() const
     return nullptr;
 }
 
+std::string CMakeProjects::program() const
+{
+    // What runs comes from the user's settings only
+    const std::string cmake = settings_.getFromUser("cmake.path", std::string());
+    return cmake.empty() ? "cmake" : cmake;
+}
+
 void CMakeProjects::joinWorker()
 {
     if (!worker_.joinable())
@@ -165,9 +172,7 @@ void CMakeProjects::configure()
             onChange();
     };
     // What runs comes from the user's settings only
-    std::string cmake = settings_.getFromUser("cmake.path", std::string());
-    if (cmake.empty())
-        cmake = "cmake";
+    const std::string cmake = program();
     if (findOnPath(cmake).empty()) {
         fail("CMake wasn't found. Install it, or set cmake.path in your settings.");
         return;
@@ -183,7 +188,7 @@ void CMakeProjects::configure()
     output_ = shown + "\n";
     if (onOutput)
         onOutput(output_, false);
-    std::shared_ptr<Process> process(Process::start(command, root_.string(), true).release());
+    std::shared_ptr<Process> process(Process::start(command, root_.string(), true, true).release());
     if (!process) {
         fail("CMake didn't start (" + cmake + ")");
         return;

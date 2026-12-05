@@ -289,6 +289,27 @@ std::vector<std::string> cmakeConfigureCommand(const std::string& cmake, const f
     return command;
 }
 
+bool isMultiConfigGenerator(const std::string& generator)
+{
+    return generator.rfind("Visual Studio", 0) == 0 || generator == "Xcode" || generator == "Ninja Multi-Config";
+}
+
+std::vector<std::string> cmakeBuildCommand(const std::string& cmake, const fs::path& buildDir, const std::string& target,
+                                           BuildAction action, const std::string& generator,
+                                           const std::string& configuration)
+{
+    std::vector<std::string> command = {cmake, "--build", buildDir.string()};
+    if (isMultiConfigGenerator(generator) && !configuration.empty())
+        command.insert(command.end(), {"--config", configuration});
+    if (action == BuildAction::Clean)
+        command.insert(command.end(), {"--target", "clean"});
+    else if (!target.empty())
+        command.insert(command.end(), {"--target", target});
+    if (action == BuildAction::Rebuild)
+        command.push_back("--clean-first");
+    return command;
+}
+
 bool writeCMakeQuery(const fs::path& buildDir)
 {
     const fs::path dir = buildDir / ".cmake/api/v1/query/client-codeman";

@@ -889,14 +889,97 @@ public:
                   cmake.state() == cm::CMakeProjects::State::Failed && cmake.model().target("shapes") &&
                       cmake.output().find("CMake Error") != std::string::npos);
             writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
-                                                   "add_executable(demo src/main.cpp)\n");
+                                                   "add_executable(demo src/main.cpp)\n"
+                                                   "add_custom_target(slow COMMAND ${CMAKE_COMMAND} -E sleep 30)\n");
+            writeFile(project_ / "src/main.cpp", "int main() { return 0; }\n");
             const int fixed = cmake.runs();
             bench_.commands().run("cmake.reload");
+            // Building while CMake configures waits for it
+            auto& builds = bench_.builds();
+            bench_.commands().run("build.build");
+            check("A build waits for the configure that's running",
+                  builds.state() == cm::Builds::State::Waiting && tools.visible("build"));
             waitFor([&] { return cmake.runs() > fixed && !cmake.busy(); }, 60000);
             const cm::Session saved = bench_.currentSession();
             check("The session keeps the trust and the profile",
                   cmake.state() == cm::CMakeProjects::State::Ready && saved.trusted && saved.cmakeProfile == "Debug");
             tools.hide("cmake");
+            frames(1);
+
+            // Phase 4, part 2: building
+            Rml::Element* targetWidget = document_->GetElementById("build-target");
+            check("The top bar shows the build target", targetWidget && !targetWidget->IsClassSet("cm-hidden") &&
+                                                            document_->GetElementById("build-target-name")->GetInnerRML() == "All Targets");
+            waitFor([&] { return !builds.busy(); }, 120000);
+            const cm::CMakeTarget* demoTarget = cmake.model().target("demo");
+            const fs::path artifact = demoTarget && !demoTarget->artifacts.empty() ? demoTarget->artifacts.front() : fs::path();
+            check("Build builds all targets once CMake is done",
+                  builds.state() == cm::Builds::State::Succeeded && !artifact.empty() && fs::exists(artifact) &&
+                      builds.output().find("Build all targets finished") != std::string::npos &&
+                      bench_.buildView().lineCount() > 2);
+            if (builds.state() != cm::Builds::State::Succeeded)
+                std::printf("       %s\n", builds.output().c_str());
+
+            // An error: a problem with its file and line, and clicking it opens the file there
+            builds.setTarget("demo");
+            writeFile(project_ / "src/main.cpp", "int main() {\n    return nope;\n}\n");
+            int runs0 = builds.runs();
+            bench_.commands().run("build.build");
+            waitFor([&] { return builds.runs() > runs0; }, 120000);
+            const cm::BuildProblem* error = nullptr;
+            for (const cm::BuildProblem& p : builds.problems())
+                if (!error && p.severity == cm::BuildProblem::Severity::Error && !p.file.empty())
+                    error = &p;
+            check("A compile error fails the build, with the error's file and line",
+                  builds.state() == cm::Builds::State::Failed && builds.errors() >= 1 && error &&
+                      error->file == project_ / "src/main.cpp" && error->line == 2 &&
+                      builds.title() == "Build demo");
+            Rml::ElementList links;
+            document_->GetElementsByClassName(links, "cm-build-link");
+            Rml::Element* link = links.empty() ? nullptr : links.front();
+            if (link) {
+                link->ScrollIntoView(false);
+                frames(1);
+                click(link);
+            }
+            const bool opened = waitFor([&] {
+                const cm::EditorTab* tab = bench_.editors().active();
+                return tab && tab->path == project_ / "src/main.cpp" && tab->editor->caretLine() == 1;
+            }, 3000);
+            check("Clicking the error opens its file at its line", link && opened);
+            bench_.commands().run("editor.close");
+            frames(1);
+
+            // Clean takes the outputs away; Rebuild builds them again
+            writeFile(project_ / "src/main.cpp", "int main() { return 0; }\n");
+            runs0 = builds.runs();
+            bench_.commands().run("build.clean");
+            waitFor([&] { return builds.runs() > runs0; }, 120000);
+            check("Clean removes what was built", builds.state() == cm::Builds::State::Succeeded && !fs::exists(artifact));
+            runs0 = builds.runs();
+            bench_.commands().run("build.rebuild");
+            waitFor([&] { return builds.runs() > runs0; }, 120000);
+            check("Rebuild builds the chosen target again",
+                  builds.state() == cm::Builds::State::Succeeded && fs::exists(artifact) &&
+                      builds.output().find("--clean-first") != std::string::npos);
+
+            // Stop ends a build at once
+            builds.setTarget("slow");
+            bench_.commands().run("build.build");
+            frames(2);
+            const bool building = builds.state() == cm::Builds::State::Building &&
+                                  !document_->GetElementById("build-stop-button")->IsClassSet("cm-hidden");
+            const auto stopAt = std::chrono::steady_clock::now();
+            bench_.commands().run("build.stop");
+            if (!building || builds.state() != cm::Builds::State::Stopped)
+                std::printf("       state %d, stop button hidden %d\n%s\n", int(builds.state()),
+                            int(document_->GetElementById("build-stop-button")->IsClassSet("cm-hidden")), builds.output().c_str());
+            check("Stop Build ends a build",
+                  building && builds.state() == cm::Builds::State::Stopped &&
+                      std::chrono::steady_clock::now() - stopAt < std::chrono::seconds(5));
+            builds.setTarget("demo");
+            check("The session keeps the build target", bench_.currentSession().buildTarget == "demo");
+            tools.hide("build");
             frames(1);
         }
 

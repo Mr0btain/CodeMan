@@ -1,9 +1,11 @@
 # Phase 4: CMake projects, build and run
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 - **Part 1: the project model.** Profiles from CMake presets, configuring in the background, targets from CMake's
   File API, and clangd pointed at the build's `compile_commands.json`.
+- **Part 2: building.** Build, Rebuild and Clean, for one target or all, from the top bar and the Build menu. Output
+  goes to a Build window, where GCC, Clang, MSVC and linker errors are clickable.
 
 ## The project model (part 1)
 
@@ -54,7 +56,40 @@ Status: **in progress**. Part 1 is done.
   turns this off.
 - **A Build menu.** It has Reload CMake Project and Stop CMake. Building and running join it in later parts.
 
-## Self-test (99 of 99 pass)
+## Building (part 2)
+
+- **The build target.** The top bar's run slot shows it, with a menu: **All Targets**, then the project's targets,
+  executables first (interface libraries are left out). The choice is kept in the session. Next to it is **Build**
+  (the hammer), which turns into **Stop** while a build runs.
+- **Commands,** in the Build menu and Find Action:
+  - **Build** (Ctrl+F9): the chosen target. **Build Project**: all of them.
+  - **Rebuild**: the chosen target, cleaning first (`--clean-first`). **Clean**: the `clean` target.
+  - **Stop Build** (Ctrl+F2). **Select Build Target…**, and **Build** in the View menu for the window.
+- **What runs.** `cmake --build <build folder> [--config <configuration>] [--target <target>] [--clean-first]`,
+  in the build folder. `--config` is passed only for multi-config generators (Visual Studio, Xcode, Ninja
+  Multi-Config). The program is the same `cmake` as configuring uses.
+- **Before building:** open files are saved. A build waits for a configure that's running, and a project whose last
+  configure failed is configured again first. A project that isn't trusted doesn't build, since building runs its
+  code too; CodeMan says so and shows the CMake window.
+- **Stopping.** Builds (and configures) now start in a process group of their own (a job object on Windows), so
+  Stop ends the compilers and tools under `cmake --build` too. Before, a killed `cmake` left its children holding
+  the output open.
+- **The Build window,** at the bottom, opens when a build starts. Its output streams a line at a time, and keeps the
+  last 20,000 lines. It follows the end unless you've scrolled up.
+  - Problems are read from each line (`src/project/BuildOutput.cpp`):
+    - GCC and Clang: `file:line:column: error: …`, also without a column, with `warning`, `note` and
+      `fatal error`.
+    - MSVC: `file(line,column): error C2065: …`, with MSBuild's `12>` prefix.
+    - Linkers: `ld`, `lld`, `collect2`, `undefined reference` lines, and MSVC's `LNK` errors.
+    - Relative paths are relative to the build folder, or to the folder in make's last "Entering directory".
+    - Terminal color codes are removed first.
+  - Errors are red, warnings yellow, notes muted. One that names a file is underlined on hover, and a click opens the
+    file at its line and column (with Back to return).
+  - The last line sums up: "Build demo finished in 2.1 s: 0 errors, 1 warning.", in green, or the failure in red.
+- **The status bar** shows "Build demo…" while it runs, and the result after. When the Build window is hidden, its
+  button gets a dot; a failed build shows the window.
+
+## Self-test (108 of 108 pass)
 
 The Phase 3 checks pass. These are new, and run when cmake is installed:
 
@@ -67,8 +102,20 @@ The Phase 3 checks pass. These are new, and run when cmake is installed:
 - A CMake error fails the configure, the error is in the output, and the last model stays.
 - The session keeps the trust and the profile.
 
+Part 2's:
+
+- A build started while CMake configures waits for it, and the Build window opens.
+- The top bar shows the build target, "All Targets".
+- Once CMake is done, the build runs and the executable is there; the output ends with "finished".
+- A compile error fails the build, with the error's file and line, and clicking it in the Build window opens the
+  file at that line.
+- Clean removes what was built; Rebuild builds it again, with `--clean-first`.
+- Stop Build ends a build of a target that sleeps for 30 seconds, at once.
+- The session keeps the build target.
+
 The unit tests cover presets (inheritance across both files, macros, `$env{}`, conditions, broken files, this
-repository's own presets) and reading a File API reply.
+repository's own presets) and reading a File API reply. Part 2 adds the build output parser (GCC, Clang, MSVC,
+linkers, make's folders, color codes), the build command, and stopping a process tree.
 
 ## Performance
 
@@ -80,4 +127,8 @@ runs on its own thread, and the reply is read there too.
 1. **A project's CMake code is code.** `execute_process` runs anything at configure time, so opening a folder must
    not configure it. CLion asks the same question when a project is opened for the first time.
 2. **The plan put profile switching in the toolbar.** CodeMan has no toolbar yet, so it's in the CMake window's
-   title for now. It moves next to Build and Run when part 2 brings those.
+   title for now. Part 2 put the build target in the top bar; the profile joins it with part 3's run
+   configurations, as CLion shows "demo | Debug".
+3. **Killing `cmake --build` didn't stop the build.** The first Stop Build test took 30 seconds: `cmake` died, but
+   Ninja and its `sleep` kept the pipe open, so the reader waited for them. Starting the build as a process group
+   (or job) and killing that fixed it, and configures get the same, for `execute_process`.

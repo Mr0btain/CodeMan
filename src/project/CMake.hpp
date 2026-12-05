@@ -41,6 +41,20 @@ bool isCMakeProject(const std::filesystem::path& root);
 std::vector<std::string> cmakeConfigureCommand(const std::string& cmake, const std::filesystem::path& root,
                                                const CMakeProfile& profile, bool ninja);
 
+/** Whether [generator] builds several configurations in one folder (Visual Studio, Xcode, Ninja Multi-Config) */
+bool isMultiConfigGenerator(const std::string& generator);
+
+/** What a build does */
+enum class BuildAction { Build, Rebuild, Clean };
+
+/**
+ * The command that builds [target] (empty: all of them) in [buildDir]; [configuration] is passed for a multi-config
+ * [generator]. Rebuild cleans first; Clean builds the clean target
+ */
+std::vector<std::string> cmakeBuildCommand(const std::string& cmake, const std::filesystem::path& buildDir,
+                                           const std::string& target, BuildAction action,
+                                           const std::string& generator = {}, const std::string& configuration = {});
+
 /** Asks CMake, through its File API, to describe the project at the next configure. False if it couldn't be written */
 bool writeCMakeQuery(const std::filesystem::path& buildDir);
 

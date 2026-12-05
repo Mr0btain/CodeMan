@@ -13,6 +13,8 @@
 #include "CodeInsight.hpp"
 #include "CMakeProjects.hpp"
 #include "CMakeView.hpp"
+#include "Builds.hpp"
+#include "BuildView.hpp"
 #include "HierarchyView.hpp"
 #include "Refactoring.hpp"
 #include "LanguageServers.hpp"
@@ -83,6 +85,8 @@ public:
     /** The session as it would be saved now, for tests */
     Session currentSession() { return captureSession(); }
     CMakeView& cmakeView() { return *cmakeView_; }
+    Builds& builds() { return *builds_; }
+    BuildView& buildView() { return *buildView_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
@@ -175,6 +179,13 @@ private:
     std::unique_ptr<CMakeView> cmakeView_;
     /** The CMake window's header: its profiles */
     void showCMakeProfiles();
+    std::unique_ptr<Builds> builds_;
+    std::unique_ptr<BuildView> buildView_;
+    /** Saves the files and builds, showing the Build window */
+    void startBuild(BuildAction action, std::optional<std::string> target = std::nullopt);
+    void openBuildTargetMenu(Rml::Element* anchor);
+    /** The top bar's build target and Build button */
+    void showBuildTarget();
     std::unique_ptr<Annotations> annotations_;
     bool serverStatusChanged_ = false;
     // Places to go back and forward to: (file, offset)

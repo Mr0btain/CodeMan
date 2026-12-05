@@ -65,6 +65,9 @@ public:
     /** Folders changed on disk: reconfigures if one of the project's CMake files did (and cmake.autoReload is on) */
     void foldersChanged(const std::set<std::filesystem::path>& folders);
 
+    /** The cmake program: cmake.path from the user's settings, or "cmake" */
+    std::string program() const;
+
     State state() const { return state_; }
     bool busy() const { return state_ == State::Configuring; }
     /** The last good model; it stays while a reconfigure runs or after one fails */

@@ -16,10 +16,12 @@ class Process {
 public:
     /**
      * Starts [argv][0] (looked up on PATH) in [workingDir]; null and logs why if it can't. [mergeErrors] sends its
-     * stderr into the same pipe as its stdout
+     * stderr into the same pipe as its stdout. [tree] puts it and what it starts in a group of their own (a process
+     * group, or a job object on Windows), so stopping it stops them all: for builds, whose compilers would otherwise
+     * outlive it and keep its output open
      */
     static std::unique_ptr<Process> start(const std::vector<std::string>& argv, const std::string& workingDir = {},
-                                          bool mergeErrors = false);
+                                          bool mergeErrors = false, bool tree = false);
     ~Process();
 
     Process(const Process&) = delete;
@@ -35,7 +37,7 @@ public:
     void stop(int timeoutMs = 2000);
     /** Waits for it to exit; its exit code, or -1 if a signal ended it */
     int wait();
-    /** Kills it without waiting: for another thread that's in wait() or read() */
+    /** Kills it (and, if started as a tree, what it started) without waiting: for another thread in wait() or read() */
     void terminate();
 
     struct Impl;

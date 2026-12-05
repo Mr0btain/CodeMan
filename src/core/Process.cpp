@@ -62,10 +62,11 @@ struct Process::Impl {
     PROCESS_INFORMATION info{};
     HANDLE input = nullptr;  // our end of the child's stdin
     HANDLE output = nullptr; // our end of the child's stdout
+    HANDLE job = nullptr;    // its tree, when started as one
 
     ~Impl()
     {
-        for (HANDLE handle : {input, output, info.hProcess, info.hThread})
+        for (HANDLE handle : {input, output, info.hProcess, info.hThread, job})
             if (handle)
                 CloseHandle(handle);
     }
@@ -110,7 +111,7 @@ std::wstring widen(const std::string& text)
 } // namespace
 
 std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
-                                       bool mergeErrors)
+                                       bool mergeErrors, bool tree)
 {
     if (argv.empty())
         return nullptr;
@@ -143,8 +144,21 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
 
     auto impl = std::make_unique<Impl>();
     const std::wstring dir = widen(workingDir);
-    const BOOL ok = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr,
+    // A tree goes in a job, which it joins before it runs (so before it can start anything)
+    if (tree) {
+        impl->job = CreateJobObjectW(nullptr, nullptr);
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (impl->job)
+            SetInformationJobObject(impl->job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
+    }
+    const DWORD flags = CREATE_NO_WINDOW | (impl->job ? CREATE_SUSPENDED : 0);
+    const BOOL ok = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, flags, nullptr,
                                    dir.empty() ? nullptr : dir.c_str(), &startup, &impl->info);
+    if (ok && impl->job) {
+        AssignProcessToJobObject(impl->job, impl->info.hProcess);
+        ResumeThread(impl->info.hThread);
+    }
     CloseHandle(childIn);
     CloseHandle(childOut);
     if (!ok) {
@@ -192,7 +206,13 @@ void Process::stop(int timeoutMs)
         TerminateProcess(impl_->info.hProcess, 1);
 }
 
-void Process::terminate() { TerminateProcess(impl_->info.hProcess, 1); }
+void Process::terminate()
+{
+    if (impl_->job)
+        TerminateJobObject(impl_->job, 1);
+    else
+        TerminateProcess(impl_->info.hProcess, 1);
+}
 
 int Process::wait()
 {
@@ -209,6 +229,11 @@ struct Process::Impl {
     int output = -1;
     bool exited = false;
     int exitCode = -1;
+    // Its own process group, when started as a tree
+    bool group = false;
+
+    /** Kills it, or its group */
+    void kill() const { ::kill(group ? -pid : pid, SIGKILL); }
 
     void record(int status) { exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1; }
 
@@ -222,7 +247,7 @@ struct Process::Impl {
 };
 
 std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
-                                       bool mergeErrors)
+                                       bool mergeErrors, bool tree)
 {
     if (argv.empty())
         return nullptr;
@@ -264,9 +289,17 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
         cargs.push_back(arg.data());
     cargs.push_back(nullptr);
 
+    // A tree gets a process group of its own, whose id is its pid
+    posix_spawnattr_t attributes;
+    posix_spawnattr_init(&attributes);
+    if (tree) {
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attributes, 0);
+    }
     pid_t pid = -1;
-    const int error = posix_spawn(&pid, cargs[0], &actions, nullptr, cargs.data(), environ);
+    const int error = posix_spawn(&pid, cargs[0], &actions, &attributes, cargs.data(), environ);
     posix_spawn_file_actions_destroy(&actions);
+    posix_spawnattr_destroy(&attributes);
     ::close(toChild[0]);
     ::close(fromChild[1]);
     if (error != 0) {
@@ -280,6 +313,7 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
 
     auto impl = std::make_unique<Impl>();
     impl->pid = pid;
+    impl->group = tree;
     impl->input = toChild[1];
     impl->output = fromChild[0];
     return std::unique_ptr<Process>(new Process(std::move(impl)));
@@ -334,7 +368,7 @@ void Process::stop(int timeoutMs)
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    kill(impl_->pid, SIGKILL);
+    impl_->kill();
     waitpid(impl_->pid, &status, 0);
     impl_->exited = true;
     impl_->record(status);
@@ -343,7 +377,7 @@ void Process::stop(int timeoutMs)
 void Process::terminate()
 {
     if (impl_->pid > 0 && !impl_->exited)
-        kill(impl_->pid, SIGKILL);
+        impl_->kill();
 }
 
 int Process::wait()
