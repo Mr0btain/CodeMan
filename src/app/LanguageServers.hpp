@@ -10,11 +10,13 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace tmui {
@@ -30,7 +32,7 @@ class Settings;
 
 class LanguageServers {
 public:
-    enum class State { Missing, Starting, Ready, Stopped, Crashed };
+    enum class State { Missing, Downloading, Starting, Ready, Stopped, Crashed };
 
     struct Status {
         std::string id;
@@ -61,6 +63,13 @@ public:
 
     void restart(const std::string& id);
     void stop(const std::string& id);
+
+    /** What [id]'s download is ("clangd 23.1.0 (118 MB)"), if it's missing and the pack has one for this platform */
+    std::string downloadable(const std::string& id) const;
+    /** Downloads [id]'s pinned build; once it's installed, the server starts. Only ever when asked */
+    void download(const std::string& id);
+    void cancelDownload(const std::string& id);
+    bool downloading(const std::string& id) const { return installs_.count(id) > 0; }
 
     /** The ready client for [tab]'s language, or null */
     LspClient* clientFor(const EditorTab& tab);
@@ -117,6 +126,14 @@ private:
     std::map<std::string, std::unique_ptr<Server>> servers_;
     std::map<std::filesystem::path, std::vector<Diagnostic>> diagnostics_;
     std::map<std::filesystem::path, std::string> diagnosticsServer_;
+    // Downloads under way, by server id. Apart from servers_: closing the project doesn't end them
+    struct Install {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+        std::string progress;
+    };
+    std::map<std::string, Install> installs_;
+    void finishInstall(const std::string& id, bool ok, const std::string& program, const std::string& error);
     std::shared_ptr<char> alive_ = std::make_shared<char>(0);
 };
 

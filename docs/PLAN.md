@@ -56,6 +56,7 @@ run/debug experience and the UI, where an IDE earns its keep.
 | Version control | The `git` executable, parsing porcelain output | No libgit2 license or build cost. It behaves exactly like the user's own git |
 | File watching | efsw (MIT) | inotify, FSEvents and ReadDirectoryChangesW behind one interface |
 | Search | Our own multi-threaded search with PCRE2 (BSD) that respects `.gitignore` | Fast find in files, and no ripgrep process to ship |
+| Downloads | The system's curl, a SHA-256 check, and miniz (MIT) for zip archives | Language servers fetched on first use, without a TLS library in the app |
 | Extensions | Declarative packs now, WebAssembly code extensions later (see Extensions) | Most language support needs no code, and code extensions run sandboxed |
 | Settings | JSON with comments, per user and per project (`.codeman/`) | Easy to diff and to share in a repo |
 | Language and build | C++20, CMake presets, FetchContent pinned to tags, like the kit | Consistent with the kit; one `cmake --preset` builds everything |
@@ -189,7 +190,7 @@ palette, dialogs), so a large repaint never pays for blur.
 
 ```
 CMakeLists.txt  CMakePresets.json
-cmake/                 dependencies (the kit, tree-sitter, nlohmann/json, libvterm, efsw, PCRE2, wasmtime)
+cmake/                 dependencies (the kit, tree-sitter, nlohmann/json, libvterm, efsw, PCRE2, miniz, wasmtime)
 src/
   core/                buffers, documents, commands, settings, workspace, tasks/processes, file watching
   syntax/              tree-sitter wrapper, query runner, highlighter, folding and indents
@@ -345,7 +346,7 @@ Commit). Those should arrive into a layout that already has a place for them.
 
 ### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
 
-Status: **five parts are in** ([PHASE3.md](PHASE3.md)).
+Status: **done**, in eight parts ([PHASE3.md](PHASE3.md)).
 
 - **Part 1:** the pack loader, the built-in `cpp` and `cmake` packs, tree-sitter folding and the Structure tool
   window.
@@ -359,8 +360,7 @@ Status: **five parts are in** ([PHASE3.md](PHASE3.md)).
 - **Part 6:** call and type hierarchies, in a Hierarchy tool window.
 - **Part 7:** indentation from tree-sitter `indents` queries: Enter, Auto-Indent Lines, and Reformat Code without a
   server.
-
-Still to do: downloading clangd.
+- **Part 8:** downloading a pinned clangd (23.1.0) when the system has none, checked against its SHA-256.
 
 - The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
 - tree-sitter highlighting, folding, indentation and outline (the Structure tool window).

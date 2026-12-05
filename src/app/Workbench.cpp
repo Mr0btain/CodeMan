@@ -53,7 +53,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
                   "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
-              "editor.collapseAll", "editor.expandAll", "lsp.restart", "file.lineEndingLF", "file.lineEndingCRLF"}},
+              "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -75,6 +75,8 @@ void setText(Rml::Element* element, const std::string& text)
 Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path dataDir)
     : app_(app), document_(document), dataDir_(std::move(dataDir)), recent_(dataDir_ / "recent-projects.json"), quick_(app)
 {
+    // Language servers CodeMan downloads go in the data folder
+    setServerInstallRoot(dataDir_ / "servers");
     timers_ = std::make_unique<Timers>(app_);
     tooltips_ = std::make_unique<Tooltips>(*timers_, document_);
     tools_ = std::make_unique<ToolWindows>(app_, *tooltips_, document_);
@@ -383,6 +385,21 @@ void Workbench::addCommands()
                            servers_->restart(s.id);
                    },
                    [this] { return !servers_->statuses().empty(); }});
+    // The active file's server, when it's missing and its pack has a build to download
+    auto downloadableServer = [this]() -> std::string {
+        EditorTab* tab = editors_->active();
+        const std::string id = tab ? servers_->serverIdFor(*tab) : std::string();
+        for (const LanguageServers::Status& s : servers_->statuses())
+            if (s.id == id && s.state == LanguageServers::State::Missing && !servers_->downloadable(id).empty())
+                return id;
+        return {};
+    };
+    commands_.add({"lsp.downloadServer", "Download Language Server", "Code",
+                   [this, downloadableServer] {
+                       if (const std::string id = downloadableServer(); !id.empty())
+                           servers_->download(id);
+                   },
+                   [downloadableServer] { return !downloadableServer().empty(); }});
     commands_.add({"view.toggleProblems", "Problems", "View", [this] { tools_->activate("problems"); }, haveProject,
                    "codeman://icons/problems.svg"});
 
@@ -1263,6 +1280,9 @@ void Workbench::afterFrame()
                 case LanguageServers::State::Missing:
                     serverText = s.name + ": not found";
                     break;
+                case LanguageServers::State::Downloading:
+                    serverText = s.name + ": downloading";
+                    break;
                 case LanguageServers::State::Stopped:
                     serverText = s.name + ": stopped";
                     break;
@@ -1867,6 +1887,18 @@ void Workbench::serverMenu(Rml::Element* anchor)
             stop.text = "Stop " + s.name;
             stop.onClick = [this, id = s.id] { servers_->stop(id); };
             items.push_back(std::move(stop));
+        }
+        if (const std::string offer = servers_->downloadable(s.id); s.state == LanguageServers::State::Missing && !offer.empty()) {
+            tmui::MenuItem get;
+            get.text = "Download " + offer;
+            get.onClick = [this, id = s.id] { servers_->download(id); };
+            items.push_back(std::move(get));
+        }
+        if (s.state == LanguageServers::State::Downloading) {
+            tmui::MenuItem cancel;
+            cancel.text = "Cancel the Download";
+            cancel.onClick = [this, id = s.id] { servers_->cancelDownload(id); };
+            items.push_back(std::move(cancel));
         }
         if (s.state == LanguageServers::State::Missing && !def->install.empty()) {
             tmui::MenuItem how;

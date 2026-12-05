@@ -2,6 +2,7 @@
 
 #include "core/Process.hpp"
 #include "core/Settings.hpp"
+#include "core/Zip.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -91,6 +92,52 @@ std::vector<std::string> stringList(const Json& value)
             if (item.is_string())
                 out.push_back(item.get<std::string>());
     return out;
+}
+
+/**
+ * A server's "download", for this platform: {"version", "program", "files": {"linux-x86_64": {"url", "sha256",
+ * "size"}, "macos": {...}}}. A platform key with an architecture wins over one without. Nothing if there's no build
+ * for this platform; [fail] hears what's wrong with a broken entry
+ */
+std::optional<LanguageServerDef::Download> parseDownload(const Json& entry, const std::string& id,
+                                                         const std::function<void(const std::string&)>& fail)
+{
+    if (entry.is_null())
+        return std::nullopt;
+    auto broken = [&](const std::string& why) {
+        fail("language server " + id + "'s download " + why);
+        return std::nullopt;
+    };
+    if (!entry.is_object())
+        return broken("isn't an object");
+    LanguageServerDef::Download d;
+    d.version = entry.value("version", std::string());
+    d.program = entry.value("program", std::string());
+    const bool plainVersion = !d.version.empty() && d.version.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
+                                                                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ.-_+") == std::string::npos;
+    if (!plainVersion || d.version.find("..") != std::string::npos)
+        return broken("needs a \"version\" of letters, digits, dots and dashes");
+    if (!safeZipName(d.program) || d.program.back() == '/')
+        return broken("needs a \"program\" inside the archive");
+    const Json files = entry.value("files", Json::object());
+    if (!files.is_object())
+        return broken("needs \"files\" by platform");
+    for (const std::string& key : platformKeys()) {
+        const Json file = files.value(key, Json());
+        if (!file.is_object())
+            continue;
+        d.url = file.value("url", std::string());
+        d.sha256 = file.value("sha256", std::string());
+        const Json size = file.value("size", Json());
+        d.size = size.is_number_unsigned() ? size.get<std::uint64_t>() : 0;
+        std::transform(d.sha256.begin(), d.sha256.end(), d.sha256.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (d.url.rfind("https://", 0) != 0 && d.url.rfind("file://", 0) != 0)
+            return broken("for " + key + " needs an https URL");
+        if (d.sha256.size() != 64 || d.sha256.find_first_not_of("0123456789abcdef") != std::string::npos)
+            return broken("for " + key + " needs its \"sha256\"");
+        return d;
+    }
+    return std::nullopt;
 }
 
 } // namespace
@@ -284,6 +331,7 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         def.initializationOptions = entry.value("initializationOptions", Json());
         def.settings = entry.value("settings", Json::object());
         def.install = entry.value("install", std::string());
+        def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });
         if (existing != servers_.end())
@@ -317,6 +365,61 @@ const LanguageServerDef* PackRegistry::server(const std::string& id) const
         if (s->id == id)
             return s.get();
     return nullptr;
+}
+
+std::vector<std::string> platformKeys()
+{
+#if defined(_WIN32)
+    const std::string os = "windows";
+#elif defined(__APPLE__)
+    const std::string os = "macos";
+#else
+    const std::string os = "linux";
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+    return {os + "-x86_64", os};
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return {os + "-arm64", os};
+#else
+    return {os};
+#endif
+}
+
+namespace {
+
+fs::path& installRoot()
+{
+    static fs::path root;
+    return root;
+}
+
+#ifdef _WIN32
+const char* const programSuffix = ".exe";
+#else
+const char* const programSuffix = "";
+#endif
+
+} // namespace
+
+void setServerInstallRoot(const fs::path& root) { installRoot() = root; }
+
+const fs::path& serverInstallRoot() { return installRoot(); }
+
+fs::path serverInstallFolder(const LanguageServerDef& def)
+{
+    if (!def.download || installRoot().empty())
+        return {};
+    return installRoot() / def.id / def.download->version;
+}
+
+std::string installedServerProgram(const LanguageServerDef& def)
+{
+    const fs::path folder = serverInstallFolder(def);
+    if (folder.empty())
+        return {};
+    std::error_code ec;
+    const fs::path program = folder / fs::path(def.download->program + programSuffix);
+    return fs::is_regular_file(program, ec) ? program.string() : std::string();
 }
 
 std::string findServerProgram(const LanguageServerDef& def, const std::string& configured)
@@ -368,7 +471,7 @@ std::string findServerProgram(const LanguageServerDef& def, const std::string& c
                 if (runnable(folder / (name + exe)))
                     return (folder / (name + exe)).string();
     }
-    return {};
+    return installedServerProgram(def);
 }
 
 const LanguageDef* PackRegistry::forFile(const fs::path& path) const

@@ -63,6 +63,25 @@ else()
     target_compile_options(cm_grammar_cmake PRIVATE -O2 -w)
 endif()
 
+# --- miniz: reading the zip archives language servers are downloaded in ---
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+    URL_HASH SHA256=f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-build   # one .c file, built below
+)
+FetchContent_MakeAvailable(miniz)
+add_library(cm_miniz STATIC "${miniz_SOURCE_DIR}/miniz.c")
+target_include_directories(cm_miniz PUBLIC "${miniz_SOURCE_DIR}")
+# Its own names only: FreeType may bring zlib's
+target_compile_definitions(cm_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+set_target_properties(cm_miniz PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(cm_miniz PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_miniz PRIVATE -O2 -w)
+endif()
+
 # --- nlohmann/json: JSON-RPC for LSP and DAP ---
 FetchContent_Declare(json
     URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz

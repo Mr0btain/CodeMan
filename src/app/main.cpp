@@ -7,6 +7,8 @@
 //   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
 
 #include "Workbench.hpp"
+#include "core/Sha256.hpp"
+#include "core/Zip.hpp"
 #include "ext/Packs.hpp"
 #include "CodeCompletion.hpp"
 #include "Refactoring.hpp"
@@ -783,6 +785,49 @@ public:
             tools.hide("problems");
             frames(1);
         }
+
+#ifndef _WIN32
+        // Downloading a language server: a stand-in pack whose server comes as a zip, from a file:// URL
+        {
+            const fs::path archive = project_.parent_path() / "fakels-1.0.zip";
+            cm::writeZip(archive, {{"fakels-1.0/bin/fakels", "#!/bin/sh\nexec cat >/dev/null\n"}});
+            const std::string sum = cm::sha256File(archive).value_or("");
+            const std::string manifest = R"({ "id": "selftest", "name": "Self-test", "version": "1",
+                "languages": [{ "id": "fakelang", "name": "Fake", "extensions": [".fake"] }],
+                "languageServers": [{ "id": "fakels", "name": "FakeLS", "languages": ["fakelang"],
+                    "command": ["codeman-selftest-fakels"],
+                    "download": { "version": "1.0", "program": "fakels-1.0/bin/fakels",
+                        "files": { ")" + cm::platformKeys().back() + R"(": { "url": ")" +
+                                         cm::LspClient::fileUri(archive.string()) + R"(", "sha256": ")" + sum +
+                                         R"(", "size": )" + std::to_string(fs::file_size(archive)) + "}}}}]}";
+            cm::packRegistry().addPack(manifest, [](const std::string&) { return std::nullopt; }, "self-test");
+            const fs::path fake = project_ / "notes.fake";
+            writeFile(fake, "hello\n");
+            bench_.openAt(fake, 0, 0);
+            frames(2);
+            auto& servers = bench_.languageServers();
+            auto stateOf = [&] {
+                for (const auto& s : servers.statuses())
+                    if (s.id == "fakels")
+                        return s.state;
+                return cm::LanguageServers::State::Stopped;
+            };
+            check("A missing server with a download is offered", stateOf() == cm::LanguageServers::State::Missing &&
+                                                                     servers.downloadable("fakels") == "FakeLS 1.0 (0 MB)" &&
+                                                                     bench_.commands().isEnabled("lsp.downloadServer"));
+            bench_.commands().run("lsp.downloadServer");
+            const bool started = stateOf() == cm::LanguageServers::State::Downloading &&
+                                 waitFor([&] { return !servers.downloading("fakels"); }, 15000);
+            const fs::path installed = cm::serverInstallRoot() / "fakels/1.0/fakels-1.0/bin/fakels";
+            check("Download Language Server installs it and starts it",
+                  started && fs::is_regular_file(installed) && stateOf() == cm::LanguageServers::State::Starting);
+            if (!started || stateOf() != cm::LanguageServers::State::Starting)
+                std::printf("       state %d, installed %d\n", int(stateOf()), int(fs::is_regular_file(installed)));
+            servers.stop("fakels");
+            bench_.commands().run("editor.close");
+            frames(1);
+        }
+#endif
 
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);

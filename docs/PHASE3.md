@@ -1,6 +1,6 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **seven parts are in**.
+Status: **done**, in eight parts. What's left over is listed under [Still to do](#still-to-do-after-phase-3).
 
 - **Part 1:**
   - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
@@ -36,10 +36,12 @@ Status: **seven parts are in**.
   - Enter places the new line from the syntax tree.
   - Auto-Indent Lines (Ctrl+Alt+I).
   - Reformat Code indents files that no server formats.
+- **Part 8: downloading clangd.**
+  - When clangd isn't on the system, CodeMan offers a pinned build (23.1.0) from the status bar.
+  - The download is checked against its SHA-256 and unpacked into the data folder.
+  - clangd then starts.
 
-Downloading clangd is next.
-
-The self-test passes 89 of 89 checks on Linux, in debug and release builds. Twenty-nine of those checks run
+The self-test passes 91 of 91 checks on Linux, in debug and release builds. Twenty-nine of those checks run
 against the real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
@@ -82,6 +84,8 @@ against the real clangd 21. All the unit tests pass.
 | `src/lsp/Hierarchy` | Call and type hierarchy items and calls as data |
 | `src/app/HierarchyView` | The Hierarchy tool window: asking for a hierarchy, opening nodes, keys, going to a row's place |
 | `extensions/*/queries/indents.scm` | Where lines go, for each pack's language |
+| `src/ext/ServerInstall` | Downloading a server's pinned build: curl, the checksum, extracting, moving it into place |
+| `src/core/Sha256`, `src/core/Zip` | SHA-256, and zip archives through miniz |
 | `src/app/Annotations` | Asks for semantic tokens and inlay hints for the tabs on screen, and hands them to the editor |
 | `src/app/CodeCompletion` | The completion and parameter info popups, their keys, and snippet tab stops |
 | `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
@@ -341,6 +345,37 @@ against the real clangd 21. All the unit tests pass.
 - **Reformat Code (Ctrl+Alt+L)** indents the file, or the selected lines, when no language server formats it.
   CMake files get this now.
 
+## Downloading clangd (part 8)
+
+- **The pack names the build.** A server's `download` in its manifest gives:
+  - the version;
+  - the program's path inside the archive;
+  - for each platform, the URL, SHA-256 and size.
+
+  The cpp pack pins clangd 23.1.0 from github.com/clangd/clangd for Linux x86_64, macOS and Windows. Its checksums
+  are the ones GitHub's release API gives.
+- **The manifest is checked.**
+  - URLs must be https (or `file://`, for local copies).
+  - Checksums must be 64 hex digits.
+  - The program must be a path inside the archive, and the version a plain name.
+
+  A broken entry is reported like any pack error. A platform with no build (Linux on ARM, here) just isn't offered
+  one.
+- **Only when asked.** When clangd isn't found, the message says it can be downloaded. Its menu in the status bar
+  then offers "Download clangd 23.1.0 (118 MB)", and so does the Download Language Server command. While it
+  downloads, the status bar shows the percentage and the menu offers Cancel.
+- **Installing.**
+  - curl fetches the archive. It ships with Linux, macOS and Windows 10 and later. It follows https redirects only.
+  - The SHA-256 is checked.
+  - miniz extracts the archive beside the final folder. An entry naming a path outside it, or a symbolic link,
+    fails the whole archive before anything is written.
+  - The program is made executable.
+  - The folder is moved to `<data folder>/servers/<id>/<version>`.
+  - On any failure or a cancel, nothing is left behind. A half-done install is never found.
+  - Then the server restarts and opens the tabs again.
+- **Finding it.** The system's clangd is still looked for first: `lsp.clangd.path`, then PATH, then the usual
+  install folders. The downloaded one comes last.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -361,7 +396,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (89 of 89 pass)
+## Self-test (91 of 91 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -381,6 +416,10 @@ The Phase 2.5 checks pass. These checks are new:
   - Enter inside an `if()` block goes one level in.
   - Ctrl+Alt+L, with no server to format the file, indents a line that lost its indentation.
   - Undo takes it all back.
+- **Downloading a server.** A stand-in pack's server comes as a zip from a `file://` URL. Its program is a script
+  that reads its input and never answers.
+  - Opening one of its files shows the server missing, with a download offered and the command enabled.
+  - Download Language Server installs it in the data folder and starts it.
 - **clangd** (skipped, and said so, where clangd isn't installed).
   - clangd reports an undeclared name. It shows in the editor and in Problems.
   - Ctrl+Q shows clangd's documentation for the function at the caret.
@@ -449,7 +488,14 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
   - a closer after the caret.
 - the simple rule kept for comments and broken code;
 - Auto-Indent over whole C++ and CMake files: blocks, `else`, continued calls, empty lines and block comments;
-- the packs' indents queries compiling.
+- the packs' indents queries compiling;
+- SHA-256 against the standard test vectors, fed whole and in pieces;
+- zip entry names that would reach outside their folder;
+- extracting, with an archive holding `../evil.txt` refused before anything is written;
+- installing from a `file://` URL: the files, the executable bit, being found, and leaving nothing behind after a
+  checksum mismatch or a missing file;
+- a pack's `download` entry: a build for this platform, none for another, and http URLs, escaping program paths and
+  odd versions refused.
 
 ## Findings
 
@@ -498,8 +544,12 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
     `;`, which CodeMan uses. But `foo(a,` inside a function, and CMake's `if(A)` before its `endif()`, become ERROR
     nodes, and Enter falls back to the simple rule there. Smarter error recovery means reading what's inside an
     ERROR node; that's left for later.
+14. **clangd's Linux build is x86_64 only.** github.com/clangd/clangd publishes no Linux ARM build, so on this
+    machine there's nothing to offer. The self-test runs the download with a stand-in server. The real archive was
+    checked by hand: the Windows one, over https, matched its checksum and extracted all 354 files with miniz. That
+    run also found that progress read as a huge negative number before curl had written anything; that's fixed.
 
-## Still to do in Phase 3
+## Still to do after Phase 3
 
 - **Indentation extras:**
   - re-indenting a line as `}` or `else` is typed on it;
@@ -515,8 +565,9 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
   - document and workspace symbols in Search Everywhere;
   - pull diagnostics.
 - **Choosing a definition.** Go to definition with several results opens the first. It should offer a list.
-- **clangd downloads.** CodeMan finds clangd on the system but can't download a pinned build yet. Per-project
-  `.clangd` settings and flags wait for Phase 4's `compile_commands.json`.
+- **clangd setup:**
+  - per-project `.clangd` settings and flags wait for Phase 4's `compile_commands.json`;
+  - newer pinned builds are picked up by changing the pack's version, and old ones aren't removed yet.
 - **Folding extras:**
   - keeping collapsed regions in the session;
   - folding imports and comment blocks by default;

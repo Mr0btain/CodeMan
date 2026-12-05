@@ -4,11 +4,14 @@ add_library(codeman-core STATIC
     core/FileWatcher.cpp
     core/Process.cpp
     core/Search.cpp
+    core/Sha256.cpp
+    core/Zip.cpp
     core/Settings.cpp
     core/TextBuffer.cpp
     core/TextFile.cpp
     editor/EditModel.cpp
     ext/Packs.cpp
+    ext/ServerInstall.cpp
     lsp/Completion.cpp
     lsp/LspClient.cpp
     lsp/Semantic.cpp
@@ -22,7 +25,7 @@ add_library(codeman-core STATIC
 )
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
-                                   PRIVATE cm_grammar_cpp cm_grammar_cmake efsw pcre2-8-static ${CMAKE_DL_LIBS})
+                                   PRIVATE cm_grammar_cpp cm_grammar_cmake cm_miniz efsw pcre2-8-static ${CMAKE_DL_LIBS})
 # The first-party packs (extensions/), built in
 cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")
 

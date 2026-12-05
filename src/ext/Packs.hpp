@@ -14,6 +14,7 @@
 
 #include <filesystem>
 #include <functional>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -57,6 +58,17 @@ struct LanguageServerDef {
     nlohmann::json settings = nlohmann::json::object();
     /** What to tell someone who doesn't have it */
     std::string install;
+    /** A pinned build CodeMan can download for this platform (the manifest's "download"), if there is one */
+    struct Download {
+        std::string version;
+        /** The program inside the archive, without .exe ("clangd_23.1.0/bin/clangd") */
+        std::string program;
+        std::string url;
+        /** The archive's SHA-256, lower-case hex */
+        std::string sha256;
+        std::uint64_t size = 0;
+    };
+    std::optional<Download> download;
     std::string pack;
 };
 
@@ -112,8 +124,21 @@ private:
 /** The registry the app uses. It has the built-in packs from the start; the app adds the user's */
 PackRegistry& packRegistry();
 
-/** Where [def]'s program is: [configured] if set, else found on PATH or in its search paths. Empty if nowhere */
+/**
+ * Where [def]'s program is: [configured] if set, else found on PATH, in its search paths, or downloaded (in the
+ * install folder). Empty if nowhere
+ */
 std::string findServerProgram(const LanguageServerDef& def, const std::string& configured = {});
+
+/** Where downloaded servers go: <data folder>/servers, set by the app. Empty: nothing is downloaded */
+void setServerInstallRoot(const std::filesystem::path& root);
+const std::filesystem::path& serverInstallRoot();
+/** The folder [def]'s download is installed in (<root>/<id>/<version>), or empty if it has none */
+std::filesystem::path serverInstallFolder(const LanguageServerDef& def);
+/** The downloaded program for [def], if it's been installed; else empty */
+std::string installedServerProgram(const LanguageServerDef& def);
+/** This platform as download keys name it, most specific first: {"linux-x86_64", "linux"} */
+std::vector<std::string> platformKeys();
 
 /** A grammar built into CodeMan, by name ("cpp", "cmake"), or null */
 const TSLanguage* builtinGrammar(const std::string& name);
