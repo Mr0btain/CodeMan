@@ -11,7 +11,7 @@ The highlight and fold queries come from the grammars' own repositories, under t
 - `cmake/queries/highlights.scm` and `folds.scm`: [tree-sitter-cmake](https://github.com/uyha/tree-sitter-cmake)
   v0.7.6, with its two `#lua-match?` patterns rewritten as `#match?`
 
-The outline queries and the C++ folds are CodeMan's own.
+The outline and indents queries, and the C++ folds, are CodeMan's own.
 
 ## The manifest
 
@@ -36,6 +36,15 @@ The outline queries and the C++ folds are CodeMan's own.
     are for predicates only.
   - `folds` marks regions with `@fold`.
   - `outline` marks items with `@item.<kind>`, their `@name` and an optional `@context`.
+  - `indents` places new lines, and lines re-indented with Ctrl+Alt+I. A line goes where the innermost node holding
+    it, and starting on an earlier line, puts it:
+    - `@indent`: the node's lines go one level in from the line it starts on. Several starting on one line count once.
+    - `@outdent`: a line starting with this goes back to the holding node's level (`}`, `else`).
+    - `@indent.open`: the node goes on after its last line (`case 1:`).
+    - `@indent.ignore`: lines inside it are left alone (comments, strings).
+
+    A line with a sibling before it on its own line lines up with that sibling instead, so a file's own style carries
+    on. Without an `indents` query, Enter keeps the line's indentation and adds a level after an opening bracket.
 - Predicates: `#eq?`, `#match?` (ECMAScript regular expressions), `#any-of?` and their `#not-` forms.
 - `languageIds` (optional): the LSP `languageId` for some extensions, where it isn't the language's `id`
   (`{ ".c": "c" }`).

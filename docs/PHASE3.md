@@ -1,6 +1,6 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **six parts are in**.
+Status: **seven parts are in**.
 
 - **Part 1:**
   - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
@@ -32,10 +32,14 @@ Status: **six parts are in**.
   - Call Hierarchy (Ctrl+Alt+H): callers or callees, opened a level at a time.
   - Type Hierarchy (Ctrl+H): subtypes or supertypes.
   - Both are in a new Hierarchy tool window.
+- **Part 7: indentation from tree-sitter.**
+  - Enter places the new line from the syntax tree.
+  - Auto-Indent Lines (Ctrl+Alt+I).
+  - Reformat Code indents files that no server formats.
 
-Indentation queries and downloading clangd are next.
+Downloading clangd is next.
 
-The self-test passes 86 of 86 checks on Linux, in debug and release builds. Twenty-nine of those checks run
+The self-test passes 89 of 89 checks on Linux, in debug and release builds. Twenty-nine of those checks run
 against the real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
@@ -77,6 +81,7 @@ against the real clangd 21. All the unit tests pass.
 | `src/lsp/Semantic` | Semantic tokens and inlay hints as data: decoding, the legend, and token types as highlight names |
 | `src/lsp/Hierarchy` | Call and type hierarchy items and calls as data |
 | `src/app/HierarchyView` | The Hierarchy tool window: asking for a hierarchy, opening nodes, keys, going to a row's place |
+| `extensions/*/queries/indents.scm` | Where lines go, for each pack's language |
 | `src/app/Annotations` | Asks for semantic tokens and inlay hints for the tabs on screen, and hands them to the editor |
 | `src/app/CodeCompletion` | The completion and parameter info popups, their keys, and snippet tab stops |
 | `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
@@ -311,6 +316,31 @@ against the real clangd 21. All the unit tests pass.
   - The tree isn't kept with the session.
 - **Keys.** These are IntelliJ's keys, and they use Ctrl on macOS too, where Cmd+H hides the app.
 
+## Indentation (part 7)
+
+- **The `indents` query.** Each pack now has one, and packs from users can add their own. Its captures:
+  - `@indent`: a node whose lines go one level in from the line it starts on.
+  - `@outdent`: a token that, starting a line, takes it back to the block's level (`}`, `)`, `{`, `else`, `public:`).
+  - `@indent.open`: a node that goes on after its last line, like a `case` after its label.
+  - `@indent.ignore`: nodes whose lines are left alone (comments and strings).
+- **How a line is placed.** CodeMan finds the innermost node that holds the line and starts on an earlier line.
+  - If a sibling before the line starts its own line, the line lines up with that sibling.
+  - Otherwise it's the indentation of the line the node starts on, one level more if that line has an `@indent` node.
+  - Everything is relative to the lines around it, not counted from the file's top. So a file's own style carries
+    on, such as namespaces that are indented or not.
+  - A node whose last token the parser made up (the `;` it expected after `if (x)`) still holds the line, so Enter
+    after `if (x)` goes one level in.
+- **Enter** uses this when the tree is up to date. It falls back to the old rule, the line's indentation plus a
+  level after an opening bracket, in these cases:
+  - right after an edit, while the new parse is on its way;
+  - in code broken badly enough to parse as an error;
+  - inside comments and strings.
+- **Shift+Enter and Ctrl+Alt+Enter** use it too.
+- **Auto-Indent Lines (Ctrl+Alt+I).** Re-indents the lines holding a caret or selection, as one undo step. Each line
+  sees the lines above it as already fixed. Empty lines stay empty.
+- **Reformat Code (Ctrl+Alt+L)** indents the file, or the selected lines, when no language server formats it.
+  CMake files get this now.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -331,7 +361,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (86 of 86 pass)
+## Self-test (89 of 89 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -347,6 +377,10 @@ The Phase 2.5 checks pass. These checks are new:
   - Clicking an item goes to it.
   - The item at the caret is selected.
 - **CMake.** `CMakeLists.txt` is CMake: it's highlighted, and its project and target show in Structure.
+- **Indentation**, in `CMakeLists.txt`.
+  - Enter inside an `if()` block goes one level in.
+  - Ctrl+Alt+L, with no server to format the file, indents a line that lost its indentation.
+  - Undo takes it all back.
 - **clangd** (skipped, and said so, where clangd isn't installed).
   - clangd reports an undeclared name. It shows in the editor and in Problems.
   - Ctrl+Q shows clangd's documentation for the function at the caret.
@@ -403,7 +437,19 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 - semantic tokens decoded from the relative format, refusing malformed data;
 - token types and modifiers as capture names;
 - inlay hints with label parts, and broken ones left out;
-- hierarchy items, kept whole to send back, and incoming and outgoing calls with their call sites.
+- hierarchy items, kept whole to send back, and incoming and outgoing calls with their call sites;
+- Enter's indentation from the tree. The cases:
+  - a block, opened and closed;
+  - after a statement;
+  - a body without braces, and the line after it;
+  - a `case`;
+  - after `public:`;
+  - namespaces in both styles;
+  - a brace on its own line;
+  - a closer after the caret.
+- the simple rule kept for comments and broken code;
+- Auto-Indent over whole C++ and CMake files: blocks, `else`, continued calls, empty lines and block comments;
+- the packs' indents queries compiling.
 
 ## Findings
 
@@ -448,10 +494,17 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
     going to that caller opened `main.cpp`. This is common in projects with several executables. Phase 4's
     `compile_commands.json` won't fix it: the two `main`s still share a symbol ID. The self-test uses a caller with a
     name of its own.
+13. **Half-typed code often parses as an error.** tree-sitter-cpp gives `if (x)` with nothing after it a made-up
+    `;`, which CodeMan uses. But `foo(a,` inside a function, and CMake's `if(A)` before its `endif()`, become ERROR
+    nodes, and Enter falls back to the simple rule there. Smarter error recovery means reading what's inside an
+    ERROR node; that's left for later.
 
 ## Still to do in Phase 3
 
-- **tree-sitter indentation:** `indents` queries for Enter and reformatting lines.
+- **Indentation extras:**
+  - re-indenting a line as `}` or `else` is typed on it;
+  - guessing better inside ERROR nodes;
+  - continuation indents of two levels, as IntelliJ uses.
 - **More LSP features:**
   - completion extras: postfix and smart completion, and committing on characters like `(`;
   - go to declaration, type and implementation;

@@ -78,6 +78,13 @@ public:
     bool readOnly = false;
 
     // --- Hooks ---
+    /**
+     * Smart indentation (from the language's indents query): the indentation for a line starting at [boundary], whose
+     * text starts at [content] (npos: an empty line), in the text as it is; [indentOf] gives other lines'. Nothing to
+     * use the simple rule: the line's indentation, one level more after an opening bracket
+     */
+    using IndentOf = std::function<std::string(std::size_t line)>;
+    std::function<std::optional<std::string>(std::size_t boundary, std::size_t content, const IndentOf& indentOf)> smartIndent;
     /** Before each change to the buffer: replacing [offset, offset + count) with [text] (syntax wants this) */
     std::function<void(std::size_t offset, std::size_t count, std::string_view text)> beforeChange;
     /** After each change to the buffer */
@@ -137,6 +144,11 @@ public:
     void startNewLine(bool above);
     void backspace(bool word);
     void deleteForward(bool word);
+    /**
+     * Ctrl+Alt+I: the lines holding a caret or selection ([wholeText]: every line) get the indentation smartIndent
+     * gives them, as one undo step. False if it couldn't say for any of them
+     */
+    bool autoIndentLines(bool wholeText = false);
     /** Tab: indentation at each caret, or one more level for lines in a selection spanning lines */
     void tab();
     /** Shift+Tab: one level less for the selected lines */

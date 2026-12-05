@@ -227,6 +227,7 @@ Keymap Keymap::defaults()
     keymap.bind("navigate.callHierarchy", "Ctrl+Alt+H");
     keymap.bind("navigate.typeHierarchy", "Ctrl+H");
     keymap.bind("code.reformat", "Mod+Alt+L");
+    keymap.bind("code.autoIndent", mac ? "Ctrl+Alt+I" : "Mod+Alt+I");
     keymap.bind("code.showActions", "Alt+Enter");
     keymap.bind("navigate.switchHeaderSource", mac ? "Ctrl+Mod+Up" : "Ctrl+Alt+Home");
     keymap.bind("code.parameterInfo", "Ctrl+Shift+Space");

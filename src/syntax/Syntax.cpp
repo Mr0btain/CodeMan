@@ -367,6 +367,11 @@ struct Syntax::Impl {
     // While the Structure window shows this file, the parse thread finds its outline too
     std::atomic<bool> wantOutline{false};
     std::vector<OutlineItem> outlineItems;
+    // Compiled when first asked for, on the first Enter
+    std::shared_ptr<const Query> indents;
+    bool indentsCompiled = false;
+    // Per capture of [indents], what it means (IndentFlag bits)
+    std::vector<unsigned> indentFlags;
     bool outlineFound = false; // by the last job
     std::vector<std::string> kinds;
     // Per capture, its HighlightKind (or noKind)
@@ -630,6 +635,159 @@ bool Syntax::hasOutline() const
 }
 
 const std::vector<FoldRange>& Syntax::folds() const { return impl_->folds; }
+
+namespace {
+
+enum IndentFlag : unsigned { Indent = 1, Outdent = 2, Open = 4, Ignore = 8 };
+
+/** Whether the node's last token is one the parser made up (a ";" it expected): the node isn't finished */
+bool endsMissing(TSNode node)
+{
+    for (int depth = 0; depth < 64; ++depth) {
+        const std::uint32_t count = ts_node_child_count(node);
+        if (count == 0)
+            break;
+        node = ts_node_child(node, count - 1);
+    }
+    return ts_node_is_missing(node);
+}
+
+bool isBlank(char c) { return c == ' ' || c == '\t'; }
+bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+
+} // namespace
+
+bool Syntax::hasIndents() const
+{
+    if (!impl_->indentsCompiled) {
+        impl_->indentsCompiled = true;
+        if (!impl_->spec.indentsQuery.empty())
+            impl_->indents = sharedQuery(impl_->spec.language, impl_->spec.indentsQuery, "indents", impl_->spec.id);
+        if (impl_->indents) {
+            const std::uint32_t count = ts_query_capture_count(impl_->indents->query);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const std::string name = impl_->indents->captureName(i);
+                impl_->indentFlags.push_back(name == "indent"          ? Indent
+                                             : name == "outdent"       ? Outdent
+                                             : name == "indent.open"   ? Open
+                                             : name == "indent.ignore" ? Ignore
+                                                                       : 0u);
+            }
+        }
+    }
+    return impl_->indents != nullptr;
+}
+
+std::optional<std::string> Syntax::indentFor(const TextBuffer& buffer, std::size_t boundary, std::size_t content,
+                                             const std::string& unit,
+                                             const std::function<std::string(std::size_t line)>& indentOf) const
+{
+    if (!impl_->tree || parsing() || !hasIndents())
+        return std::nullopt;
+    const Query& query = *impl_->indents;
+    const std::size_t length = buffer.length();
+    boundary = std::min(boundary, length);
+    const bool hasContent = content != std::string::npos && content < length && !isSpace(buffer.at(content));
+
+    // The token the line is about: its first one, or for an empty line the last one before it
+    std::size_t lookup;
+    if (hasContent) {
+        lookup = content;
+    } else {
+        std::size_t i = boundary;
+        while (i > 0 && isSpace(buffer.at(i - 1)))
+            --i;
+        if (i == 0)
+            return std::string(); // nothing before it: the top level
+        lookup = i - 1;
+    }
+    // Where the text before the line ends: a node ending there may still go on (an "open" one, or an unfinished one)
+    const std::size_t solidEnd = hasContent ? boundary : lookup + 1;
+
+    const TSNode root = ts_tree_root_node(impl_->tree);
+    const TSNode leaf = ts_node_descendant_for_byte_range(root, std::uint32_t(lookup), std::uint32_t(lookup + 1));
+    if (ts_node_is_null(leaf))
+        return std::nullopt;
+
+    // What the query says about the nodes around here
+    std::map<const void*, unsigned> flags;
+    auto collect = [&](std::size_t lo, std::size_t hi) {
+        TSQueryCursor* cursor = ts_query_cursor_new();
+        ts_query_cursor_set_byte_range(cursor, std::uint32_t(lo), std::uint32_t(std::max(hi, lo + 1)));
+        ts_query_cursor_exec(cursor, query.query, root);
+        TSQueryMatch match;
+        std::uint32_t index = 0;
+        while (ts_query_cursor_next_capture(cursor, &match, &index)) {
+            if (!query.predicates[match.pattern_index].empty() && !query.matches(match, buffer))
+                continue;
+            const TSQueryCapture& capture = match.captures[index];
+            flags[capture.node.id] |= impl_->indentFlags[capture.index];
+        }
+        ts_query_cursor_delete(cursor);
+    };
+    collect(std::min(lookup, boundary > 0 ? boundary - 1 : 0), std::max(lookup, boundary) + 1);
+    auto has = [&](TSNode node, unsigned flag) {
+        const auto it = flags.find(node.id);
+        return it != flags.end() && (it->second & flag) != 0;
+    };
+
+    // Up from the token: nodes starting on the line itself, then the first one before it that holds the line
+    bool outdent = false;
+    TSNode holder = {};
+    bool found = false;
+    for (TSNode n = leaf; !ts_node_is_null(n); n = ts_node_parent(n)) {
+        if (ts_node_is_error(n))
+            return std::nullopt; // broken code: the caller's simple rule does better
+        const std::size_t s = ts_node_start_byte(n), e = ts_node_end_byte(n);
+        if (s < boundary && e > boundary && has(n, Ignore))
+            return std::nullopt; // inside a comment or a string
+        if (s >= boundary) {
+            if (hasContent && s == content && has(n, Outdent))
+                outdent = true;
+            continue;
+        }
+        if (e > boundary || (e >= solidEnd && (has(n, Open) || endsMissing(n)))) {
+            holder = n;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        holder = root;
+    const bool top = ts_node_eq(holder, root);
+    const std::size_t holderRow = ts_node_start_point(holder).row;
+    const std::string base = top ? std::string() : indentOf(holderRow);
+    if (outdent)
+        return base;
+
+    // A sibling before the line, first on its own line: line up with it
+    TSNode child = ts_node_first_child_for_byte(holder, std::uint32_t(boundary));
+    TSNode sibling = ts_node_is_null(child)
+                         ? (ts_node_named_child_count(holder) ? ts_node_named_child(holder, ts_node_named_child_count(holder) - 1) : TSNode{})
+                         : ts_node_prev_named_sibling(child);
+    for (int tries = 0; !ts_node_is_null(sibling) && tries < 64; ++tries, sibling = ts_node_prev_named_sibling(sibling)) {
+        const std::size_t row = ts_node_start_point(sibling).row;
+        if (!top && row <= holderRow)
+            break;
+        if (ts_node_end_byte(sibling) > boundary || ts_node_is_error(sibling))
+            continue;
+        collect(ts_node_start_byte(sibling), ts_node_start_byte(sibling) + 1);
+        if (has(sibling, Outdent) || has(sibling, Ignore))
+            continue;
+        const std::size_t lineStart = buffer.lineStart(row);
+        bool first = true;
+        for (std::size_t i = lineStart; i < ts_node_start_byte(sibling) && first; ++i)
+            first = isBlank(buffer.at(i));
+        if (first)
+            return indentOf(row);
+    }
+
+    // One level in if a node starting on the holder's line says so; several there count once
+    bool indent = false;
+    for (TSNode n = holder; !top && !ts_node_is_null(n) && ts_node_start_point(n).row == holderRow; n = ts_node_parent(n))
+        indent = indent || has(n, Indent);
+    return indent ? base + unit : base;
+}
 
 std::vector<OutlineItem> Syntax::outline(const TextBuffer& buffer) const
 {

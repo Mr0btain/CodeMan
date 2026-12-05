@@ -411,6 +411,31 @@ public:
         tools.hide("structure");
         frames(1);
 
+        // Indentation from the cmake pack's indents query
+        if (tab && tab->language == "CMake" && tab->editor->syntax()) {
+            cm::EditorElement* e = tab->editor;
+            auto settle = [&] { return waitFor([&] { return e->syntax()->hasTree() && !e->syntax()->parsing(); }, 3000); };
+            e->setCaret(e->buffer().length());
+            e->focusEditor();
+            text("if(WIN32)");
+            key(SDLK_RETURN);
+            text("endif()");
+            const std::size_t ifLine = e->caretLine() - 1;
+            e->setCaret(e->buffer().lineEnd(ifLine));
+            settle();
+            key(SDLK_RETURN);
+            text("message(hi)");
+            check("Enter inside an if() block goes one level in", e->buffer().lineText(ifLine + 1) == "    message(hi)");
+            // Reformat Code without a language server fixes the indentation
+            e->run([&](cm::EditModel& m) { m.apply({{m.buffer().lineStart(ifLine + 1), m.buffer().lineStart(ifLine + 1) + 4, ""}}); });
+            settle();
+            withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_L); });
+            check("Ctrl+Alt+L indents a CMake file", e->buffer().lineText(ifLine + 1) == "    message(hi)");
+            for (int i = 0; i < 20 && tab->dirty(); ++i)
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            check("Undo takes it all back", !tab->dirty());
+        }
+
         // Phase 3: clangd, when it's installed
         const cm::LanguageServerDef* clangd = cm::packRegistry().server("clangd");
         if (!clangd || cm::findServerProgram(*clangd).empty()) {

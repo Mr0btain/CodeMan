@@ -357,8 +357,10 @@ Status: **five parts are in** ([PHASE3.md](PHASE3.md)).
   and applying edits that servers send.
 - **Part 5:** semantic highlighting over tree-sitter's colors, and inlay hints.
 - **Part 6:** call and type hierarchies, in a Hierarchy tool window.
+- **Part 7:** indentation from tree-sitter `indents` queries: Enter, Auto-Indent Lines, and Reformat Code without a
+  server.
 
-Still to do: indentation queries, and downloading clangd.
+Still to do: downloading clangd.
 
 - The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
 - tree-sitter highlighting, folding, indentation and outline (the Structure tool window).

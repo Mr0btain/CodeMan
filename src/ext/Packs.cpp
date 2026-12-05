@@ -239,6 +239,7 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         def.spec.highlightsQuery = query("highlights");
         def.spec.foldsQuery = query("folds");
         def.spec.outlineQuery = query("outline");
+        def.spec.indentsQuery = query("indents");
         if (def.spec.language && def.spec.highlightsQuery.empty())
             def.spec.language = nullptr; // a grammar without highlights isn't worth a parse
 

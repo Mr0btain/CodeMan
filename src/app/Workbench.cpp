@@ -52,7 +52,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
                   "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
-    {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
+    {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
@@ -345,6 +345,14 @@ void Workbench::addCommands()
     commands_.add({"refactor.rename", "Rename…", "Refactor", [this] { refactoring_->rename(); }, writable});
     commands_.add({"navigate.findUsages", "Find Usages", "Navigate", [this] { refactoring_->findUsages(); }, haveEditor});
     commands_.add({"code.reformat", "Reformat Code", "Code", [this] { refactoring_->reformat(); }, writable});
+    commands_.add({"code.autoIndent", "Auto-Indent Lines", "Code",
+                   [this, editor] {
+                       bool indented = false;
+                       editor()->run([&](EditModel& m) { indented = m.autoIndentLines(); });
+                       if (!indented)
+                           status("No indentation rules for " + editors_->active()->language + " files, or the code there is broken");
+                   },
+                   writable});
     commands_.add({"code.showActions", "Show Context Actions", "Code", [this] { refactoring_->showActions(); }, haveEditor});
     commands_.add({"navigate.callHierarchy", "Call Hierarchy", "Navigate",
                    [this] {

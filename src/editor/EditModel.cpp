@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
 
 namespace cm {
 
@@ -577,6 +578,7 @@ void EditModel::enter()
 {
     if (readOnly)
         return;
+    const IndentOf current = [this](std::size_t line) { return indentationOf(line); };
     std::vector<Step> steps;
     for (const Selection& s : selections_) {
         const std::size_t line = buffer_.lineOf(s.from());
@@ -591,14 +593,21 @@ void EditModel::enter()
         const char opener = lastSolid == std::string::npos ? '\0' : before[lastSolid];
         const char close = closerOf(opener);
         const bool opens = close && language.quotes.find(opener) == std::string::npos;
-        std::string text = newline + indent;
+        const std::size_t end = buffer_.lineEnd(line);
+        const bool rest = to < end && buffer_.at(to) != '\r';
+        std::optional<std::string> smart;
+        if (smartIndent)
+            smart = smartIndent(s.from(), rest ? to : std::string::npos, current);
+        std::string text = newline;
         std::ptrdiff_t caret;
-        if (opens) {
-            text += indentUnit();
+        if (opens && buffer_.at(to) == close) {
+            // {|} becomes three lines: the caret on the middle one, the closer on the last
+            std::optional<std::string> inner = smartIndent ? smartIndent(s.from(), std::string::npos, current) : std::nullopt;
+            text += inner ? *inner : indent + indentUnit();
             caret = std::ptrdiff_t(text.size());
-            if (buffer_.at(to) == close)
-                text += newline + indent; // {|} becomes three lines
+            text += newline + (smart ? *smart : indent);
         } else {
+            text += smart ? *smart : opens ? indent + indentUnit() : indent;
             caret = std::ptrdiff_t(text.size());
         }
         // A line of only blanks before the caret keeps none of them (the new line gets the indentation)
@@ -611,6 +620,7 @@ void EditModel::enter()
 
 void EditModel::startNewLine(bool above)
 {
+    const IndentOf current = [this](std::size_t line) { return indentationOf(line); };
     std::vector<Step> steps;
     std::size_t lastLine = std::size_t(-1);
     for (const Selection& s : selections_) {
@@ -622,12 +632,16 @@ void EditModel::startNewLine(bool above)
         std::string indent = leadingBlanks(text);
         if (above) {
             const std::size_t start = buffer_.lineStart(line);
+            if (auto smart = smartIndent ? smartIndent(start, std::string::npos, current) : std::nullopt)
+                indent = *smart;
             const std::ptrdiff_t n = std::ptrdiff_t(indent.size());
             steps.push_back({{start, start, indent + newline}, n, n});
         } else {
             const std::size_t end = buffer_.lineEnd(line);
             const std::size_t lastSolid = text.find_last_not_of(" \t");
-            if (lastSolid != std::string::npos && closerOf(text[lastSolid]) && language.quotes.find(text[lastSolid]) == std::string::npos)
+            if (auto smart = smartIndent ? smartIndent(end, std::string::npos, current) : std::nullopt)
+                indent = *smart;
+            else if (lastSolid != std::string::npos && closerOf(text[lastSolid]) && language.quotes.find(text[lastSolid]) == std::string::npos)
                 indent += indentUnit();
             const std::string insert = newline + indent;
             const std::ptrdiff_t n = std::ptrdiff_t(insert.size());
@@ -687,6 +701,60 @@ void EditModel::deleteForward(bool word)
         steps.push_back({{s.caret, to, {}}, 0, 0});
     }
     applySteps(std::move(steps), Group::Deleting);
+}
+
+bool EditModel::autoIndentLines(bool wholeText)
+{
+    if (readOnly || !smartIndent)
+        return false;
+    // The lines holding a selection (a selection ending at a line's start leaves that line out)
+    std::vector<std::size_t> lines;
+    if (wholeText)
+        for (std::size_t l = 0; l < buffer_.lineCount(); ++l)
+            lines.push_back(l);
+    for (const Selection& sel : wholeText ? std::vector<Selection>() : selections_) {
+        const std::size_t first = buffer_.lineOf(sel.from());
+        std::size_t last = buffer_.lineOf(sel.to());
+        if (last > first && sel.to() == buffer_.lineStart(last))
+            --last;
+        for (std::size_t l = first; l <= last; ++l)
+            lines.push_back(l);
+    }
+    std::sort(lines.begin(), lines.end());
+    lines.erase(std::unique(lines.begin(), lines.end()), lines.end());
+    // Each line from the tree as it is, seeing the lines above as already re-indented
+    std::map<std::size_t, std::string> changed;
+    const IndentOf indentOf = [&](std::size_t line) {
+        const auto it = changed.find(line);
+        return it != changed.end() ? it->second : indentationOf(line);
+    };
+    std::vector<TextEdit> edits;
+    bool any = false;
+    for (std::size_t line : lines) {
+        const std::size_t start = buffer_.lineStart(line);
+        const std::string old = indentationOf(line);
+        const std::size_t content = start + old.size();
+        const bool blank = content >= buffer_.lineEnd(line) || buffer_.at(content) == '\r';
+        if (blank)
+            continue; // empty lines stay empty
+        const std::optional<std::string> want = smartIndent(start, content, indentOf);
+        if (!want)
+            continue;
+        any = true;
+        changed[line] = *want;
+        if (*want != old)
+            edits.push_back({start, content, *want});
+    }
+    if (!edits.empty()) {
+        breakUndoGroup();
+        // Carets keep their place in the text
+        std::vector<Selection> after;
+        for (const Selection& sel : selections_)
+            after.push_back({mapOffset(sel.anchor, edits, true), mapOffset(sel.caret, edits, true)});
+        apply(std::move(edits), std::move(after));
+        breakUndoGroup();
+    }
+    return any;
 }
 
 void EditModel::tab()

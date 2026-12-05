@@ -1,7 +1,7 @@
 {
     "id": "cpp",
     "name": "C and C++",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "C and C++: highlighting, folding and structure through tree-sitter, and clangd for diagnostics, hover and navigation.",
     "languages": [
         {
@@ -19,6 +19,9 @@
                 ],
                 "outline": [
                     "queries/outline.scm"
+                ],
+                "indents": [
+                    "queries/indents.scm"
                 ]
             },
             "lineComment": "//",

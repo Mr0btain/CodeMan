@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +38,7 @@ struct LanguageSpec {
     std::string highlightsQuery;
     std::string foldsQuery;
     std::string outlineQuery;
+    std::string indentsQuery;
 };
 
 /** A region that folds, from the folds query: lines strictly between its first and last are what hide */
@@ -111,6 +113,20 @@ public:
     bool outlineFound() const;
     bool hasFolds() const;
     bool hasOutline() const;
+    /** Whether the language has an indents query (compiled when first asked for) */
+    bool hasIndents() const;
+
+    /**
+     * The indentation for a line from the indents query, or nothing when the tree can't say: no query or tree yet, a
+     * parse on its way (the tree doesn't know the latest edits), a syntax error there, or inside a comment or string.
+     *
+     * The line starts at [boundary]: for Enter, where the line break goes (the text before it stays above); for
+     * re-indenting, the line's start. [content] is where the line's own text starts, or npos for an empty line.
+     * [unit] is one level. [indentOf] gives a line's indentation, as re-indented so far.
+     */
+    std::optional<std::string> indentFor(const TextBuffer& buffer, std::size_t boundary, std::size_t content,
+                                         const std::string& unit,
+                                         const std::function<std::string(std::size_t line)>& indentOf) const;
 
     /** Capture names, indexed by HighlightKind */
     const std::vector<std::string>& kinds() const;

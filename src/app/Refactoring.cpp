@@ -427,7 +427,12 @@ void Refactoring::reformat()
     const bool range = model.hasSelection() && model.selections().size() == 1;
     const char* provider = range ? "documentRangeFormattingProvider" : "documentFormattingProvider";
     if (!client || !client->supports(provider)) {
-        message("No language server formats " + tab->language + " files");
+        // Without a formatter, the indents query still fixes the indentation
+        bool indented = false;
+        tab->editor->run([&](EditModel& m) { indented = m.autoIndentLines(!range); });
+        message(indented ? std::string(range ? "Indented the selected lines" : "Indented the file") +
+                               " (no language server formats " + tab->language + " files)"
+                         : "No language server formats " + tab->language + " files");
         return;
     }
     const bool utf8 = client->utf8();

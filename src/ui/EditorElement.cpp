@@ -187,6 +187,13 @@ EditorElement::EditorElement(const Rml::String& tag) : Rml::Element(tag)
             syntaxEdit_ = describeEdit(model_.buffer(), offset, count, text);
     };
     model_.afterChange = [this](const TextChange& change) { changed(change); };
+    // Enter and Ctrl+Alt+I ask the language's indents query, when there is one and the tree is up to date
+    model_.smartIndent = [this](std::size_t boundary, std::size_t content,
+                                const EditModel::IndentOf& indentOf) -> std::optional<std::string> {
+        if (!syntax_)
+            return std::nullopt;
+        return syntax_->indentFor(model_.buffer(), boundary, content, model_.indentUnit(), indentOf);
+    };
     model_.selectionChanged = [this] {
         if (caretHandler_)
             caretHandler_();
