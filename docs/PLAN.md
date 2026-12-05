@@ -175,8 +175,10 @@ belong in the kit rather than in CodeMan.
 | A sanctioned theme color to RmlUi color helper, so the rules checker stops flagging conversions | Not planned | Kit (see PHASE0.md) |
 | **Resizable split panes** | Not planned | Kit (generic) |
 | **Virtualized tree view** (project tree, debugger variables, outline) | Not planned | Kit (generic) |
-| **Tooltips**, and context menus with submenus, separators and shortcut text | Partly (menus) | Kit |
-| Docking tool windows (side stripes, hide or show, move between sides) | Not planned | CodeMan first, the kit later if another app wants it |
+| **Tooltips**, and context menus with submenus, separators and shortcut text | Partly (menus) | Kit; the tool-window bars need tooltips (Phase 2.5) |
+| Docking tool windows (side stripes, hide or show, move between sides) | Not planned | CodeMan first (Phase 2.5), the kit later if another app wants it |
+| Rounded panel layout with gaps, an icon bar (`TmNavRail`-style, vertical, with groups) | Not planned | Kit: generic enough for any desktop app |
+| Code-tool icons: terminal, git branch and commit, structure, problems, run, debug, database | Not in the icon set | Kit (same outline style); CodeMan ships its own until then |
 | Several windows per process (detached editors and tool windows) | "One window per process for now" | Kit, after M1 |
 | Overlay open/close animations | Not done | Kit, nice to have |
 
@@ -209,6 +211,7 @@ docs/
 ## Phases
 
 Estimates are for one developer working full time. M1 is about 7–9 months, and the whole plan about 12–15.
+Phase 2.5 was added after Phase 2, when the look got its own pass.
 Phases 6 and 7 can overlap others once the foundations are in.
 
 ### Phase 0: Spike (2–3 weeks)
@@ -233,8 +236,9 @@ enough, or whether it needs its own glyph atlas and draw path through the render
 
 Status: **the core is in** ([PHASE1.md](PHASE1.md)): the `codeman` app with a menu bar, the project tree, editor
 tabs in up to two groups, an IntelliJ-style keymap, Go to File, Find Action, Search Everywhere, file watching, JSON
-settings with a settings dialog, recent projects and session restore. Still to do: tool-window stripes and docking,
-split down, file-type icons, moving files by drag and drop, and a VS Code keymap.
+settings with a settings dialog, recent projects and session restore. Still to do: split down,
+moving files by drag and drop, and a VS Code keymap. Tool-window bars, docking, file-type icons and the new look
+moved to Phase 2.5.
 
 - Main window: menu bar, toolbar, tool-window stripes, split and dock areas, editor tab groups (split right or
   down), and a status bar.
@@ -255,6 +259,82 @@ mode. Folding and the sticky scope header move to Phase 3, which brings tree-sit
 - Everything in the editor section above, minus the language-specific parts.
 - Find and replace in a file; find in files with a results tool window.
 - Large-file mode: past a size limit, turn off syntax and wrap, and open read-only past a second limit.
+
+### Phase 2.5: Workbench look and tool-window bars (2–3 weeks)
+
+The workbench is functional, but it's one flat surface with hairlines between parts. This phase gives it the look of
+IntelliJ's newer UI (the "Islands" theme in CLion 2025): separate rounded panels on a darker window background, and
+icon bars down both sides for switching tool windows, like IntelliJ's stripes and VS Code's activity bar. It comes
+before Phase 3 because Phase 3 and later phases add tool windows (Structure, Problems, Run, Debug, Terminal,
+Commit). Those should arrive into a layout that already has a place for them.
+
+**Rounded panels ("islands")**
+
+- The window background (`--tm-background`) shows through gaps of about 6dp between panels. Each panel is a
+  surface with `--tm-radius-panel` corners. The panels are the project tool window, each editor group, the bottom
+  tool window and a right-hand tool window.
+- The menu bar and the status bar sit on the window background, not in a panel, as in the screenshot this is
+  modelled on.
+- The panel with focus gets a subtle accent outline, so it's clear which one keys go to.
+- The editor tab strip moves inside its panel. The selected tab becomes a rounded pill rather than an underline.
+- Splitters become the gaps themselves: they're invisible, but the cursor changes over them and they can be dragged.
+- All of this uses kit tokens (surfaces, radii, hairlines), so light mode and every palette follow without work.
+  Corners are clipped with RmlUi 6's rounded clip masks (`overflow: hidden` with `border-radius`). The editor
+  element draws through the render interface, so check that its geometry is clipped too. Otherwise the editor
+  needs an inner margin that keeps it off the corners.
+- Add a setting, `workbench.compact`, that turns the gaps and corners off for people who want every pixel.
+
+**Tool-window bars**
+
+- There's a bar of icon buttons down the left edge and another down the right, each about 40dp wide.
+- Each bar has a top group and a bottom group, separated by space. A button shows or hides its tool window, and
+  the button for a visible window shows as selected.
+- Where a window opens:
+  - Left bar, top group: the left panel (Project, Structure, Commit, Bookmarks).
+  - Left bar, bottom group: the bottom panel (Find, Run, Debug, Terminal, Problems, Git log).
+  - Right bar: the right panel (Notifications, Database, AI chat, and extensions' windows).
+- Only one tool window per panel is visible at a time. Clicking another button in the same group swaps it in.
+- Each button has a tooltip with the window's name and shortcut: Alt+1 Project, Alt+3 Find, Alt+4 Run,
+  Alt+5 Debug, Alt+6 Problems, Alt+7 Structure, Alt+9 Git, Alt+F12 Terminal.
+- Drag an icon to another group or bar to move that window. Right-click for "Move to", "Hide" and "Remove from
+  sidebar".
+- The layout, the sizes of the side panels and which windows are open are saved per project.
+- A tool window registers through one API: an id, a title, an icon, its default place and a factory for its
+  content. CodeMan's windows and, later, extensions' windows all use it.
+- Tool windows that come from later phases show their buttons once those phases add them. Phase 2.5 ships Project,
+  Find and Notifications, and placeholders aren't shown.
+- Each tool window's header has a title with a dropdown for views (Project, Files, Open Files), its actions on the
+  right, and a ⋮ menu with "Move to" and "Hide".
+
+**Top bar and status bar**
+
+- The top bar has:
+  - A project widget: the name in a tinted badge, with a dropdown of recent projects.
+  - A main menu, which can collapse into a ☰ button. This is a setting, and the collapsed form is the default on
+    Windows and Linux, as in the new IntelliJ UI.
+  - On the right, Search Everywhere and Settings.
+- Space is kept in the top bar for widgets later phases fill:
+  - Phase 6: the git branch.
+  - Phase 4: the run configuration, Build, Run and Debug.
+- The status bar shows a breadcrumb on the left (project › folder › file), and later the symbol at the caret.
+  - A progress area shows background work: indexing, Find in Files, and later clangd and builds.
+  - The widgets on the right stay as they are: caret, line ending, encoding, indent, language and read-only.
+
+**Icons**
+
+- The kit has about 50 general icons. The bars need ones for a terminal, git branches, commits, structure,
+  problems, run, debug and a database.
+- Add them to the kit as a code-tools set in the same outline style, or ship them with CodeMan under
+  `src/app/ui/icons/` until the kit takes them.
+- File-type icons for the tree and tabs (from Phase 1's list) belong here too: C/C++ sources and headers, CMake,
+  Markdown, JSON, git files and folders.
+
+**Done when:**
+
+- The screenshot test shows the panels separated by gaps with rounded corners, in dark and light mode.
+- Tool windows open from both bars and move between them.
+- The layout survives a restart.
+- Scrolling the 1M-line file still takes about 1 ms a frame.
 
 ### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
 
@@ -339,6 +419,7 @@ CodeMan and the kit in CodeMan.
 | wasmtime is a Rust project | Use its prebuilt C API release artifacts. If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
 | Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Download servers on first use, with pinned versions and checksums. The system's copy works too |
 | Scope: JetBrains has hundreds of people | Protocols over custom engines; C++ first; M1 is the bar before anything else |
+| Rounded clipping doesn't apply to the editor's own drawing | Check it first in Phase 2.5. Otherwise keep the editor inset from the panel's corners |
 | Kit changes break CodeMan | Pin the kit at a tag; work on both side by side through `../Tm-UI-Kit-Cpp` |
 
 ## Open questions
