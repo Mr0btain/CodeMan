@@ -99,6 +99,8 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
                     {"overlappingTokenSupport", false},
                     {"multilineTokenSupport", false}}},
                   {"inlayHint", Json::object()},
+                  {"callHierarchy", Json::object()},
+                  {"typeHierarchy", Json::object()},
                   {"rename", {{"prepareSupport", true}}},
                   {"formatting", Json::object()},
                   {"rangeFormatting", Json::object()},

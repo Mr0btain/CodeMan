@@ -362,6 +362,11 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-problem-message { overflow: hidden; }
 #status-lsp.cm-status-problem { color: var(--tm-warning); }
 
+/* Hierarchy: callers, callees, subtypes or supertypes */
+#hierarchy { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+#hierarchy .cm-structure-item { gap: 4dp; }
+#hierarchy .cm-open-files-empty { padding-left: 24dp; }
+
 /* Structure: the active file's outline */
 #structure { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
 .cm-structure-item {

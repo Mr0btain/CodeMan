@@ -13,6 +13,7 @@ add_executable(codeman
     LanguageServers.cpp
     ProblemsView.cpp
     StructureView.cpp
+    HierarchyView.cpp
     Tooltips.cpp
     ProjectView.cpp
     QuickOpen.cpp

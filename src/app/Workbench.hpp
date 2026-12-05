@@ -11,6 +11,7 @@
 #include "CodeCompletion.hpp"
 #include "Annotations.hpp"
 #include "CodeInsight.hpp"
+#include "HierarchyView.hpp"
 #include "Refactoring.hpp"
 #include "LanguageServers.hpp"
 #include "ProblemsView.hpp"
@@ -75,6 +76,7 @@ public:
     CodeInsight& insight() { return *insight_; }
     CodeCompletion& completion() { return *completion_; }
     Refactoring& refactoring() { return *refactoring_; }
+    HierarchyView& hierarchy() { return *hierarchy_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
@@ -162,6 +164,7 @@ private:
     std::unique_ptr<CodeInsight> insight_;
     std::unique_ptr<CodeCompletion> completion_;
     std::unique_ptr<Refactoring> refactoring_;
+    std::unique_ptr<HierarchyView> hierarchy_;
     std::unique_ptr<Annotations> annotations_;
     bool serverStatusChanged_ = false;
     // Places to go back and forward to: (file, offset)

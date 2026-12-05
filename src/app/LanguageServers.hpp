@@ -64,6 +64,10 @@ public:
 
     /** The ready client for [tab]'s language, or null */
     LspClient* clientFor(const EditorTab& tab);
+    /** The id of the server for [tab]'s language ("clangd"), or empty */
+    std::string serverIdFor(const EditorTab& tab);
+    /** The server's client by id if it's ready, or null: for requests that aren't about one open tab */
+    LspClient* clientById(const std::string& id);
     /** The tab's document URI as its server knows it */
     static std::string uriOf(const EditorTab& tab);
 

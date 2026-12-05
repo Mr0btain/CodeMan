@@ -338,6 +338,21 @@ LspClient* LanguageServers::clientFor(const EditorTab& tab)
     return server->client.get();
 }
 
+std::string LanguageServers::serverIdFor(const EditorTab& tab)
+{
+    Server* server = serverFor(tab, false);
+    return server ? server->def->id : std::string();
+}
+
+LspClient* LanguageServers::clientById(const std::string& id)
+{
+    const auto it = servers_.find(id);
+    if (it == servers_.end() || it->second->state != State::Ready || !it->second->client)
+        return nullptr;
+    flush();
+    return it->second->client.get();
+}
+
 bool LanguageServers::utf8(const fs::path& file) const
 {
     const auto it = diagnosticsServer_.find(file);

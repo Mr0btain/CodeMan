@@ -223,6 +223,9 @@ Keymap Keymap::defaults()
     keymap.bind("code.completion", "Ctrl+Space");
     keymap.bind("refactor.rename", "Shift+F6");
     keymap.bind("navigate.findUsages", "Alt+F7");
+    // IntelliJ's keys, Ctrl on macOS too
+    keymap.bind("navigate.callHierarchy", "Ctrl+Alt+H");
+    keymap.bind("navigate.typeHierarchy", "Ctrl+H");
     keymap.bind("code.reformat", "Mod+Alt+L");
     keymap.bind("code.showActions", "Alt+Enter");
     keymap.bind("navigate.switchHeaderSource", mac ? "Ctrl+Mod+Up" : "Ctrl+Alt+Home");

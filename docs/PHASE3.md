@@ -1,6 +1,6 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **five parts are in**.
+Status: **six parts are in**.
 
 - **Part 1:**
   - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
@@ -28,10 +28,14 @@ Status: **five parts are in**.
 - **Part 5: how code looks.**
   - Semantic highlighting from the server, over tree-sitter's colors.
   - Inlay hints: parameter names, deduced types and designators, drawn in the code.
+- **Part 6: hierarchies.**
+  - Call Hierarchy (Ctrl+Alt+H): callers or callees, opened a level at a time.
+  - Type Hierarchy (Ctrl+H): subtypes or supertypes.
+  - Both are in a new Hierarchy tool window.
 
-Call and type hierarchies are next.
+Indentation queries and downloading clangd are next.
 
-The self-test passes 80 of 80 checks on Linux, in debug and release builds. Twenty-three of those checks run
+The self-test passes 86 of 86 checks on Linux, in debug and release builds. Twenty-nine of those checks run
 against the real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
@@ -52,6 +56,8 @@ against the real clangd 21. All the unit tests pass.
 
 ![Inlay hints: a deduced type and a designator](phase3/inlay-hints.png)
 
+![The callers of area in the Hierarchy window](phase3/call-hierarchy.png)
+
 ## What's here
 
 | Path | What it is |
@@ -69,6 +75,8 @@ against the real clangd 21. All the unit tests pass.
 | `src/lsp/WorkspaceEdit` | Edits from servers as data: WorkspaceEdits, TextEdit lists, code actions, prepareRename |
 | `src/app/Refactoring` | Rename, Find Usages, Reformat Code, context actions, Switch Header/Source, and applying servers' edits |
 | `src/lsp/Semantic` | Semantic tokens and inlay hints as data: decoding, the legend, and token types as highlight names |
+| `src/lsp/Hierarchy` | Call and type hierarchy items and calls as data |
+| `src/app/HierarchyView` | The Hierarchy tool window: asking for a hierarchy, opening nodes, keys, going to a row's place |
 | `src/app/Annotations` | Asks for semantic tokens and inlay hints for the tabs on screen, and hands them to the editor |
 | `src/app/CodeCompletion` | The completion and parameter info popups, their keys, and snippet tab stops |
 | `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
@@ -284,6 +292,25 @@ against the real clangd 21. All the unit tests pass.
 - **Settings.** `editor.semanticHighlighting` and `editor.inlayHints`, both on by default. Turning one off takes it
   away at once.
 
+## Call and type hierarchies (part 6)
+
+- **Call Hierarchy (Ctrl+Alt+H).** `textDocument/prepareCallHierarchy` at the caret, then
+  `callHierarchy/incomingCalls` or `outgoingCalls`.
+  - The function is the root, with its callers (or callees) under it.
+  - A node's children are asked for the first time it opens. Right or its chevron opens it; Left closes it or goes to
+    its parent.
+  - A function that leads back to one above it is marked `recursive` and doesn't open.
+  - Each row shows the file and line, and how many calls there are when there's more than one.
+  - Enter or a double click goes to the row's place. For a caller that's its first call; otherwise the symbol.
+- **Type Hierarchy (Ctrl+H).** `textDocument/prepareTypeHierarchy`, then `typeHierarchy/subtypes` or `supertypes`.
+- **The Hierarchy tool window.** It's on the right.
+  - Its header switches between Callers, Callees, Subtypes and Supertypes for the same symbol. Between calls and
+    types, the server is asked again at the symbol's place.
+  - Ctrl+Alt+H and Ctrl+H start in the mode used last for that kind.
+  - Expanding stops at 5,000 nodes.
+  - The tree isn't kept with the session.
+- **Keys.** These are IntelliJ's keys, and they use Ctrl on macOS too, where Cmd+H hides the app.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -304,7 +331,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (80 of 80 pass)
+## Self-test (86 of 86 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -342,6 +369,11 @@ The Phase 2.5 checks pass. These checks are new:
   - clangd's semantic tokens mark `p` in `area(const Point &p)` as a parameter.
   - `auto q = area(p);` gets an `: int` hint after `q`, and the text after it moves along.
   - Turning `editor.inlayHints` off takes the hints away and puts the text back.
+  - Ctrl+Alt+H on `area` opens the Hierarchy window with `area` and its callers, `main` and a new `twice`.
+  - `twice`'s row goes to its call.
+  - Callees of `area` is just `area`. Ctrl+Alt+H on `twice` then lists `area` once, for its two calls.
+  - After typing `struct Square : Point`, Ctrl+H on `Point` shows `Square` under it.
+  - Supertypes of `Point` is just `Point`.
 
 There are new unit tests (`tests/pack_tests.cpp`) for:
 
@@ -370,7 +402,8 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 - a server's `workspace/applyEdit`, refused without a handler and answered from another thread with one;
 - semantic tokens decoded from the relative format, refusing malformed data;
 - token types and modifiers as capture names;
-- inlay hints with label parts, and broken ones left out.
+- inlay hints with label parts, and broken ones left out;
+- hierarchy items, kept whole to send back, and incoming and outgoing calls with their call sites.
 
 ## Findings
 
@@ -410,6 +443,11 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
     `Annotations`, which had already been destroyed. Hover, completion and refactoring requests had the same
     problem. The workbench now stops the servers first. Their handlers find the objects still there, post their
     results, and those see the objects gone and do nothing.
+12. **clangd takes functions with the same name for one symbol.** The sample project has a `main` in `main.cpp`,
+    and the self-test's file has another. clangd lists the second one's calls with the first one's location, so
+    going to that caller opened `main.cpp`. This is common in projects with several executables. Phase 4's
+    `compile_commands.json` won't fix it: the two `main`s still share a symbol ID. The self-test uses a caller with a
+    name of its own.
 
 ## Still to do in Phase 3
 
@@ -420,8 +458,7 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
   - inlay hints with soft wrap on, and hints you can click (label parts with locations);
   - semantic token deltas (`semanticTokens/full/delta`) and ranges, for big files;
   - renaming files from a rename, and code actions that create files;
-  - call and type hierarchies;
-  - switching between header and source;
+  - a type hierarchy that shows the supertypes above and the subtypes below together, as IntelliJ's does;
   - document and workspace symbols in Search Everywhere;
   - pull diagnostics.
 - **Choosing a definition.** Go to definition with several results opens the first. It should offer a list.

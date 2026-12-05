@@ -46,11 +46,11 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
-                  "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
+                  "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "file.lineEndingLF", "file.lineEndingCRLF"}},
@@ -149,6 +149,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     refactoring_->onOpen = [this](const fs::path& path) { goTo(path, {}, true); };
     refactoring_->projectRoot = [this] { return root_; };
     annotations_ = std::make_unique<Annotations>(app_, *editors_, *servers_, settings_);
+    hierarchy_ = std::make_unique<HierarchyView>(app_, document_->GetElementById("hierarchy"), *editors_, *servers_);
+    hierarchy_->onMessage = [this](const std::string& text) { status(text); };
+    hierarchy_->onOpen = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
     refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
         findInFiles_->showResults(title, root_, std::move(files));
     };
@@ -343,6 +346,20 @@ void Workbench::addCommands()
     commands_.add({"navigate.findUsages", "Find Usages", "Navigate", [this] { refactoring_->findUsages(); }, haveEditor});
     commands_.add({"code.reformat", "Reformat Code", "Code", [this] { refactoring_->reformat(); }, writable});
     commands_.add({"code.showActions", "Show Context Actions", "Code", [this] { refactoring_->showActions(); }, haveEditor});
+    commands_.add({"navigate.callHierarchy", "Call Hierarchy", "Navigate",
+                   [this] {
+                       hierarchy_->showCalls();
+                       tools_->show("hierarchy", false); // the header names the mode
+                   },
+                   haveEditor});
+    commands_.add({"navigate.typeHierarchy", "Type Hierarchy", "Navigate",
+                   [this] {
+                       hierarchy_->showTypes();
+                       tools_->show("hierarchy", false);
+                   },
+                   haveEditor});
+    commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
+                   "codeman://icons/hierarchy.svg"});
     commands_.add({"navigate.switchHeaderSource", "Switch Header/Source", "Navigate",
                    [this] { refactoring_->switchHeaderSource(); }, haveEditor});
     commands_.add({"code.completion", "Basic Completion", "Code", [this] { completion_->complete(); }, writable});
@@ -527,6 +544,8 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
             item.selected = hasProject() && tools_->visible("structure");
         if (id == "view.toggleProblems")
             item.selected = hasProject() && tools_->visible("problems");
+        if (id == "view.toggleHierarchy")
+            item.selected = hasProject() && tools_->visible("hierarchy");
         if (id == "view.compact")
             item.selected = settings_.get("workbench.compact", false);
         if (id == "view.mainMenuBar")
@@ -1566,6 +1585,18 @@ void Workbench::addToolWindows()
                  .command = "view.toggleProblems",
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"problems\" class=\"tm-scroll\"/>"); },
                  .focus = [this] { document_->GetElementById("problems")->Focus(); }});
+    tools_->add({.id = "hierarchy",
+                 .title = "Hierarchy",
+                 .icon = "codeman://icons/hierarchy.svg",
+                 .dock = Dock::Right,
+                 .command = "view.toggleHierarchy",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"hierarchy\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { hierarchy_->focus(); },
+                 .views = HierarchyView::modeNames(),
+                 .view = [this] { return hierarchy_->modeName(); },
+                 .setView = [this](const std::string& view) { hierarchy_->setMode(view); },
+                 // Its tree isn't kept
+                 .restore = false});
     tools_->load(nullptr);
     renderNotifications();
 

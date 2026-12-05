@@ -681,6 +681,79 @@ public:
                                                                           ed->pointOf(q + 1).x - ed->pointOf(q).x == cell);
                 bench_.settings().set("editor.inlayHints", true);
                 frames(1);
+
+                // Call hierarchy. A caller with a name of its own: clangd takes the two main()s in the project for one
+                auto& hierarchy = bench_.hierarchy();
+                auto rowNames = [&] {
+                    std::string out;
+                    for (const auto& row : hierarchy.rows())
+                        out += row.name + "/" + std::to_string(row.depth) + " ";
+                    return out;
+                };
+                ed->setCaret(ed->buffer().length());
+                ed->focusEditor();
+                text("\nint twice() { Point t{3}; return area(t) + area(t); }\n");
+                key(SDLK_ESCAPE);
+                ed->setCaret(now().find("area(const") + 1);
+                frames(1);
+                // Callers come from clangd's index, which catches up with the edit: Ctrl+Alt+H until twice is there
+                bool callers = false;
+                for (int attempt = 0; attempt < 10 && !callers; ++attempt) {
+                    withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_H); });
+                    callers = waitFor([&] { return !hierarchy.busy() && rowNames().find("twice/1") != std::string::npos; }, 2000);
+                }
+                check("Ctrl+Alt+H shows the function's callers in the Hierarchy window",
+                      callers && tools.visible("hierarchy") && hierarchy.modeName() == "Callers" &&
+                          rowNames().rfind("area/0 ", 0) == 0 && rowNames().find("main/1") != std::string::npos);
+                if (!callers)
+                    std::printf("       rows: '%s', status: %s\n", rowNames().c_str(), hierarchy.status().c_str());
+                snap("call-hierarchy.png");
+                int twiceRow = -1;
+                for (std::size_t i = 0; i < hierarchy.rows().size(); ++i)
+                    if (hierarchy.rows()[i].name == "twice")
+                        twiceRow = int(i);
+                hierarchy.activate(twiceRow);
+                frames(1);
+                check("A caller's row goes to its call", bench_.editors().active() == lspTab &&
+                                                             ed->buffer().lineText(ed->caretLine()).find("area(t)") != std::string::npos);
+
+                // Callees: area calls nothing; twice calls area (twice, which is one row). Ctrl+Alt+H keeps the mode
+                hierarchy.setMode("Callees");
+                const bool none = waitFor([&] { return !hierarchy.busy() && !hierarchy.rows().empty() &&
+                                                       hierarchy.rows()[0].expanded; }, 20000);
+                check("Callees of a function that calls nothing is just the function", none && rowNames() == "area/0 ");
+                ed->setCaret(now().find("int twice") + 5);
+                ed->focusEditor();
+                frames(1);
+                withModifier(SDL_Keymod(SDL_KMOD_LCTRL | SDL_KMOD_LALT), [&] { key(SDLK_H); });
+                const bool callees = waitFor([&] { return !hierarchy.busy() && rowNames() == "twice/0 area/1 "; }, 20000);
+                check("Callees lists what the function calls", callees && hierarchy.modeName() == "Callees");
+                if (!callees)
+                    std::printf("       rows: '%s'\n", rowNames().c_str());
+                hierarchy.setMode("Callers");
+
+                // Type hierarchy: a struct derived from Point
+                ed->setCaret(ed->buffer().length());
+                ed->focusEditor();
+                text("struct Square : Point { int y; };\n");
+                key(SDLK_ESCAPE);
+                ed->setCaret(now().find("struct Point") + 8);
+                ed->focusEditor();
+                frames(1);
+                // clangd must have seen the edit: Ctrl+H until Square shows up
+                bool subtypes = false;
+                for (int attempt = 0; attempt < 10 && !subtypes; ++attempt) {
+                    withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_H); });
+                    subtypes = waitFor([&] { return !hierarchy.busy() && rowNames() == "Point/0 Square/1 "; }, 2000);
+                }
+                check("Ctrl+H shows the type's subtypes", subtypes && hierarchy.modeName() == "Subtypes");
+                if (!subtypes)
+                    std::printf("       rows: '%s', status: %s\n", rowNames().c_str(), hierarchy.status().c_str());
+                hierarchy.setMode("Supertypes");
+                check("Supertypes of a type with no base shows just the type",
+                      waitFor([&] { return !hierarchy.busy() && rowNames() == "Point/0 " && hierarchy.rows()[0].expanded; }, 20000));
+                tools.hide("hierarchy");
+                frames(1);
             }
             tools.hide("problems");
             frames(1);
