@@ -1,0 +1,52 @@
+body {
+    display: flex;
+    flex-direction: column;
+    padding: 8dp;
+    gap: 8dp;
+}
+
+#top {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12dp;
+    height: 44dp;
+    padding: 0 14dp;
+    border-radius: var(--tm-radius-panel);
+    flex: 0 0 auto;
+}
+#top-spacer, #status-spacer { flex: 1 1 0; }
+
+#editor-frame {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 6dp 0;
+    border-radius: var(--tm-radius-panel);
+}
+
+cm-editor {
+    display: block;
+    flex: 1 1 0;
+    min-height: 0;
+    /* Type from the kit's tm-numeric class (JetBrains Mono, 14dp on 20dp); regular weight reads better for code */
+    font-weight: 400;
+    focus: auto;
+    tab-index: auto;
+    drag: drag;
+    cursor: text;
+    color: var(--tm-text);
+}
+
+#status {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 16dp;
+    height: 22dp;
+    padding: 0 6dp;
+    flex: 0 0 auto;
+}
+.tm-muted { color: var(--tm-text-muted); }
+.tm-faint { color: var(--tm-text-faint); }

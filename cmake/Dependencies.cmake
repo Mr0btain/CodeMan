@@ -1,0 +1,71 @@
+# CodeMan's own third party libraries, fetched at pinned versions like the kit's. All MIT.
+include(FetchContent)
+
+# --- tree-sitter: incremental parsing for highlighting, folding and outline ---
+FetchContent_Declare(treesitter
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
+    GIT_TAG v0.25.9
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build   # only the sources; the library is built below
+)
+FetchContent_Declare(treesitter_c
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-c.git
+    GIT_TAG v0.24.1
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_Declare(treesitter_cpp
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-cpp.git
+    GIT_TAG v0.23.4
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp)
+
+add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
+target_include_directories(cm_treesitter SYSTEM
+    PUBLIC "${treesitter_SOURCE_DIR}/lib/include"
+    PRIVATE "${treesitter_SOURCE_DIR}/lib/src" "${treesitter_SOURCE_DIR}/lib/src/wasm")
+set_target_properties(cm_treesitter PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+    target_compile_definitions(cm_treesitter PRIVATE _POSIX_C_SOURCE=200112L _DEFAULT_SOURCE)
+endif()
+
+# The C++ grammar. Its parser.c is large; build it optimized even in Debug so parsing stays fast
+add_library(cm_grammar_cpp STATIC
+    "${treesitter_cpp_SOURCE_DIR}/src/parser.c"
+    "${treesitter_cpp_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_cpp PRIVATE "${treesitter_cpp_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_cpp PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_cpp PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_cpp PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_cpp PRIVATE -O2 -w)
+endif()
+
+# The highlight queries: C's, then C++'s on top (the C++ grammar builds on C's)
+set(CM_CPP_HIGHLIGHTS
+    "${treesitter_c_SOURCE_DIR}/queries/highlights.scm"
+    "${treesitter_cpp_SOURCE_DIR}/queries/highlights.scm")
+
+# --- nlohmann/json: JSON-RPC for LSP and DAP ---
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+set(JSON_Install OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(json)
+
+# --- doctest: unit tests (the kit only fetches it when it builds its own tests) ---
+if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
+    FetchContent_Declare(doctest
+        GIT_REPOSITORY https://github.com/doctest/doctest.git
+        GIT_TAG v2.5.3
+        GIT_SHALLOW TRUE
+        SYSTEM
+    )
+    set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(doctest)
+endif()

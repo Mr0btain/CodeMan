@@ -45,7 +45,7 @@ run/debug experience and the UI, where an IDE earns its keep.
 | UI | Tm-UI-Kit-Cpp (RmlUi 6.3, SDL3, DX12 or GL3) | It's ours. Theming, overlays, focus and IME already work |
 | Code editor | A custom RmlUi element, `cm-editor`, that draws its own glyphs (see below) | RmlUi's `<textarea>` and text elements are built for forms, not for 1M-line files, multiple cursors or per-token color |
 | Text buffer | Piece tree with a line index (the VS Code design), UTF-8 inside | Cheap edits and undo in big files, quick line lookup, snapshots for background threads |
-| Syntax | tree-sitter, MIT, a C library | Incremental parsing; grammars exist for C, C++, Java, Kotlin, CMake and about 300 more |
+| Syntax | tree-sitter, MIT, a C library, always parsing on a worker thread | Incremental parsing; grammars exist for C, C++, Java, Kotlin, CMake and about 300 more. Its reparse costs about 60 ms on a 1M-line file, too slow for the UI thread (Phase 0) |
 | LSP client | Our own, on nlohmann/json (MIT), over stdio | Small and fully under our control. Negotiates UTF-8 positions where servers allow it (clangd does) |
 | C/C++ server | clangd, at a pinned LLVM version, downloaded on first use or taken from the system | The best C++ server available, and what CLion uses too |
 | Java server | Eclipse JDT LS (EPL, runs as its own process) | Mature; imports Gradle and Maven projects |
@@ -162,15 +162,17 @@ it.
 
 ## What CodeMan needs from the kit
 
-Some of this is already in the kit's plan. Some is new, and generic enough that it belongs in the kit rather than
-in CodeMan.
+CodeMan builds on the kit's `v0.1.0` release. Some of what it needs is already there; the rest is generic enough to
+belong in the kit rather than in CodeMan.
 
-| Need | Kit status | Where it should live |
+| Need | Kit status (v0.1.0) | Where it should live |
 |---|---|---|
-| Tabs, list rows, dialogs, snackbars | Phase 3c, planned | Kit |
-| Virtualized list (`TmLazyColumn`), table, `TmLogTerminal` with selectable text | Phase 3d, planned | Kit |
-| Platform services: file and folder pickers, clipboard, file drop, open URL | Phase 4, planned | Kit |
+| Tabs, list rows, dialogs, snackbars | Done (3c) | Kit |
+| Virtualized list (`TmLazyColumn`), table, `TmLogTerminal` with selectable text | Done (3d) | Kit |
+| Platform services: file and folder pickers, clipboard, file drop, open URL, settings | Done (Phase 4) | Kit |
 | **Popups that don't steal focus** (completion, hover) | "Not yet" in CORE.md | Kit, needed by Phase 3 |
+| A text style for code (`tm-code`), a user-set editor font size, syntax colors as palette tokens | Not planned | Kit (see PHASE0.md) |
+| A sanctioned theme color to RmlUi color helper, so the rules checker stops flagging conversions | Not planned | Kit (see PHASE0.md) |
 | **Resizable split panes** | Not planned | Kit (generic) |
 | **Virtualized tree view** (project tree, debugger variables, outline) | Not planned | Kit (generic) |
 | **Tooltips**, and context menus with submenus, separators and shortcut text | Partly (menus) | Kit |
@@ -210,6 +212,10 @@ Estimates are for one developer working full time. M1 is about 7–9 months, and
 Phases 6 and 7 can overlap others once the foundations are in.
 
 ### Phase 0: Spike (2–3 weeks)
+
+Status: **mostly done**. Results, numbers and what's left: [PHASE0.md](PHASE0.md). The editor element works on
+RmlUi with room to spare; syntax parsing runs on a worker thread (tree-sitter's reparse is too slow for the UI
+thread on big files).
 
 Prove the risky parts before building anything.
 
@@ -314,7 +320,8 @@ CodeMan and the kit in CodeMan.
 
 | Risk | What we do |
 |---|---|
-| RmlUi can't draw a big editor fast enough | Phase 0 measures it first. Fallback: draw editor text through the kit's render interface directly, bypassing RmlUi layout for that element |
+| RmlUi can't draw a big editor fast enough | Measured in Phase 0: it can (1M lines, about 1 ms a frame; PHASE0.md) |
+| tree-sitter reparse time grows with the file | Phase 0: parse on a worker from text snapshots; edits shift the old tree meanwhile. First parse of huge files still slow: Phase 2 |
 | Completion and hover popups take focus away from the editor | Needed in the kit (it's already on its list); do it before Phase 3 |
 | Kotlin LSP is alpha | Pin a version, and keep fwcd's server as a setting. Kotlin is M2, so the server will have had more time |
 | Language servers differ in quality | A server per language is a setting, so users can switch. Protocol tests against recorded sessions |
