@@ -58,6 +58,20 @@ FetchContent_Declare(json
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(json)
 
+# --- efsw: watching the project for changes made outside CodeMan ---
+# BUILD_SHARED_LIBS is off (the kit sets it), so the efsw target itself is static; skip its extra copy and tools
+set(BUILD_STATIC_LIBS OFF CACHE BOOL "" FORCE)
+set(BUILD_TEST_APP OFF CACHE BOOL "" FORCE)
+set(BUILD_AGENT OFF CACHE BOOL "" FORCE)
+set(EFSW_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(efsw
+    GIT_REPOSITORY https://github.com/SpartanJ/efsw.git
+    GIT_TAG 1.7.4
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+FetchContent_MakeAvailable(efsw)
+
 # --- doctest: unit tests (the kit only fetches it when it builds its own tests) ---
 if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
     FetchContent_Declare(doctest

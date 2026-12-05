@@ -1,12 +1,18 @@
 # codeman-core: no UI. Text buffers, processes, syntax, language server client
 add_library(codeman-core STATIC
+    core/Commands.cpp
+    core/FileWatcher.cpp
     core/Process.cpp
+    core/Settings.cpp
     core/TextBuffer.cpp
+    core/TextFile.cpp
     lsp/LspClient.cpp
+    project/FileTree.cpp
+    project/Session.cpp
     syntax/Syntax.cpp
 )
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json PRIVATE cm_grammar_cpp)
+target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json PRIVATE cm_grammar_cpp efsw)
 cm_embed_text(codeman-core NAME cpp_highlights FILES ${CM_CPP_HIGHLIGHTS})
 
 # codeman-ui: the kit-based front end
