@@ -147,6 +147,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     refactoring_ = std::make_unique<Refactoring>(app_, document_, *editors_, *servers_, settings_);
     refactoring_->onMessage = [this](const std::string& text) { status(text); };
     refactoring_->onOpen = [this](const fs::path& path) { goTo(path, {}, true); };
+    refactoring_->projectRoot = [this] { return root_; };
+    annotations_ = std::make_unique<Annotations>(app_, *editors_, *servers_, settings_);
     refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
         findInFiles_->showResults(title, root_, std::move(files));
     };
@@ -235,10 +237,14 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 Workbench::~Workbench()
 {
     alive_.reset();
+    // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
+    // the requests still waiting, and their handlers (on the server's reader thread) reach into the objects that
+    // made them. Those post their results, which find the objects gone and do nothing
+    servers_.reset();
+    annotations_.reset();
     refactoring_.reset();
     completion_.reset();
     insight_.reset();
-    servers_.reset(); // stops the servers before the tabs they follow go
     findInFiles_.reset();
     if (scanThread_.joinable())
         scanThread_.join();
@@ -596,6 +602,8 @@ void Workbench::applySettings()
         editors_->setColors(app_.theme().colors());
     }
     applyLayoutSettings();
+    if (annotations_)
+        annotations_->settingsChanged();
     keymap_ = Keymap::defaults();
     keymap_.applyOverrides(settings_.value("keybindings"));
     editors_->emptyHints = {{"Search Everywhere", "Double Shift"},
@@ -1141,6 +1149,7 @@ void Workbench::afterFrame()
     // Edits made this frame go to the language servers together
     servers_->flush();
     completion_->afterFrame();
+    annotations_->afterFrame();
     if (!pendingScroll_.empty()) {
         for (const auto& [path, scroll] : pendingScroll_)
             if (EditorTab* tab = editors_->find(path))

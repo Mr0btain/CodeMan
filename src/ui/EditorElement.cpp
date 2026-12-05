@@ -237,31 +237,133 @@ void EditorElement::setSyntax(std::unique_ptr<Syntax> syntax)
     kindColors_.clear();
     if (syntax_) {
         // Phase 0 maps the grammar's capture names onto the kit palette; Phase 3 makes this a color scheme
-        const tmui::Color text = colors_.text;
-        for (const std::string& kind : syntax_->kinds()) {
-            tmui::Color c = text;
-            if (startsWith(kind, "comment"))
-                c = colors_.textFaint;
-            else if (startsWith(kind, "string") || startsWith(kind, "character") || startsWith(kind, "escape"))
-                c = colors_.success.color;
-            else if (startsWith(kind, "number") || startsWith(kind, "boolean") || startsWith(kind, "constant"))
-                c = colors_.warning.color;
-            else if (startsWith(kind, "keyword") || startsWith(kind, "include") || startsWith(kind, "preproc") ||
-                     startsWith(kind, "conditional") || startsWith(kind, "repeat") || startsWith(kind, "storageclass"))
-                c = colors_.accent.color;
-            else if (startsWith(kind, "type") || startsWith(kind, "namespace") || startsWith(kind, "module"))
-                c = mix(colors_.accent.color, text, 0.5f);
-            else if (startsWith(kind, "function") || startsWith(kind, "method") || startsWith(kind, "constructor"))
-                c = mix(colors_.warning.color, text, 0.45f);
-            else if (startsWith(kind, "attribute") || startsWith(kind, "label"))
-                c = colors_.danger.color;
-            else if (startsWith(kind, "property") || startsWith(kind, "field") || startsWith(kind, "operator") ||
-                     startsWith(kind, "punctuation") || startsWith(kind, "delimiter"))
-                c = colors_.textMuted;
-            kindColors_.push_back(premultiplied(c));
-        }
+        for (const std::string& kind : syntax_->kinds())
+            kindColors_.push_back(premultiplied(colorOfCapture(kind)));
+    }
+    semanticColors_.clear();
+    for (const std::string& kind : semanticKinds_)
+        semanticColors_.push_back(premultiplied(colorOfCapture(kind)));
+    lines_.clear();
+}
+
+tmui::Color EditorElement::colorOfCapture(const std::string& kind) const
+{
+    const tmui::Color text = colors_.text;
+    tmui::Color c = text;
+    if (startsWith(kind, "comment"))
+        c = colors_.textFaint;
+    else if (startsWith(kind, "string") || startsWith(kind, "character") || startsWith(kind, "escape"))
+        c = colors_.success.color;
+    else if (startsWith(kind, "number") || startsWith(kind, "boolean") || startsWith(kind, "constant"))
+        c = colors_.warning.color;
+    else if (startsWith(kind, "keyword") || startsWith(kind, "include") || startsWith(kind, "preproc") ||
+             startsWith(kind, "conditional") || startsWith(kind, "repeat") || startsWith(kind, "storageclass"))
+        c = colors_.accent.color;
+    else if (startsWith(kind, "type") || startsWith(kind, "namespace") || startsWith(kind, "module"))
+        c = mix(colors_.accent.color, text, 0.5f);
+    else if (startsWith(kind, "function") || startsWith(kind, "method") || startsWith(kind, "constructor"))
+        c = mix(colors_.warning.color, text, 0.45f);
+    else if (startsWith(kind, "attribute") || startsWith(kind, "label"))
+        c = colors_.danger.color;
+    else if (startsWith(kind, "macro"))
+        c = mix(colors_.danger.color, text, 0.35f);
+    else if (startsWith(kind, "variable.parameter"))
+        c = mix(colors_.accent.color, text, 0.7f);
+    else if (startsWith(kind, "property") || startsWith(kind, "field") || startsWith(kind, "operator") ||
+             startsWith(kind, "punctuation") || startsWith(kind, "delimiter"))
+        c = colors_.textMuted;
+    return c;
+}
+
+void EditorElement::setSemanticTokens(std::vector<SemanticSpan> spans, std::vector<std::string> kinds)
+{
+    semantic_ = std::move(spans);
+    if (kinds != semanticKinds_) {
+        semanticKinds_ = std::move(kinds);
+        semanticColors_.clear();
+        for (const std::string& kind : semanticKinds_)
+            semanticColors_.push_back(premultiplied(colorOfCapture(kind)));
     }
     lines_.clear();
+}
+
+void EditorElement::setInlayHints(std::vector<InlayHint> hints)
+{
+    inlays_ = std::move(hints);
+    inlayCells_.clear();
+    for (const InlayHint& h : inlays_) {
+        std::size_t cells = (h.padLeft ? 1 : 0) + (h.padRight ? 1 : 0);
+        for (unsigned char c : h.label)
+            cells += isContinuation(c) ? 0 : 1;
+        inlayCells_.push_back(cells);
+    }
+    lines_.clear();
+}
+
+std::pair<std::size_t, std::size_t> EditorElement::visibleLines() const
+{
+    const std::size_t rows = rowCount();
+    const std::size_t firstRow = std::min(rows - 1, std::size_t(std::max(0.f, scrollY_) / std::max(1.f, lineHeight_)));
+    const std::size_t lastRow = std::min(rows - 1, std::size_t((scrollY_ + textHeight()) / std::max(1.f, lineHeight_)));
+    return {lineOfRow(firstRow), lineOfRow(lastRow)};
+}
+
+std::pair<std::size_t, std::size_t> EditorElement::inlaysOf(std::size_t line) const
+{
+    const std::size_t start = buffer().lineStart(line), end = buffer().lineEnd(line);
+    auto byOffset = [](const InlayHint& h, std::size_t o) { return h.offset < o; };
+    const auto a = std::lower_bound(inlays_.begin(), inlays_.end(), start, byOffset);
+    const auto z = std::lower_bound(a, inlays_.end(), end + 1, byOffset);
+    return {std::size_t(a - inlays_.begin()), std::size_t(z - inlays_.begin())};
+}
+
+std::size_t EditorElement::inlayCellsBefore(std::size_t line, std::size_t offset) const
+{
+    const auto [a, z] = inlaysOf(line);
+    std::size_t cells = 0;
+    for (std::size_t i = a; i < z; ++i)
+        if (inlays_[i].offset < offset || (inlays_[i].offset == offset && inlays_[i].before))
+            cells += inlayCells_[i];
+    return cells;
+}
+
+void EditorElement::shiftAnnotations(const TextChange& change)
+{
+    const std::size_t from = change.offset, to = change.offset + change.removed.size();
+    const long delta = long(change.inserted.size()) - long(change.removed.size());
+    if (!semantic_.empty()) {
+        std::vector<SemanticSpan> kept;
+        kept.reserve(semantic_.size());
+        for (SemanticSpan span : semantic_) {
+            if (span.end <= from) {
+                kept.push_back(span);
+            } else if (span.start >= to) {
+                span.start = std::size_t(long(span.start) + delta);
+                span.end = std::size_t(long(span.end) + delta);
+                kept.push_back(span);
+            }
+            // else: the edit touched it; the server's next answer colors it again
+        }
+        semantic_ = std::move(kept);
+    }
+    if (!inlays_.empty()) {
+        std::vector<InlayHint> kept;
+        std::vector<std::size_t> cells;
+        for (std::size_t i = 0; i < inlays_.size(); ++i) {
+            InlayHint& h = inlays_[i];
+            if (h.offset <= from) {
+                // Before the edit, or right at an insertion
+            } else if (h.offset >= to) {
+                h.offset = std::size_t(long(h.offset) + delta);
+            } else {
+                continue; // inside what was removed
+            }
+            kept.push_back(std::move(h));
+            cells.push_back(inlayCells_[i]);
+        }
+        inlays_ = std::move(kept);
+        inlayCells_ = std::move(cells);
+    }
 }
 
 void EditorElement::invalidateLines() { lines_.clear(); }
@@ -311,6 +413,7 @@ void EditorElement::changed(const TextChange& change)
         textChangeHandler_(change);
     if (syntax_)
         syntax_->edit(syntaxEdit_, model_.buffer());
+    shiftAnnotations(change);
     lines_.clear();
     bracketVersion_ = std::uint64_t(-1);
     const std::size_t changeLine = model_.buffer().lineOf(change.offset);
@@ -768,7 +871,7 @@ EditorElement::Visual EditorElement::visualOf(std::size_t offset) const
     const std::size_t line = b.lineOf(offset);
     const std::size_t start = b.lineStart(line);
     if (!wrap_)
-        return {rowOfLine(line), float(model_.columnOf(offset))};
+        return {rowOfLine(line), float(model_.columnOf(offset) + (showInlays() ? inlayCellsBefore(line, offset) : 0))};
     const std::string text = b.lineText(line);
     const LineWrap& wrap = wrapOf(line);
     const std::size_t rel = std::min(offset - start, text.size());
@@ -783,8 +886,25 @@ std::size_t EditorElement::offsetAtVisual(std::size_t row, float x) const
 {
     const TextBuffer& b = buffer();
     const std::size_t line = lineOfRow(row);
-    if (!wrap_)
-        return model_.offsetAtColumn(line, x);
+    if (!wrap_) {
+        if (!showInlays())
+            return model_.offsetAtColumn(line, x);
+        // Take the hints out of x; a point on a hint is the place it sits
+        const auto [a, z] = inlaysOf(line);
+        const std::string text = b.lineText(line);
+        const std::size_t start = b.lineStart(line);
+        float taken = 0;
+        for (std::size_t i = a; i < z; ++i) {
+            const float column = float(cellsBefore(text, inlays_[i].offset - start, model_.tabSize));
+            const float left = column + taken;
+            if (x < left)
+                break;
+            if (x < left + float(inlayCells_[i]))
+                return inlays_[i].offset;
+            taken += float(inlayCells_[i]);
+        }
+        return model_.offsetAtColumn(line, x - taken);
+    }
     const std::string text = b.lineText(line);
     const LineWrap& wrap = wrapOf(line);
     const std::size_t k = std::min(row - rows_.rowOf(line), wrap.rows() - 1);
@@ -801,6 +921,11 @@ void EditorElement::rowExtent(std::size_t row, float& x0, float& x1, bool& lineE
     if (!wrap_) {
         x0 = 0;
         x1 = float(model_.columnOf(buffer().lineEnd(line)));
+        if (showInlays()) {
+            const auto [a, z] = inlaysOf(line);
+            for (std::size_t i = a; i < z; ++i)
+                x1 += float(inlayCells_[i]);
+        }
         lineEnd = true;
         return;
     }
@@ -1287,6 +1412,8 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     }
 
     const Paint plain = premultiplied(colors_.text);
+    const Paint inlayPaint = premultiplied(colors_.textMuted);
+    constexpr int semanticBase = 1 << 20;
     std::vector<int> kinds;
     for (std::size_t line = from; line <= to; ++line) {
         if (lines_.count(line) || lineHidden(line))
@@ -1303,6 +1430,22 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
             const std::size_t e = std::min(span.end, lineStart + text.size()) - lineStart;
             std::fill(kinds.begin() + std::ptrdiff_t(s), kinds.begin() + std::ptrdiff_t(e), int(span.kind));
         }
+        // The language server's word wins where it has one
+        if (!semantic_.empty()) {
+            auto it = std::lower_bound(semantic_.begin(), semantic_.end(), lineStart,
+                                       [](const SemanticSpan& span, std::size_t o) { return span.end <= o; });
+            for (; it != semantic_.end() && it->start < lineStart + text.size(); ++it) {
+                if (it->kind >= semanticKinds_.size() || semanticKinds_[it->kind].empty())
+                    continue;
+                const std::size_t s = std::max(it->start, lineStart) - lineStart;
+                const std::size_t e = std::min(it->end, lineStart + text.size()) - lineStart;
+                if (s < e)
+                    std::fill(kinds.begin() + std::ptrdiff_t(s), kinds.begin() + std::ptrdiff_t(e), semanticBase + int(it->kind));
+            }
+        }
+        std::size_t nextInlay = text.size() + 1, inlayEnd = 0;
+        if (showInlays())
+            std::tie(nextInlay, inlayEnd) = inlaysOf(line);
         const LineWrap& wrap = wrapOf(line);
 
         Rml::TexturedMeshList meshes;
@@ -1316,13 +1459,30 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
         auto flush = [&] {
             if (!run.empty()) {
                 const Rml::Vector2f position{runX * cellWidth_, float(segment) * lineHeight_ + baseline_};
-                engine->GenerateString(render, font_, fontEffects_, run, position,
-                                       runKind >= 0 ? colorOfKind(HighlightKind(runKind)) : plain, 1.f, shaping, meshes);
+                const Paint paint = runKind >= semanticBase ? semanticColors_[std::size_t(runKind - semanticBase)]
+                                    : runKind >= 0             ? colorOfKind(HighlightKind(runKind))
+                                                               : plain;
+                engine->GenerateString(render, font_, fontEffects_, run, position, paint, 1.f, shaping, meshes);
             }
             run.clear();
         };
+        // Hints that sit at byte [i] of the line, drawn faint, before that byte
+        auto drawInlays = [&](std::size_t i) {
+            while (nextInlay < inlayEnd && inlays_[nextInlay].offset == lineStart + i) {
+                const InlayHint& h = inlays_[nextInlay];
+                flush();
+                const std::size_t labelColumn = column + (h.padLeft ? 1 : 0);
+                const Rml::Vector2f position{xOf(labelColumn) * cellWidth_, float(segment) * lineHeight_ + baseline_};
+                engine->GenerateString(render, font_, fontEffects_, h.label, position, inlayPaint, 1.f, shaping, meshes);
+                column += inlayCells_[nextInlay];
+                runKind = -2;
+                ++nextInlay;
+            }
+        };
         for (std::size_t i = 0; i < text.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(text[i]);
+            if (nextInlay < inlayEnd)
+                drawInlays(i);
             if (segment + 1 < wrap.starts.size() && i == wrap.starts[segment + 1]) {
                 flush();
                 ++segment;
@@ -1348,6 +1508,8 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
             else
                 runX = xOf(column); // spaces only move the next run along
         }
+        if (nextInlay < inlayEnd)
+            drawInlays(text.size());
         flush();
         if (!wrap_)
             widestSeen_ = std::max(widestSeen_, column);
@@ -1459,6 +1621,30 @@ void EditorElement::OnRender()
         const std::size_t row = rowOfLine(caretLineIndex);
         const std::size_t count = mapped() ? std::max<std::size_t>(1, rows_.rows(caretLineIndex)) : 1;
         quad(behind, origin.x, rowY(row), size.x - bar, lineHeight_ * float(count), premultiplied(colors_.text, 0.05f));
+    }
+
+    // Inlay hints sit on a faint chip
+    if (showInlays()) {
+        const Paint chip = premultiplied(colors_.text, 0.07f);
+        const float inset = std::round(2.f * dp);
+        for (std::size_t line = first; line <= last; ++line) {
+            if (lineHidden(line))
+                continue;
+            const auto [a, z] = inlaysOf(line);
+            if (a == z)
+                continue;
+            const std::string text = b.lineText(line);
+            const std::size_t start = b.lineStart(line);
+            std::size_t taken = 0;
+            for (std::size_t i = a; i < z; ++i) {
+                const InlayHint& h = inlays_[i];
+                const std::size_t column = cellsBefore(text, h.offset - start, model_.tabSize) + taken + (h.padLeft ? 1 : 0);
+                const std::size_t width = inlayCells_[i] - (h.padLeft ? 1 : 0) - (h.padRight ? 1 : 0);
+                quad(behind, textX + float(column) * cellWidth_ - inset, rowY(rowOfLine(line)) + inset,
+                     float(width) * cellWidth_ + 2 * inset, lineHeight_ - 2 * inset, chip);
+                taken += inlayCells_[i];
+            }
+        }
     }
 
     // Indent guides, at each tab stop inside a line's indentation

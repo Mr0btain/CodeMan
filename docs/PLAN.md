@@ -345,7 +345,7 @@ Commit). Those should arrive into a layout that already has a place for them.
 
 ### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
 
-Status: **four parts are in** ([PHASE3.md](PHASE3.md)).
+Status: **five parts are in** ([PHASE3.md](PHASE3.md)).
 
 - **Part 1:** the pack loader, the built-in `cpp` and `cmake` packs, tree-sitter folding and the Structure tool
   window.
@@ -355,8 +355,9 @@ Status: **four parts are in** ([PHASE3.md](PHASE3.md)).
 - **Part 3:** completion as you type and on Ctrl+Space, with snippets, documentation and resolve, and parameter info.
 - **Part 4:** rename, Find Usages, Reformat Code, quick fixes and refactorings on Alt+Enter, Switch Header/Source,
   and applying edits that servers send.
+- **Part 5:** semantic highlighting over tree-sitter's colors, and inlay hints.
 
-Still to do: inlay hints, semantic tokens, hierarchies, indentation queries, and downloading clangd.
+Still to do: call and type hierarchies, indentation queries, and downloading clangd.
 
 - The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
 - tree-sitter highlighting, folding, indentation and outline (the Structure tool window).

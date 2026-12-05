@@ -75,6 +75,35 @@ public:
     void setDiagnostics(std::vector<Diagnostic> diagnostics, bool utf8);
     const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }
 
+    /** A language server's word on what a span is, over tree-sitter's colors: [kind] indexes the names given with it */
+    struct SemanticSpan {
+        std::size_t start;
+        std::size_t end;
+        std::uint16_t kind;
+    };
+    /**
+     * Semantic highlighting: [spans] sorted by start, not overlapping; [kinds] are highlight capture names
+     * ("function.method", "variable.parameter"), colored like tree-sitter's. Spans move with edits until replaced
+     */
+    void setSemanticTokens(std::vector<SemanticSpan> spans, std::vector<std::string> kinds);
+    const std::vector<SemanticSpan>& semanticTokens() const { return semantic_; }
+    const std::vector<std::string>& semanticKinds() const { return semanticKinds_; }
+
+    /** Text the editor shows that isn't in the file: parameter names and deduced types */
+    struct InlayHint {
+        std::size_t offset;
+        std::string label;
+        /** It belongs to the text after it (a parameter name): a caret at [offset] shows after it */
+        bool before = false;
+        bool padLeft = false;
+        bool padRight = false;
+    };
+    /** [hints] sorted by offset; they move with edits until replaced. Not shown while soft wrap is on */
+    void setInlayHints(std::vector<InlayHint> hints);
+    const std::vector<InlayHint>& inlayHints() const { return inlays_; }
+    /** The first and last lines on screen */
+    std::pair<std::size_t, std::size_t> visibleLines() const;
+
     /** Search matches to mark, sorted; [current] is drawn stronger (npos for none) */
     void setSearchMatches(std::vector<std::pair<std::size_t, std::size_t>> matches, std::size_t current = std::size_t(-1));
 
@@ -218,11 +247,26 @@ private:
 
     void buildLines(std::size_t first, std::size_t last);
     Paint colorOfKind(HighlightKind kind) const;
+    /** The color for a highlight capture name, from the kit's palette */
+    tmui::Color colorOfCapture(const std::string& kind) const;
+    /** Moves semantic spans and inlay hints for an edit; drops those it touched */
+    void shiftAnnotations(const TextChange& change);
+    bool showInlays() const { return !wrap_ && !inlays_.empty(); }
+    /** Indexes [first, last) into inlays_ of the hints in [line] */
+    std::pair<std::size_t, std::size_t> inlaysOf(std::size_t line) const;
+    /** Cells the hints in [line] take before [offset] (a hint at [offset] counts if it's a "before" one) */
+    std::size_t inlayCellsBefore(std::size_t line, std::size_t offset) const;
 
     EditModel model_;
     std::unique_ptr<Syntax> syntax_;
     SyntaxEdit syntaxEdit_{};
     std::vector<Paint> kindColors_;
+    std::vector<SemanticSpan> semantic_;
+    std::vector<std::string> semanticKinds_;
+    std::vector<Paint> semanticColors_;
+    std::vector<InlayHint> inlays_;
+    /** Each hint's width in cells, padding included */
+    std::vector<std::size_t> inlayCells_;
     tmui::Colors colors_{};
 
     float scrollY_ = 0;

@@ -1,6 +1,6 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **four parts are in**.
+Status: **five parts are in**.
 
 - **Part 1:**
   - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
@@ -25,11 +25,14 @@ Status: **four parts are in**.
   - Quick fixes and refactorings on Alt+Enter.
   - Switch Header/Source.
   - Edits a server sends back.
+- **Part 5: how code looks.**
+  - Semantic highlighting from the server, over tree-sitter's colors.
+  - Inlay hints: parameter names, deduced types and designators, drawn in the code.
 
-Inlay hints, semantic highlighting and the hierarchies are next.
+Call and type hierarchies are next.
 
-The self-test passes 76 of 76 checks on Linux, in debug and release builds. Twenty of those checks run against
-the real clangd 21. All the unit tests pass.
+The self-test passes 80 of 80 checks on Linux, in debug and release builds. Twenty-three of those checks run
+against the real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
 
@@ -47,6 +50,8 @@ the real clangd 21. All the unit tests pass.
 
 ![Alt+Enter on an unused include](phase3/actions.png)
 
+![Inlay hints: a deduced type and a designator](phase3/inlay-hints.png)
+
 ## What's here
 
 | Path | What it is |
@@ -63,6 +68,8 @@ the real clangd 21. All the unit tests pass.
 | `src/lsp/Completion` | Completion and signature help as data: parsing them, LSP snippets, and filtering and ordering items |
 | `src/lsp/WorkspaceEdit` | Edits from servers as data: WorkspaceEdits, TextEdit lists, code actions, prepareRename |
 | `src/app/Refactoring` | Rename, Find Usages, Reformat Code, context actions, Switch Header/Source, and applying servers' edits |
+| `src/lsp/Semantic` | Semantic tokens and inlay hints as data: decoding, the legend, and token types as highlight names |
+| `src/app/Annotations` | Asks for semantic tokens and inlay hints for the tabs on screen, and hands them to the editor |
 | `src/app/CodeCompletion` | The completion and parameter info popups, their keys, and snippet tab stops |
 | `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
 | `cmake/EmbedText.cmake` | `cm_embed_tree`, which builds the `extensions/` folder into the app |
@@ -251,6 +258,32 @@ the real clangd 21. All the unit tests pass.
   Without a server, or if it doesn't know, CodeMan looks for a file with the same name and the other kind of
   extension beside it.
 
+## Semantic highlighting and inlay hints (part 5)
+
+- **When they're asked for.**
+  - For the tab on screen in each split.
+  - At once when a tab is first seen, then each time typing pauses for 250 ms.
+  - An answer for text that has changed since is dropped and asked for again.
+  - Until then, what's shown moves with your edits, and spans or hints an edit touched go away.
+  - Files over 50,000 lines get neither: the answers get big, and they're decoded on the UI thread.
+- **Semantic highlighting** (`textDocument/semanticTokens/full`).
+  - Token types become highlight capture names, so tree-sitter's rules color both: a parameter is
+    `variable.parameter`, a method `function.method`, a field `property`, an enum member or static constant
+    `constant`, a macro `macro`.
+  - clangd marks code an `#if` leaves out as `comment`, so it's drawn faint.
+  - Operators, brackets and unknown types keep tree-sitter's color.
+  - Parameters and macros got colors of their own: a touch of the accent and of the danger color.
+- **Inlay hints** (`textDocument/inlayHint`).
+  - Asked for the lines on screen and 100 on each side, and again when scrolling leaves them.
+  - They're drawn in the muted text color on a faint chip, and push the rest of the line along.
+  - The caret, clicks, selections, squiggles and search marks all account for them. A parameter name belongs to
+    the argument after it, so a caret there shows after the hint; a type belongs to the name before it.
+  - Clicking on a hint puts the caret where it sits.
+  - They aren't shown while soft wrap is on. Wrapping works in cells of the file's own text; making it count hints
+    too is left for later.
+- **Settings.** `editor.semanticHighlighting` and `editor.inlayHints`, both on by default. Turning one off takes it
+  away at once.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -271,7 +304,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (76 of 76 pass)
+## Self-test (80 of 80 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -305,6 +338,10 @@ The Phase 2.5 checks pass. These checks are new:
   - Alt+Enter on `shapes.cpp`'s unused `#include <vector>` offers clangd's fix first. Choosing it removes the line.
   - Ctrl+Alt+L turns `int   messy (  ){return 1;}` into `int messy() { return 1; }`.
   - Switch Header/Source opens `lsp_demo.h`.
+  - An edit from a server to a file outside the project is refused, and the file is left alone.
+  - clangd's semantic tokens mark `p` in `area(const Point &p)` as a parameter.
+  - `auto q = area(p);` gets an `: int` hint after `q`, and the text after it moves along.
+  - Turning `editor.inlayHints` off takes the hints away and puts the text back.
 
 There are new unit tests (`tests/pack_tests.cpp`) for:
 
@@ -330,7 +367,10 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 - LSP edits as sorted byte edits, with same-place inserts in order and overlaps dropped;
 - code actions ordered with quick fixes and preferred ones first, bare Commands, disabled actions;
 - prepareRename's three answers, and what counts as a name;
-- a server's `workspace/applyEdit`, refused without a handler and answered from another thread with one.
+- a server's `workspace/applyEdit`, refused without a handler and answered from another thread with one;
+- semantic tokens decoded from the relative format, refusing malformed data;
+- token types and modifiers as capture names;
+- inlay hints with label parts, and broken ones left out.
 
 ## Findings
 
@@ -362,6 +402,14 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 9. **clangd's typo fixes are rare.** The first fix the self-test tried was "did you mean area?" for `aera(p)`.
    clangd reported `Use of undeclared identifier 'aera'` with no suggestion, so there was no fix to offer. The
    self-test uses the unused-include fix instead, which clangd always offers.
+10. **A server's edit could write outside the project.** A rename that reached a system header, or a
+    `workspace/applyEdit` a server sent unasked, would have been written to disk. Files that aren't open are now
+    changed only inside the project folder, after resolving links. Open tabs still change, visibly and undoably.
+11. **Quitting with a request on its way crashed.** The benchmark found it: at exit, a semantic tokens request was
+    still out. Stopping clangd fails waiting requests on its reader thread, and the handler reached into
+    `Annotations`, which had already been destroyed. Hover, completion and refactoring requests had the same
+    problem. The workbench now stops the servers first. Their handlers find the objects still there, post their
+    results, and those see the objects gone and do nothing.
 
 ## Still to do in Phase 3
 
@@ -369,9 +417,9 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 - **More LSP features:**
   - completion extras: postfix and smart completion, and committing on characters like `(`;
   - go to declaration, type and implementation;
-  - inlay hints;
+  - inlay hints with soft wrap on, and hints you can click (label parts with locations);
+  - semantic token deltas (`semanticTokens/full/delta`) and ranges, for big files;
   - renaming files from a rename, and code actions that create files;
-  - semantic tokens over tree-sitter's colors;
   - call and type hierarchies;
   - switching between header and source;
   - document and workspace symbols in Search Everywhere;

@@ -86,6 +86,25 @@ fs::path counterpart(const fs::path& path)
     return {};
 }
 
+/** [path] is inside [root], after resolving links and ".." */
+bool inside(const fs::path& path, const fs::path& root)
+{
+    if (root.empty())
+        return false;
+    std::error_code ec;
+    const fs::path p = fs::weakly_canonical(path, ec);
+    if (ec)
+        return false;
+    const fs::path r = fs::weakly_canonical(root, ec);
+    if (ec)
+        return false;
+    auto pi = p.begin();
+    for (auto ri = r.begin(); ri != r.end(); ++ri, ++pi)
+        if (pi == p.end() || *pi != *ri)
+            return false;
+    return pi != p.end();
+}
+
 } // namespace
 
 Refactoring::Refactoring(tmui::App& app, Rml::ElementDocument* document, EditorArea& editors, LanguageServers& servers,
@@ -154,6 +173,10 @@ Refactoring::Applied Refactoring::applyWorkspaceEdit(const Json& edit, bool utf8
             }
             open.push_back({tab, toTextEdits(tab->editor->buffer(), file.edits, utf8)});
             continue;
+        }
+        if (!inside(file.path, projectRoot ? projectRoot() : fs::path())) {
+            applied.error = file.path.filename().string() + " is outside the project; open it to change it";
+            return applied;
         }
         TextFile text = readTextFile(file.path);
         if (!text.ok || text.binary) {

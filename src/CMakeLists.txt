@@ -11,6 +11,7 @@ add_library(codeman-core STATIC
     ext/Packs.cpp
     lsp/Completion.cpp
     lsp/LspClient.cpp
+    lsp/Semantic.cpp
     lsp/WorkspaceEdit.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp

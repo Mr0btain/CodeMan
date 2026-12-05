@@ -621,11 +621,66 @@ public:
                           const cm::EditorTab* active = bench_.editors().active();
                           return !refactor.busy() && active && active->path.filename() == "lsp_demo.h";
                       }, 15000));
+                // A server's edit can't write outside the project unseen
+                {
+                    const fs::path outside = project_.parent_path() / "codeman-outside.h";
+                    writeFile(outside, "int x;\n");
+                    const nlohmann::json edit = {
+                        {"changes", {{cm::LspClient::fileUri(outside.string()),
+                                      nlohmann::json::array({{{"range", {{"start", {{"line", 0}, {"character", 4}}},
+                                                                         {"end", {{"line", 0}, {"character", 5}}}}},
+                                                              {"newText", "y"}}})}}}};
+                    const auto applied = refactor.applyWorkspaceEdit(edit, true);
+                    check("Edits to files outside the project are refused", !applied.ok && readFile(outside) == "int x;\n");
+                    fs::remove(outside);
+                }
                 bench_.commands().run("navigate.switchHeaderSource");
                 waitFor([&] {
                     const cm::EditorTab* active = bench_.editors().active();
                     return !refactor.busy() && active && active->path == demo;
                 }, 15000);
+
+                // Semantic highlighting: clangd says which names are parameters
+                const std::size_t param = now().find("&p)") + 1; // clang-format made it "const Point &p"
+                auto spanAt = [&](std::size_t offset) -> std::string {
+                    for (const auto& span : ed->semanticTokens())
+                        if (span.start <= offset && offset < span.end)
+                            return ed->semanticKinds()[span.kind];
+                    return "";
+                };
+                check("clangd's semantic tokens mark a parameter as one",
+                      waitFor([&] { return spanAt(param) == "variable.parameter"; }, 20000));
+                if (spanAt(param) != "variable.parameter")
+                    std::printf("       at the parameter: '%s' (%zu spans)\n", spanAt(param).c_str(), ed->semanticTokens().size());
+
+                // Inlay hints: the type auto deduces, drawn after the name, pushing the rest along
+                ed->setCaret(ed->buffer().lineEnd(7));
+                ed->focusEditor();
+                key(SDLK_RETURN);
+                text("auto q = area(p);");
+                key(SDLK_ESCAPE);
+                const std::size_t q = now().find("auto q") + 6;
+                auto hintAt = [&](std::size_t offset) -> std::string {
+                    for (const auto& h : ed->inlayHints())
+                        if (h.offset == offset)
+                            return h.label;
+                    return "";
+                };
+                const bool hinted = waitFor([&] { return hintAt(q).find("int") != std::string::npos; }, 20000);
+                frames(2);
+                const float cell = ed->pointOf(q).x - ed->pointOf(q - 1).x;
+                const float gap = ed->pointOf(q + 1).x - ed->pointOf(q).x;
+                check("Inlay hints show the type auto deduces, and the text after it moves along",
+                      hinted && cell > 0 && gap > cell * 3);
+                if (!hinted)
+                    std::printf("       %zu hints\n", ed->inlayHints().size());
+                snap("inlay-hints.png");
+                bench_.settings().set("editor.inlayHints", false);
+                frames(2);
+                check("Turning editor.inlayHints off takes them away", ed->inlayHints().empty() &&
+                                                                          ed->pointOf(q + 1).x - ed->pointOf(q).x == cell);
+                bench_.settings().set("editor.inlayHints", true);
+                frames(1);
             }
             tools.hide("problems");
             frames(1);

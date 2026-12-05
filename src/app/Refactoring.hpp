@@ -70,6 +70,11 @@ public:
     std::function<void(const std::string&)> onMessage;
     /** Opens a file (Switch Header/Source) */
     std::function<void(const std::filesystem::path&)> onOpen;
+    /**
+     * The open project's folder. Edits to files that aren't open are written only inside it: a server's edit can't
+     * change a system header or anything else outside the project unseen
+     */
+    std::function<std::filesystem::path()> projectRoot;
     /** Shows usages in the Find tool window */
     std::function<void(const std::string& title, std::vector<FileMatches>)> onUsages;
 

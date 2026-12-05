@@ -6,6 +6,7 @@ add_executable(codeman
     FindInFilesView.cpp
     Timers.cpp
     ToolWindows.cpp
+    Annotations.cpp
     CodeCompletion.cpp
     CodeInsight.cpp
     Refactoring.cpp

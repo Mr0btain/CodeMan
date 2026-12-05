@@ -24,7 +24,11 @@ const char* const defaults = R"({
     "editor": {
         // Spaces a tab stands for, and what the Tab key inserts
         "tabSize": 4,
-        "insertSpaces": true
+        "insertSpaces": true,
+        // Parameter names and deduced types from the language server, shown in the code (not while soft-wrapping)
+        "inlayHints": true,
+        // Colors from the language server where it knows more than the syntax: parameters, fields, macros, ...
+        "semanticHighlighting": true
     },
     "files": {
         // Folders and files left out of the project tree and Go to File. A name, or a pattern with * in it
