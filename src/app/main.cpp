@@ -212,12 +212,48 @@ public:
                   bench_.editors().active()->editor->caret() == 3);
         check("and the hidden project tree", !bench_.projectVisible());
 
+        // Phase 2: editing commands, find, find in files
+        if (EditorTab* t = bench_.editors().active()) {
+            const std::size_t lines = t->editor->buffer().lineCount();
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_D); });
+            frames(1);
+            check("Ctrl+D duplicates the line", t->editor->buffer().lineCount() == lines + 1);
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            frames(1);
+            check("Ctrl+Z undoes it", t->editor->buffer().lineCount() == lines);
+
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_F); });
+            frames(2);
+            cm::FindBar& find = bench_.editors().findBar();
+            check("Ctrl+F opens the find bar", find.visible());
+            find.setQuery({.pattern = "e"});
+            frames(1);
+            check("and it counts matches", !find.summary().empty() && find.summary() != "No results");
+            snap("find.png");
+            key(SDLK_ESCAPE);
+            frames(1);
+            check("Escape closes it", !find.visible());
+        }
+        bench_.findInFiles().open(project_, "main", false);
+        frames(1);
+        waitFor([&] { return !bench_.findInFiles().searching(); }, 5000);
+        frames(1);
+        check("Find in Files finds matches", bench_.findInFiles().matchCount() > 0);
+        snap("find-in-files.png");
+        bench_.findInFiles().openInToolWindow();
+        frames(2);
+        check("and keeps them in the Find window", visible("bottom-panel") && bench_.findInFiles().toolRows() > 0);
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_3); });
+        frames(1);
+        check("Alt+3 hides the Find window", !visible("bottom-panel"));
+
         // Closing a changed tab saves it
+        bench_.editors().focusActive();
         text("Z");
         frames(1);
-        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_W); });
+        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_F4); });
         frames(2);
-        check("Ctrl+W closes the tab and saves it", readFile(project_ / "README.md").substr(0, 4) == "# HZ" ||
+        check("Ctrl+F4 closes the tab and saves it", readFile(project_ / "README.md").substr(0, 4) == "# HZ" ||
                                                         readFile(project_ / "README.md").find('Z') != std::string::npos);
         check("Closing a group's last tab removes the group", bench_.editors().groupCount() == 1);
 
@@ -407,6 +443,7 @@ int main(int argc, char** argv)
                     const tmui::FrameResult frame = app->frame();
                     if (!frame.running)
                         break;
+                    workbench.tick();
                     if (frame.rendered)
                         workbench.afterFrame();
                     // F8: RmlUi's debugger

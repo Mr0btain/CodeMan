@@ -5,6 +5,8 @@
 // Find Action alike.
 
 #include "EditorArea.hpp"
+#include "FindInFilesView.hpp"
+#include "Timers.hpp"
 #include "ProjectView.hpp"
 #include "QuickOpen.hpp"
 
@@ -43,12 +45,18 @@ public:
     void shutdown();
     /** Call after each rendered frame: brings the status bar and title up to date */
     void afterFrame();
+    /** Call after every frame, drawn or not: saving after a pause or when the window loses focus */
+    void tick();
+    /** Opens [path] with [offset, offset + length) selected and in view */
+    void openAt(const std::filesystem::path& path, std::size_t offset, std::size_t length);
 
     bool hasProject() const { return !root_.empty(); }
     const std::filesystem::path& root() const { return root_; }
     EditorArea& editors() { return *editors_; }
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
+    FindInFilesView& findInFiles() { return *findInFiles_; }
+    bool findWindowVisible() const { return findWindowVisible_; }
     CommandRegistry& commands() { return commands_; }
     Settings& settings() { return settings_; }
     const Keymap& keymap() const { return keymap_; }
@@ -62,6 +70,14 @@ private:
     void openMenu(const std::string& menu, Rml::Element* anchor);
     void openRecentMenu(Rml::Element* anchor);
     void onKeyDown(Rml::Event& event);
+    bool runEditorShortcut(Rml::Event& event);
+    void gotoLine();
+    void showConflict(EditorTab& tab);
+    void setFindWindowVisible(bool visible);
+    void statusMenu(const std::string& which, Rml::Element* anchor);
+    std::size_t replaceInFiles(const std::vector<FileMatches>& files, const Matcher& matcher, const std::string& with);
+    FindInFilesOptions findOptions();
+    void saveQuietly();
     void applySettings();
     Excludes excludes() const;
     void showWelcome();
@@ -103,6 +119,13 @@ private:
     std::unique_ptr<EditorArea> editors_;
     std::unique_ptr<ProjectView> project_;
     QuickOpen quick_;
+    std::unique_ptr<Timers> timers_;
+    std::unique_ptr<FindInFilesView> findInFiles_;
+    bool findWindowVisible_ = false;
+    float bottomHeight_ = 240.f;
+    bool windowFocused_ = true;
+    std::chrono::steady_clock::time_point autosavedEdit_{};
+    int autosaveTimer_ = 0;
 
     std::filesystem::path root_;
     std::filesystem::path sessionFile_;

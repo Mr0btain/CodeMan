@@ -11,8 +11,10 @@
         <div id="menus">
             <span class="cm-menu tm-label" data-menu="file">File</span>
             <span class="cm-menu tm-label" data-menu="edit">Edit</span>
+            <span class="cm-menu tm-label" data-menu="selection">Selection</span>
             <span class="cm-menu tm-label" data-menu="view">View</span>
             <span class="cm-menu tm-label" data-menu="navigate">Navigate</span>
+            <span class="cm-menu tm-label" data-menu="code">Code</span>
             <span class="cm-menu tm-label" data-menu="help">Help</span>
         </div>
         <span id="project-name" class="tm-label"/>
@@ -35,24 +37,36 @@
         </div>
 
         <div id="workspace">
-            <div id="project-panel">
-                <div id="project-header">
-                    <span class="tm-label">Project</span>
-                    <span id="project-title" class="tm-caption tm-muted"/>
+            <div id="workspace-top">
+                <div id="project-panel">
+                    <div id="project-header">
+                        <span class="tm-label">Project</span>
+                        <span id="project-title" class="tm-caption tm-muted"/>
+                    </div>
+                    <tm-lazy-column id="project-tree"/>
                 </div>
-                <tm-lazy-column id="project-tree"/>
+                <div id="project-splitter"/>
+                <div id="editors"/>
             </div>
-            <div id="project-splitter"/>
-            <div id="editors"/>
+            <div id="bottom-splitter" class="cm-hidden"/>
+            <div id="bottom-panel" class="cm-hidden">
+                <div id="bottom-header">
+                    <span class="tm-label">Find</span>
+                    <div class="cm-spacer"/>
+                    <tm-icon-button id="bottom-close" icon="x" label="Hide (Alt+3)" variant="ghost" size="small"/>
+                </div>
+                <div id="find-window-content"/>
+            </div>
         </div>
     </div>
 
     <div id="statusbar">
         <span id="status-message" class="tm-caption tm-muted"/>
         <div class="cm-spacer"/>
-        <span id="status-caret" class="tm-caption"/>
-        <span id="status-ending" class="tm-caption tm-muted"/>
-        <span id="status-encoding" class="tm-caption tm-muted"/>
+        <span id="status-readonly" class="tm-caption tm-muted cm-status-button"/>
+        <span id="status-caret" class="tm-caption cm-status-button"/>
+        <span id="status-ending" class="tm-caption tm-muted cm-status-button"/>
+        <span id="status-encoding" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-indent" class="tm-caption tm-muted"/>
         <span id="status-language" class="tm-caption tm-muted"/>
     </div>

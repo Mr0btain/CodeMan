@@ -10,7 +10,8 @@ body {
 .cm-spacer { flex: 1 1 0; }
 /* Hiding has to beat the display of id and class rules, so it's spelled out for each */
 .cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, #project-panel.cm-hidden, #project-splitter.cm-hidden,
-.cm-editor-empty.cm-hidden, cm-editor.cm-hidden { display: none; }
+.cm-editor-empty.cm-hidden, cm-editor.cm-hidden, #bottom-panel.cm-hidden, #bottom-splitter.cm-hidden,
+.cm-find.cm-hidden, .cm-find-row.cm-hidden { display: none; }
 .tm-muted { color: var(--tm-text-muted); }
 .tm-faint { color: var(--tm-text-faint); }
 
@@ -37,7 +38,8 @@ body {
 
 /* --- Main area --- */
 #main { display: flex; flex: 1 1 0; min-height: 0; flex-direction: row; }
-#workspace { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
+#workspace { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; }
+#workspace-top { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
 
 #welcome {
     display: flex;
@@ -204,7 +206,77 @@ cm-editor {
 .cm-empty-hint { display: flex; flex-direction: row; gap: 12dp; }
 .cm-keys { color: var(--tm-accent); }
 
+/* --- Find bar, over an editor --- */
+.cm-find {
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+    padding: 6dp 8dp;
+    flex: 0 0 auto;
+    background-color: var(--tm-surface-sunken);
+    border-bottom: 1dp var(--tm-hairline);
+}
+.cm-find-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
+.cm-find-field { width: 320dp; flex: 0 1 auto; }
+.cm-mask-field { width: 180dp; flex: 0 1 auto; }
+.cm-find-count { min-width: 80dp; padding: 0 4dp; }
+.cm-find-count.cm-find-none { color: var(--tm-danger); }
+
+/* --- Bottom tool window --- */
+#bottom-splitter {
+    height: 4dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+    background-color: var(--tm-hairline);
+}
+#bottom-splitter:hover, #bottom-splitter:active { background-color: var(--tm-accent-line); }
+#bottom-panel {
+    display: flex;
+    flex-direction: column;
+    height: 240dp;
+    flex: 0 0 auto;
+    background-color: var(--tm-surface-sunken);
+}
+#bottom-header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 30dp;
+    padding: 0 8dp 0 12dp;
+    flex: 0 0 auto;
+}
+#find-window-content { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-tool-subtitle { padding: 0 12dp 4dp 12dp; flex: 0 0 auto; }
+.cm-tool-list-host { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-tool-list { flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-tool-list .tm-lazy-row, .cm-fif-list .tm-lazy-row { border-radius: var(--tm-radius-chip); cursor: pointer; }
+.cm-tool-list .tm-lazy-row:hover, .cm-fif-list .tm-lazy-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-tool-list .tm-lazy-row.cm-selected, .cm-fif-list .tm-lazy-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-fif-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.cm-fif-match { padding-left: 28dp; }
+.cm-fif-line { width: 40dp; flex: 0 0 auto; text-align: right; }
+.cm-fif-text { flex: 1 1 0; overflow: hidden; }
+.cm-fif-where { flex: 0 0 auto; }
+
+/* Find in Files popup */
+.cm-find-files { width: 900dp; }
+.cm-fif-results { display: flex; flex-direction: column; height: 420dp; }
+.cm-fif-list { flex: 1 1 0; min-height: 0; }
+
 /* --- Status bar --- */
+.cm-status-button { cursor: pointer; padding: 2dp 4dp; border-radius: var(--tm-radius-chip); }
+.cm-status-button:hover { background-color: var(--tm-neutral-soft); }
 #statusbar {
     display: flex;
     flex-direction: row;

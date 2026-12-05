@@ -2,6 +2,9 @@
 add_executable(codeman
     main.cpp
     EditorArea.cpp
+    FindBar.cpp
+    FindInFilesView.cpp
+    Timers.cpp
     ProjectView.cpp
     QuickOpen.cpp
     Workbench.cpp
