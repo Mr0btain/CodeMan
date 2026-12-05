@@ -1,0 +1,17 @@
+# codeman: the IDE itself
+add_executable(codeman
+    main.cpp
+    EditorArea.cpp
+    ProjectView.cpp
+    QuickOpen.cpp
+    Workbench.cpp
+)
+target_link_libraries(codeman PRIVATE codeman-ui RmlUi::Debugger SDL3::SDL3-static)
+target_include_directories(codeman PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+
+file(GLOB_RECURSE CM_APP_UI CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui/*")
+tmui_embed_resources(codeman NAME codeman ROOT "${CMAKE_CURRENT_SOURCE_DIR}/ui" FILES ${CM_APP_UI})
+
+if(WIN32)
+    set_target_properties(codeman PROPERTIES WIN32_EXECUTABLE TRUE)
+endif()

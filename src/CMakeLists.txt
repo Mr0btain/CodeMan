@@ -22,10 +22,13 @@ add_library(codeman-ui STATIC
 )
 target_link_libraries(codeman-ui PUBLIC codeman-core TmUiKit::tmui)
 
-foreach(target codeman-core codeman-ui)
+add_subdirectory(app)
+
+foreach(target codeman-core codeman-ui codeman)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /utf-8)
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra)
+        # Designated initializers leave the rest at their defaults on purpose
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
     endif()
 endforeach()

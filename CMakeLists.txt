@@ -29,5 +29,5 @@ if(CODEMAN_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
     # Screens and UI code are styled only through the kit: no hard coded colors, sizes, radii or fonts
-    tmui_check_rules(codeman-ui-uses-the-kit PATHS spike/ui src/ui spike/main.cpp)
+    tmui_check_rules(codeman-ui-uses-the-kit PATHS spike/ui src/ui src/app spike/main.cpp)
 endif()

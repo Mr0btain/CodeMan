@@ -94,7 +94,7 @@ Json Session::toJson() const
         files.push_back({{"path", f.path}, {"caret", f.caret}, {"scroll", f.scroll}, {"group", f.group}});
     return {{"files", files},       {"active", active},
             {"activeGroup", activeGroup}, {"groups", groups},
-            {"expandedFolders", expandedFolders}, {"projectWidth", projectWidth},
+            {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}};
 }
 
@@ -111,6 +111,7 @@ Session Session::fromJson(const Json& json)
         session.activeGroup = json.value("activeGroup", 0);
         session.groups = std::clamp(json.value("groups", 1), 1, 2);
         session.expandedFolders = json.value("expandedFolders", std::vector<std::string>{});
+        session.recentFiles = json.value("recentFiles", std::vector<std::string>{});
         session.projectWidth = json.value("projectWidth", 280.f);
         session.splitRatio = std::clamp(json.value("splitRatio", 0.5f), 0.1f, 0.9f);
         session.projectVisible = json.value("projectVisible", true);

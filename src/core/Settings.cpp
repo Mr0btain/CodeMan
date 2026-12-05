@@ -25,6 +25,8 @@ const char* const defaults = R"({
         "exclude": [".git", ".svn", ".hg", ".cache", ".idea", ".vs", ".vscode", "node_modules", "build",
                     "cmake-build-*", "out", "__pycache__", ".DS_Store", "*.o", "*.obj"]
     },
+    // Open the last project when CodeMan starts without one named
+    "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one
     "keybindings": {}
 }

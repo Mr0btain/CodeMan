@@ -1,0 +1,590 @@
+#include "EditorArea.hpp"
+
+#include "core/TextFile.hpp"
+#include "syntax/Syntax.hpp"
+#include "ui/Listen.hpp"
+
+#include <tmui/App.hpp>
+
+#include <RmlUi/Core/ElementDocument.h>
+#include <RmlUi/Core/Input.h>
+
+#include <algorithm>
+#include <cctype>
+#include <system_error>
+
+namespace cm {
+
+namespace fs = std::filesystem;
+
+std::string languageOf(const fs::path& path)
+{
+    std::string extension = path.extension().string();
+    for (char& c : extension)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    static const char* const cpp[] = {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++",
+                                      ".inl", ".ipp", ".tpp", ".ino", ".cu", ".cuh", ".m", ".mm"};
+    for (const char* e : cpp)
+        if (extension == e)
+            return "C++";
+    return "Plain text";
+}
+
+namespace {
+
+fs::file_time_type modifiedTime(const fs::path& path)
+{
+    std::error_code ec;
+    const auto time = fs::last_write_time(path, ec);
+    return ec ? fs::file_time_type{} : time;
+}
+
+/** [path] is [root] or inside it */
+bool isUnder(const fs::path& path, const fs::path& root)
+{
+    const fs::path relative = path.lexically_relative(root);
+    return !relative.empty() && *relative.begin() != "..";
+}
+
+Rml::Element* addDiv(Rml::Element* parent, const char* classes, Rml::Element* before = nullptr)
+{
+    Rml::ElementPtr element = parent->GetOwnerDocument()->CreateElement("div");
+    element->SetClassNames(classes);
+    if (before)
+        return parent->InsertBefore(std::move(element), before);
+    return parent->AppendChild(std::move(element));
+}
+
+} // namespace
+
+EditorArea::EditorArea(tmui::App& app, Rml::Element* host) : app_(app), host_(host)
+{
+    addGroup();
+}
+
+EditorArea::Group& EditorArea::addGroup()
+{
+    auto group = std::make_unique<Group>();
+    Group* g = group.get();
+    if (!groups_.empty()) {
+        splitter_ = addDiv(host_, "cm-group-splitter");
+        listen(splitter_, Rml::EventId::Drag, [this](Rml::Event& event) {
+            const float x = event.GetParameter<float>("mouse_x", 0.f) - host_->GetAbsoluteOffset(Rml::BoxArea::Content).x;
+            const float width = host_->GetClientWidth();
+            if (width > 0)
+                setSplitRatio(x / width);
+        });
+    }
+    g->root = addDiv(host_, "cm-group");
+    g->strip = addDiv(g->root, "cm-tab-strip");
+    g->stack = addDiv(g->root, "cm-editor-stack");
+    g->empty = addDiv(g->stack, "cm-editor-empty");
+    groups_.push_back(std::move(group));
+    renderEmpty(*g);
+    layoutGroups();
+    return *g;
+}
+
+void EditorArea::removeGroup(int index)
+{
+    Group& group = *groups_[std::size_t(index)];
+    host_->RemoveChild(group.root);
+    groups_.erase(groups_.begin() + index);
+    if (groups_.size() == 1 && splitter_) {
+        host_->RemoveChild(splitter_);
+        splitter_ = nullptr;
+    }
+    activeGroup_ = std::clamp(activeGroup_, 0, int(groups_.size()) - 1);
+    layoutGroups();
+}
+
+void EditorArea::layoutGroups()
+{
+    if (groups_.size() == 1) {
+        groups_[0]->root->SetProperty("flex", "1 1 0");
+        return;
+    }
+    groups_[0]->root->SetProperty("flex", std::to_string(ratio_) + " 1 0");
+    groups_[1]->root->SetProperty("flex", std::to_string(1.f - ratio_) + " 1 0");
+}
+
+void EditorArea::setSplitRatio(float ratio)
+{
+    ratio_ = std::clamp(ratio, 0.15f, 0.85f);
+    layoutGroups();
+}
+
+void EditorArea::renderEmpty(Group& group)
+{
+    std::string rml;
+    if (&group == groups_.front().get() || groups_.empty()) {
+        rml += "<div class=\"cm-empty-title tm-title tm-muted\">No files open</div>";
+        for (const auto& [what, keys] : emptyHints)
+            rml += "<div class=\"cm-empty-hint\"><span class=\"tm-body tm-muted\">" + escapeRml(what) +
+                   "</span><span class=\"tm-body cm-keys\">" + escapeRml(keys) + "</span></div>";
+    }
+    group.empty->SetInnerRML(rml);
+    group.empty->SetClass("cm-hidden", !group.tabs.empty());
+}
+
+std::vector<EditorTab*> EditorArea::tabs(int group) const
+{
+    std::vector<EditorTab*> out;
+    for (const auto& tab : groups_[std::size_t(group)]->tabs)
+        out.push_back(tab.get());
+    return out;
+}
+
+EditorTab* EditorArea::active() const
+{
+    const Group& group = *groups_[std::size_t(activeGroup_)];
+    return group.active >= 0 ? group.tabs[std::size_t(group.active)].get() : nullptr;
+}
+
+EditorTab* EditorArea::find(const fs::path& path, int* group, int* index) const
+{
+    const fs::path target = path.lexically_normal();
+    for (std::size_t g = 0; g < groups_.size(); ++g)
+        for (std::size_t i = 0; i < groups_[g]->tabs.size(); ++i)
+            if (groups_[g]->tabs[i]->path == target) {
+                if (group)
+                    *group = int(g);
+                if (index)
+                    *index = int(i);
+                return groups_[g]->tabs[i].get();
+            }
+    return nullptr;
+}
+
+void EditorArea::locate(const EditorTab* tab, int& group, int& index) const
+{
+    group = index = -1;
+    for (std::size_t g = 0; g < groups_.size(); ++g)
+        for (std::size_t i = 0; i < groups_[g]->tabs.size(); ++i)
+            if (groups_[g]->tabs[i].get() == tab) {
+                group = int(g);
+                index = int(i);
+                return;
+            }
+}
+
+EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
+{
+    const fs::path path = fs::absolute(rawPath).lexically_normal();
+    int foundGroup = 0, foundIndex = 0;
+    if (EditorTab* existing = find(path, &foundGroup, &foundIndex)) {
+        activate(foundGroup, foundIndex, focus);
+        return existing;
+    }
+
+    TextFile file = readTextFile(path);
+    if (!file.ok) {
+        message(file.error);
+        return nullptr;
+    }
+    if (file.binary) {
+        message(path.filename().string() + " looks like a binary file, so it wasn't opened");
+        return nullptr;
+    }
+
+    if (groupIndex == int(groups_.size()) && groups_.size() < 2)
+        addGroup(); // a session restoring a split
+    if (groupIndex < 0 || groupIndex >= int(groups_.size()))
+        groupIndex = activeGroup_;
+    Group& group = *groups_[std::size_t(groupIndex)];
+
+    auto tab = std::make_unique<EditorTab>();
+    EditorTab* t = tab.get();
+    t->path = path;
+    t->bom = file.bom;
+    t->crlf = file.crlf;
+    t->language = languageOf(path);
+    t->modified = modifiedTime(path);
+
+    Rml::ElementPtr element = host_->GetOwnerDocument()->CreateElement("cm-editor");
+    element->SetClassNames("tm-numeric cm-hidden");
+    t->editor = rmlui_dynamic_cast<EditorElement*>(group.stack->AppendChild(std::move(element)));
+    if (!t->editor) {
+        message("The editor isn't registered");
+        return nullptr;
+    }
+    applyTo(*t);
+    t->editor->setLineEnding(file.crlf ? "\r\n" : "\n");
+    t->editor->setText(std::move(file.text));
+    t->savedVersion = t->editor->buffer().version();
+
+    if (t->language == "C++") {
+        if (auto syntax = Syntax::create(cppLanguage())) {
+            EditorElement* editor = t->editor;
+            syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
+                                    [this, editor] {
+                                        editor->invalidateLines();
+                                        app_.requestRedraw();
+                                    });
+            editor->setSyntax(std::move(syntax));
+        }
+    }
+
+    t->editor->onChange([this, t] {
+        if (t->dirty() != t->shownDirty)
+            renderTab(*t);
+        stateChanged();
+    });
+    listen(t->editor, Rml::EventId::Focus, [this, t](Rml::Event&) {
+        int g = 0, i = 0;
+        locate(t, g, i);
+        if (g >= 0 && g != activeGroup_) {
+            activeGroup_ = g;
+            renderTabs();
+            stateChanged();
+        }
+    });
+    // The caret moved: the status bar shows where
+    listen(t->editor, Rml::EventId::Keyup, [this](Rml::Event&) { stateChanged(); });
+    listen(t->editor, Rml::EventId::Mouseup, [this](Rml::Event&) { stateChanged(); });
+
+    t->tab = addDiv(group.strip, "cm-tab");
+    listen(t->tab, Rml::EventId::Mousedown, [this, t](Rml::Event& event) {
+        int g = 0, i = 0;
+        locate(t, g, i);
+        if (g < 0)
+            return;
+        const int button = event.GetParameter<int>("button", 0);
+        if (button == 2) {
+            // Middle click closes, after this event is done with the tab
+            app_.post([this, t] {
+                int g2 = 0, i2 = 0;
+                locate(t, g2, i2);
+                if (g2 >= 0)
+                    close(g2, i2);
+            });
+        } else if (button == 0) {
+            Rml::Element* target = event.GetTargetElement();
+            if (target && target->IsClassSet("cm-tab-close"))
+                app_.post([this, t] {
+                    int g2 = 0, i2 = 0;
+                    locate(t, g2, i2);
+                    if (g2 >= 0)
+                        close(g2, i2);
+                });
+            else
+                activate(g, i);
+        }
+    });
+
+    group.tabs.push_back(std::move(tab));
+    renderTabs();
+    if (onOpened)
+        onOpened(path);
+    activate(groupIndex, int(group.tabs.size()) - 1, focus);
+    return t;
+}
+
+void EditorArea::applyTo(EditorTab& tab)
+{
+    if (haveColors_)
+        tab.editor->setColors(colors_);
+    tab.editor->setTabSize(settings_.tabSize);
+    tab.editor->setInsertSpaces(settings_.insertSpaces);
+}
+
+void EditorArea::renderTab(EditorTab& tab)
+{
+    // Two tabs with the same name: say which folder each is in
+    std::string name = tab.path.filename().string();
+    std::string where;
+    for (const auto& group : groups_)
+        for (const auto& other : group->tabs)
+            if (other.get() != &tab && other->path.filename() == tab.path.filename())
+                where = tab.path.parent_path().filename().string();
+    tab.shownDirty = tab.dirty();
+    std::string rml;
+    if (tab.shownDirty)
+        rml += "<span class=\"cm-dirty-dot\"/>";
+    rml += "<span class=\"tm-label cm-tab-name\">" + escapeRml(name) + "</span>";
+    if (!where.empty())
+        rml += "<span class=\"tm-caption tm-faint cm-tab-where\">" + escapeRml(where) + "</span>";
+    rml += "<svg class=\"cm-tab-close\" src=\"tm://icons/x.svg\"/>";
+    tab.tab->SetInnerRML(rml);
+}
+
+void EditorArea::renderTabs()
+{
+    for (std::size_t g = 0; g < groups_.size(); ++g) {
+        Group& group = *groups_[g];
+        for (std::size_t i = 0; i < group.tabs.size(); ++i) {
+            EditorTab& tab = *group.tabs[i];
+            renderTab(tab);
+            tab.tab->SetClass("cm-active", int(i) == group.active);
+            tab.tab->SetClass("cm-focused-group", int(i) == group.active && int(g) == activeGroup_);
+        }
+        renderEmpty(group);
+    }
+}
+
+void EditorArea::activate(int groupIndex, int index, bool focus)
+{
+    Group& group = *groups_[std::size_t(groupIndex)];
+    if (index < 0 || index >= int(group.tabs.size()))
+        return;
+    for (std::size_t i = 0; i < group.tabs.size(); ++i)
+        group.tabs[i]->editor->SetClass("cm-hidden", int(i) != index);
+    group.active = index;
+    activeGroup_ = groupIndex;
+    renderTabs();
+    if (focus)
+        group.tabs[std::size_t(index)]->editor->focusEditor();
+    stateChanged();
+}
+
+void EditorArea::focusActive()
+{
+    if (EditorTab* tab = active())
+        tab->editor->focusEditor();
+}
+
+bool EditorArea::save(EditorTab& tab)
+{
+    if (!tab.dirty())
+        return true;
+    if (!writeTextFile(tab.path, tab.editor->buffer().text(), tab.bom)) {
+        message("Couldn't save " + tab.path.filename().string());
+        return false;
+    }
+    tab.savedVersion = tab.editor->buffer().version();
+    tab.modified = modifiedTime(tab.path);
+    renderTab(tab);
+    stateChanged();
+    if (onSaved)
+        onSaved(tab.path);
+    return true;
+}
+
+int EditorArea::saveAll()
+{
+    int saved = 0;
+    for (auto& group : groups_)
+        for (auto& tab : group->tabs)
+            if (tab->dirty() && save(*tab))
+                ++saved;
+    return saved;
+}
+
+bool EditorArea::anyDirty() const
+{
+    for (const auto& group : groups_)
+        for (const auto& tab : group->tabs)
+            if (tab->dirty())
+                return true;
+    return false;
+}
+
+void EditorArea::close(int groupIndex, int index)
+{
+    Group& group = *groups_[std::size_t(groupIndex)];
+    if (index < 0 || index >= int(group.tabs.size()))
+        return;
+    EditorTab& tab = *group.tabs[std::size_t(index)];
+    save(tab);
+    group.strip->RemoveChild(tab.tab);
+    group.stack->RemoveChild(tab.editor);
+    group.tabs.erase(group.tabs.begin() + index);
+
+    if (group.tabs.empty() && groups_.size() > 1) {
+        removeGroup(groupIndex);
+        renderTabs();
+        activate(activeGroup_, groups_[std::size_t(activeGroup_)]->active);
+        stateChanged();
+        return;
+    }
+    // IntelliJ goes to the tab on the left
+    group.active = group.tabs.empty() ? -1 : std::max(0, std::min(index, int(group.tabs.size())) - (index > 0 ? 1 : 0));
+    if (group.active >= 0)
+        activate(groupIndex, group.active);
+    else
+        renderTabs();
+    stateChanged();
+}
+
+void EditorArea::closeActive()
+{
+    if (groups_[std::size_t(activeGroup_)]->active >= 0)
+        close(activeGroup_, groups_[std::size_t(activeGroup_)]->active);
+}
+
+void EditorArea::closeAll()
+{
+    while (groups_.size() > 1 || !groups_[0]->tabs.empty()) {
+        const int g = int(groups_.size()) - 1;
+        close(g, int(groups_[std::size_t(g)]->tabs.size()) - 1);
+    }
+}
+
+void EditorArea::cycle(int direction)
+{
+    Group& group = *groups_[std::size_t(activeGroup_)];
+    const int count = int(group.tabs.size());
+    if (count > 1)
+        activate(activeGroup_, ((group.active + direction) % count + count) % count);
+}
+
+void EditorArea::splitRight()
+{
+    EditorTab* tab = active();
+    if (!tab)
+        return;
+    if (groups_.size() == 1) {
+        // A file is open in one tab at a time for now, so a split needs a second file to move over
+        if (groups_[0]->tabs.size() < 2) {
+            message("Open a second file to split: each file is in one tab for now");
+            return;
+        }
+        addGroup();
+    }
+    const int from = activeGroup_;
+    const int to = from == 0 ? 1 : 0;
+    Group& source = *groups_[std::size_t(from)];
+    Group& target = *groups_[std::size_t(to)];
+
+    // Move the tab and its editor (with its text, undo and colors) to the other group
+    const int index = source.active;
+    std::unique_ptr<EditorTab> moving = std::move(source.tabs[std::size_t(index)]);
+    source.tabs.erase(source.tabs.begin() + index);
+    Rml::ElementPtr editor = source.stack->RemoveChild(moving->editor);
+    Rml::ElementPtr strip = source.strip->RemoveChild(moving->tab);
+    target.stack->AppendChild(std::move(editor));
+    target.strip->AppendChild(std::move(strip));
+    target.tabs.push_back(std::move(moving));
+    source.active = source.tabs.empty() ? -1 : std::max(0, index - 1);
+    if (source.active >= 0)
+        for (std::size_t i = 0; i < source.tabs.size(); ++i)
+            source.tabs[i]->editor->SetClass("cm-hidden", int(i) != source.active);
+
+    if (source.tabs.empty() && groups_.size() > 1) {
+        removeGroup(from);
+        activate(0, int(groups_[0]->tabs.size()) - 1);
+    } else {
+        activate(to, int(target.tabs.size()) - 1);
+    }
+}
+
+void EditorArea::unsplit()
+{
+    if (groups_.size() < 2)
+        return;
+    EditorTab* keep = active();
+    Group& source = *groups_[1];
+    Group& target = *groups_[0];
+    for (auto& tab : source.tabs) {
+        target.stack->AppendChild(source.stack->RemoveChild(tab->editor));
+        target.strip->AppendChild(source.strip->RemoveChild(tab->tab));
+        target.tabs.push_back(std::move(tab));
+    }
+    source.tabs.clear();
+    removeGroup(1);
+    int g = 0, i = 0;
+    locate(keep, g, i);
+    if (i >= 0)
+        activate(0, i);
+    else
+        renderTabs();
+}
+
+void EditorArea::checkDisk(const fs::path& path)
+{
+    EditorTab* tab = find(path);
+    if (!tab)
+        return;
+    const auto modified = modifiedTime(tab->path);
+    if (modified == tab->modified || modified == fs::file_time_type{})
+        return;
+    tab->modified = modified;
+    if (tab->dirty()) {
+        message(tab->path.filename().string() + " changed on disk; your changes here are kept");
+        return;
+    }
+    TextFile file = readTextFile(tab->path);
+    if (!file.ok || file.binary)
+        return;
+    if (file.text == tab->editor->buffer().text())
+        return;
+    EditorElement* editor = tab->editor;
+    const std::size_t caret = std::min(editor->caret(), file.text.size());
+    const float scroll = editor->scrollY();
+    std::unique_ptr<Syntax> syntax;
+    if (tab->language == "C++")
+        syntax = Syntax::create(cppLanguage());
+    editor->setSyntax(nullptr);
+    editor->setText(std::move(file.text));
+    if (syntax) {
+        syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
+                                [this, editor] {
+                                    editor->invalidateLines();
+                                    app_.requestRedraw();
+                                });
+        editor->setSyntax(std::move(syntax));
+    }
+    editor->setCaret(caret);
+    editor->scrollTo(scroll);
+    tab->savedVersion = editor->buffer().version();
+    tab->bom = file.bom;
+    renderTab(*tab);
+    stateChanged();
+}
+
+void EditorArea::renamed(const fs::path& from, const fs::path& to)
+{
+    const fs::path a = from.lexically_normal(), b = to.lexically_normal();
+    for (auto& group : groups_)
+        for (auto& tab : group->tabs)
+            if (isUnder(tab->path, a)) {
+                tab->path = (b / tab->path.lexically_relative(a)).lexically_normal();
+                tab->language = languageOf(tab->path);
+            }
+    renderTabs();
+    stateChanged();
+}
+
+void EditorArea::deleted(const fs::path& path)
+{
+    const fs::path target = path.lexically_normal();
+    for (int g = int(groups_.size()) - 1; g >= 0; --g)
+        for (int i = int(groups_[std::size_t(g)]->tabs.size()) - 1; i >= 0; --i) {
+            EditorTab& tab = *groups_[std::size_t(g)]->tabs[std::size_t(i)];
+            if (isUnder(tab.path, target)) {
+                tab.savedVersion = tab.editor->buffer().version(); // nothing to save: it's gone
+                close(g, i);
+            }
+        }
+}
+
+void EditorArea::setColors(const tmui::Colors& colors)
+{
+    colors_ = colors;
+    haveColors_ = true;
+    for (auto& group : groups_)
+        for (auto& tab : group->tabs)
+            tab->editor->setColors(colors);
+}
+
+void EditorArea::setSettings(EditorSettings settings)
+{
+    settings_ = settings;
+    for (auto& group : groups_)
+        for (auto& tab : group->tabs)
+            applyTo(*tab);
+}
+
+void EditorArea::stateChanged()
+{
+    if (onStateChange)
+        onStateChange();
+}
+
+void EditorArea::message(const std::string& text)
+{
+    if (onMessage)
+        onMessage(text);
+}
+
+} // namespace cm

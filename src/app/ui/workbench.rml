@@ -1,0 +1,60 @@
+<rml>
+<head>
+    <title>CodeMan</title>
+    <link type="text/rcss" href="tm://rcss/tm-tokens.rcss"/>
+    <link type="text/rcss" href="tm://rcss/tm-base.rcss"/>
+    <link type="text/rcss" href="tm://rcss/tm-components.rcss"/>
+    <link type="text/rcss" href="workbench.rcss"/>
+</head>
+<body>
+    <div id="topbar">
+        <div id="menus">
+            <span class="cm-menu tm-label" data-menu="file">File</span>
+            <span class="cm-menu tm-label" data-menu="edit">Edit</span>
+            <span class="cm-menu tm-label" data-menu="view">View</span>
+            <span class="cm-menu tm-label" data-menu="navigate">Navigate</span>
+            <span class="cm-menu tm-label" data-menu="help">Help</span>
+        </div>
+        <span id="project-name" class="tm-label"/>
+        <div class="cm-spacer"/>
+        <tm-icon-button id="search-button" icon="search" label="Search Everywhere" variant="ghost" size="small"/>
+        <tm-icon-button id="settings-button" icon="settings" label="Settings" variant="ghost" size="small"/>
+    </div>
+
+    <div id="main">
+        <div id="welcome">
+            <div id="welcome-panel" class="tm-surface">
+                <div class="tm-display">CodeMan</div>
+                <div class="tm-body tm-muted">Open a folder to start. CodeMan remembers your projects and the files you had open.</div>
+                <div id="welcome-actions">
+                    <tm-button id="open-folder" icon="folder">Open Folder…</tm-button>
+                </div>
+                <div class="tm-label tm-muted" id="recent-heading">Recent projects</div>
+                <div id="recent-list" class="tm-scroll"/>
+            </div>
+        </div>
+
+        <div id="workspace">
+            <div id="project-panel">
+                <div id="project-header">
+                    <span class="tm-label">Project</span>
+                    <span id="project-title" class="tm-caption tm-muted"/>
+                </div>
+                <tm-lazy-column id="project-tree"/>
+            </div>
+            <div id="project-splitter"/>
+            <div id="editors"/>
+        </div>
+    </div>
+
+    <div id="statusbar">
+        <span id="status-message" class="tm-caption tm-muted"/>
+        <div class="cm-spacer"/>
+        <span id="status-caret" class="tm-caption"/>
+        <span id="status-ending" class="tm-caption tm-muted"/>
+        <span id="status-encoding" class="tm-caption tm-muted"/>
+        <span id="status-indent" class="tm-caption tm-muted"/>
+        <span id="status-language" class="tm-caption tm-muted"/>
+    </div>
+</body>
+</rml>

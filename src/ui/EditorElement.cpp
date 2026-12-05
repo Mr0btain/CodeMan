@@ -471,6 +471,9 @@ void EditorElement::moveHorizontally(int direction, bool word, bool extend)
 void EditorElement::ensureCaretVisible()
 {
     const float height = GetClientHeight();
+    // Not laid out (hidden in a background tab): nothing to scroll into view yet
+    if (height <= 0 || GetClientWidth() <= 0)
+        return;
     const float top = float(caretLine()) * lineHeight_;
     if (top < scrollY_)
         scrollTo(top);
@@ -505,10 +508,17 @@ void EditorElement::ProcessEvent(Rml::Event& event)
     case Rml::EventId::Textinput: {
         const Rml::String text = event.GetParameter<Rml::String>("text", "");
         if (text == "\n") {
+            // Only after our own Enter key: a "\n" can also arrive when focus moves here during another element's
+            // Enter (opening a file from the tree or Go to File)
+            if (!enterPending_) {
+                event.StopPropagation();
+                break;
+            }
+            enterPending_ = false;
             // Keep the line's indentation
             const std::string line = buffer_.lineText(caretLine());
             const std::size_t indent = line.find_first_not_of(" \t");
-            insertText("\n" + line.substr(0, indent == std::string::npos ? line.size() : indent));
+            insertText(newline_ + line.substr(0, indent == std::string::npos ? line.size() : indent));
         } else if (!text.empty()) {
             insertText(text);
         }
@@ -554,6 +564,7 @@ bool EditorElement::onKey(Rml::Event& event)
 {
     using namespace Rml::Input;
     const int key = event.GetParameter<int>("key_identifier", KI_UNKNOWN);
+    enterPending_ = false;
 #ifdef __APPLE__
     const bool command = event.GetParameter<int>("meta_key", 0) != 0;
     const bool word = event.GetParameter<int>("alt_key", 0) != 0;
@@ -606,12 +617,16 @@ bool EditorElement::onKey(Rml::Event& event)
         return true;
     case KI_RETURN:
     case KI_NUMPADENTER:
+        enterPending_ = true;
         return true; // the "\n" text input that follows does it
     default:
         break;
     }
 
     if (!command)
+        return false;
+    // With Shift these are other commands' keys (Ctrl+Shift+A is Find Action), except Ctrl+Shift+Z
+    if (shift && key != KI_Z)
         return false;
     switch (key) {
     case KI_A:

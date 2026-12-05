@@ -1,7 +1,7 @@
 # Builds CodeMan on every target: Windows x64 and arm64 (DirectX 12), Linux x64 and arm64 (OpenGL 3.3), and macOS as
-# a universal binary (OpenGL 3.3). Runs the unit tests and the kit's rules check everywhere. Linux also runs the spike's
-# self-test and benchmark under Xvfb with Mesa's software renderer, and clangd against the sample project. Other
-# targets try the same but may have no GPU
+# a universal binary (OpenGL 3.3). Runs the unit tests and the kit's rules check everywhere. Linux also runs the
+# spike's self-test and benchmark, the app's self-test, and clangd against the sample project, under Xvfb with Mesa's
+# software renderer. Other targets try the same but may have no GPU
 name: CI
 
 on:
@@ -23,11 +23,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Windows x64, runner: windows-latest, preset: windows-x64, exe: build/windows-x64/spike/Release/codeman-spike.exe }
-          - { name: Windows arm64, runner: windows-11-arm, preset: windows-arm64, exe: build/windows-arm64/spike/Release/codeman-spike.exe }
-          - { name: Linux x64, runner: ubuntu-24.04, preset: release, exe: build/release/spike/codeman-spike }
-          - { name: Linux arm64, runner: ubuntu-24.04-arm, preset: release, exe: build/release/spike/codeman-spike }
-          - { name: macOS universal, runner: macos-latest, preset: macos-universal, exe: build/macos-universal/spike/codeman-spike }
+          - { name: Windows x64, runner: windows-latest, preset: windows-x64, exe: build/windows-x64/spike/Release/codeman-spike.exe, app: build/windows-x64/src/app/Release/codeman.exe }
+          - { name: Windows arm64, runner: windows-11-arm, preset: windows-arm64, exe: build/windows-arm64/spike/Release/codeman-spike.exe, app: build/windows-arm64/src/app/Release/codeman.exe }
+          - { name: Linux x64, runner: ubuntu-24.04, preset: release, exe: build/release/spike/codeman-spike, app: build/release/src/app/codeman }
+          - { name: Linux arm64, runner: ubuntu-24.04-arm, preset: release, exe: build/release/spike/codeman-spike, app: build/release/src/app/codeman }
+          - { name: macOS universal, runner: macos-latest, preset: macos-universal, exe: build/macos-universal/spike/codeman-spike, app: build/macos-universal/src/app/codeman }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
@@ -71,6 +71,8 @@ jobs:
           run ${{ matrix.exe }} --lsp --screenshot out/clangd.png | tee out/clangd.txt
           grep -q "diagnostics received: [1-9]" out/clangd.txt
           run ${{ matrix.exe }} --lines 20000 --palette copper --light --screenshot out/copper-light.png
+          mkdir -p out/app
+          run ${{ matrix.app }} --selftest out/app | tee out/app-selftest.txt
 
       - name: Self-test and benchmark (macOS, best effort)
         if: runner.os == 'macOS'
@@ -79,6 +81,8 @@ jobs:
           mkdir -p out/selftest
           ${{ matrix.exe }} --selftest out/selftest | tee out/selftest.txt
           ${{ matrix.exe }} --bench | tee out/bench.txt
+          mkdir -p out/app
+          ${{ matrix.app }} --selftest out/app | tee out/app-selftest.txt
 
       # Hosted Windows runners may have no DirectX 12 GPU; a real machine is the real check
       - name: Self-test and benchmark (Windows, best effort)
@@ -89,10 +93,11 @@ jobs:
           mkdir -p out
           ${{ matrix.exe }} --selftest | tee out/selftest.txt
           ${{ matrix.exe }} --bench | tee out/bench.txt
+          ${{ matrix.app }} --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spike-${{ matrix.preset }}-${{ runner.arch }}
+          name: codeman-${{ matrix.preset }}-${{ runner.arch }}
           path: out/
           if-no-files-found: ignore

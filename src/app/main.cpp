@@ -1,0 +1,428 @@
+// codeman: the IDE.
+//
+//   codeman [folder]                       opens the folder, or the last project
+//   codeman --data-dir dir                 keeps settings and sessions in dir instead of the user's data folder
+//   codeman --screenshot out.png [folder]  renders one frame to a PNG and exits
+//   codeman --selftest [dir]               drives the app with SDL events, checks what happens, exits 0 if all pass
+
+#include "Workbench.hpp"
+
+#include "ui/EditorElement.hpp"
+
+#include <tmui/tmui.hpp>
+
+#include <RmlUi/Core.h>
+#include <RmlUi/Debugger.h>
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <random>
+#include <string>
+
+TMUI_DECLARE_RESOURCES(codeman)
+
+namespace fs = std::filesystem;
+
+namespace {
+
+struct Options {
+    std::string folder;
+    std::string dataDir;
+    std::string screenshot;
+    bool selftest = false;
+    std::string selftestDir;
+    bool light = false;
+};
+
+Options parseArgs(int argc, char** argv)
+{
+    Options options;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (arg == "--data-dir")
+            options.dataDir = next();
+        else if (arg == "--screenshot")
+            options.screenshot = next();
+        else if (arg == "--light")
+            options.light = true;
+        else if (arg == "--selftest") {
+            options.selftest = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                options.selftestDir = next();
+        } else if (!arg.empty() && arg[0] != '-')
+            options.folder = arg;
+    }
+    return options;
+}
+
+fs::path userDataDir()
+{
+    char* path = SDL_GetPrefPath("CodeMan", "CodeMan");
+    fs::path dir = path ? fs::path(path) : fs::current_path() / ".codeman-data";
+    SDL_free(path);
+    return dir;
+}
+
+void writeFile(const fs::path& path, const std::string& text)
+{
+    fs::create_directories(path.parent_path());
+    std::ofstream(path, std::ios::binary) << text;
+}
+
+std::string readFile(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+// --- Self-test ---
+
+class SelfTest {
+public:
+    SelfTest(tmui::App& app, Rml::ElementDocument* document, cm::Workbench& workbench, fs::path project, std::string dir)
+        : app_(app), document_(document), bench_(workbench), project_(std::move(project)), dir_(std::move(dir))
+    {
+    }
+
+    int run()
+    {
+        using cm::EditorTab;
+        frames(3);
+        snap("welcome.png");
+        check("Starts on the welcome screen", visible("welcome") && !visible("workspace"));
+
+        check("Opens the project", bench_.openProject(project_));
+        frames(3);
+        check("The workspace replaces the welcome screen", !visible("welcome") && visible("workspace"));
+        const auto& rows = bench_.project().tree()->rows();
+        check("The tree lists the project without excluded folders", rows.size() == 4 && rows[1]->name == "src");
+
+        // Keyboard in the tree: down to src, open it, down to main.cpp, Enter opens it
+        bench_.project().focus();
+        frames(1);
+
+        key(SDLK_DOWN);
+        key(SDLK_RIGHT);
+        key(SDLK_DOWN);
+        key(SDLK_DOWN);
+        key(SDLK_RETURN);
+        frames(3);
+        EditorTab* tab = bench_.editors().active();
+        check("Arrows and Enter in the tree open a file", tab && tab->path.filename() == "main.cpp");
+        if (!tab)
+            std::printf("       tree focused: %d, selected: %s, rows: %zu\n", focused("project-tree"),
+                        bench_.project().selected().string().c_str(), bench_.project().tree()->rows().size());
+        check("The opened file's editor has focus", tab && tab->editor->IsPseudoClassSet("focus"));
+        if (!tab)
+            return finish();
+
+        text("// edited");
+        key(SDLK_RETURN);
+        frames(2);
+        check("Typing marks the tab changed", tab->dirty());
+        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_S); });
+        frames(1);
+        check("Ctrl+S saves", !tab->dirty() && readFile(project_ / "src/main.cpp").rfind("// edited\n", 0) == 0);
+        snap("project.png");
+
+        // Go to File
+        waitFor([&] { return !bench_.indexing(); }, 5000);
+        withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_N); });
+        frames(2);
+        check("Ctrl+Shift+N opens Go to File", bench_.quickOpen().isOpen() && bench_.quickOpen().title() == "Go to File");
+        text("readme");
+        frames(2);
+        const auto& found = bench_.quickOpen().items();
+        check("Go to File finds by fuzzy name", !found.empty() && found[0].text == "README.md");
+        snap("goto-file.png");
+        key(SDLK_RETURN);
+        frames(3);
+        tab = bench_.editors().active();
+        check("Enter opens the file found", !bench_.quickOpen().isOpen() && tab && tab->path.filename() == "README.md");
+
+        // Find Action
+        withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_A); });
+        frames(2);
+        text("split right");
+        frames(2);
+        check("Find Action finds Split Right",
+              !bench_.quickOpen().items().empty() && bench_.quickOpen().items()[0].text == "Split Right");
+        key(SDLK_RETURN);
+        frames(3);
+        check("Split Right makes a second group with the file in it",
+              bench_.editors().groupCount() == 2 && bench_.editors().activeGroup() == 1 &&
+                  bench_.editors().active()->path.filename() == "README.md");
+        snap("split.png");
+
+        // Double Shift
+        key(SDLK_LSHIFT);
+        key(SDLK_LSHIFT);
+        frames(2);
+        check("Double Shift opens Search Everywhere",
+              bench_.quickOpen().isOpen() && bench_.quickOpen().title() == "Search Everywhere");
+        snap("search-everywhere.png");
+        key(SDLK_ESCAPE);
+        frames(2);
+        check("Escape closes it", !bench_.quickOpen().isOpen());
+
+        // Alt+1: to the tree, then hide it
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_1); });
+        frames(1);
+        check("Alt+1 focuses the project tree", focused("project-tree"));
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_1); });
+        frames(1);
+        check("Alt+1 again hides it and goes back to the editor",
+              !bench_.projectVisible() && bench_.editors().active()->editor->IsPseudoClassSet("focus"));
+
+        // Changes made outside CodeMan
+        writeFile(project_ / "src/added.cpp", "// new\n");
+        writeFile(project_ / "src/main.cpp", "int main() { return 1; }\n");
+        const bool sawFile = waitFor([&] { return bench_.project().tree()->find(project_ / "src/added.cpp") != nullptr; }, 8000);
+        waitFor([&] {
+            cm::EditorTab* t = bench_.editors().find(project_ / "src/main.cpp");
+            return t && t->editor->buffer().text() == "int main() { return 1; }\n";
+        }, 3000);
+        check("A file made outside shows in the tree", sawFile);
+        waitFor([&] { return !bench_.indexing(); }, 5000);
+        const auto& files = bench_.index().files();
+        check("and in Go to File", std::find(files.begin(), files.end(), "src/added.cpp") != files.end());
+        EditorTab* mainTab = bench_.editors().find(project_ / "src/main.cpp");
+        check("An open file changed outside reloads",
+              mainTab && mainTab->editor->buffer().text() == "int main() { return 1; }\n");
+
+        // Session: close and open again
+        bench_.editors().active()->editor->setCaret(3);
+        bench_.closeProject();
+        frames(2);
+        check("Closing the project goes back to the welcome screen", visible("welcome"));
+        snap("welcome-recent.png");
+        bench_.openProject(project_);
+        frames(3);
+        check("Reopening restores both groups and their files",
+              bench_.editors().groupCount() == 2 && bench_.editors().tabs(0).size() == 1 &&
+                  bench_.editors().tabs(1).size() == 1);
+        check("and which file was active, and where the caret was",
+              bench_.editors().active() && bench_.editors().active()->path.filename() == "README.md" &&
+                  bench_.editors().active()->editor->caret() == 3);
+        check("and the hidden project tree", !bench_.projectVisible());
+
+        // Closing a changed tab saves it
+        text("Z");
+        frames(1);
+        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_W); });
+        frames(2);
+        check("Ctrl+W closes the tab and saves it", readFile(project_ / "README.md").substr(0, 4) == "# HZ" ||
+                                                        readFile(project_ / "README.md").find('Z') != std::string::npos);
+        check("Closing a group's last tab removes the group", bench_.editors().groupCount() == 1);
+
+        // Settings apply as they change
+        bench_.settings().set("theme.dark", false);
+        frames(2);
+        check("A setting changes the theme", !app_.theme().settings().dark);
+        snap("light.png");
+        bench_.settings().set("theme.dark", true);
+        frames(1);
+
+        return finish();
+    }
+
+private:
+    int finish()
+    {
+        std::printf("\n%d of %d checks passed\n", passed_, total_);
+        return passed_ == total_ ? 0 : 1;
+    }
+
+    void check(const char* name, bool ok)
+    {
+        ++total_;
+        passed_ += ok ? 1 : 0;
+        std::printf("[%s] %s\n", ok ? "pass" : "FAIL", name);
+    }
+
+    bool visible(const char* id)
+    {
+        Rml::Element* element = document_->GetElementById(id);
+        return element && !element->IsClassSet("cm-hidden");
+    }
+
+    bool focused(const char* id)
+    {
+        Rml::Element* element = document_->GetElementById(id);
+        return element && element->IsPseudoClassSet("focus");
+    }
+
+    void frames(int count)
+    {
+        for (int i = 0; i < count; ++i) {
+            app_.frame({.wait = false, .forceRender = true});
+            bench_.afterFrame();
+        }
+    }
+
+    bool waitFor(const std::function<bool()>& done, int ms)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!done() && std::chrono::steady_clock::now() < deadline) {
+            frames(1);
+            SDL_Delay(10);
+        }
+        return done();
+    }
+
+    void snap(const char* name)
+    {
+        if (dir_.empty())
+            return;
+        app_.frame({.wait = false, .forceRender = true, .screenshot = (fs::path(dir_) / name).string()});
+    }
+
+    SDL_Window* window() const { return app_.window().sdlWindow(); }
+
+    void key(SDL_Keycode code)
+    {
+        for (bool down : {true, false}) {
+            SDL_Event event{};
+            event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            event.key.windowID = SDL_GetWindowID(window());
+            event.key.key = code;
+            event.key.mod = SDL_GetModState();
+            event.key.down = down;
+            SDL_PushEvent(&event);
+            // RmlUi's SDL code reads modifiers from SDL_GetModState when it handles the event, so handle it now
+            frames(1);
+        }
+    }
+
+    void withModifier(SDL_Keymod mod, const std::function<void()>& action)
+    {
+        SDL_SetModState(mod);
+        action();
+        SDL_SetModState(SDL_KMOD_NONE);
+    }
+
+    void text(const char* utf8)
+    {
+        // One event per character, as typing sends them; literals only, they outlive the events
+        for (const char* c = utf8; *c; ++c) {
+            static thread_local std::string buffers[256];
+            std::string& one = buffers[static_cast<unsigned char>(*c)];
+            one.assign(1, *c);
+            SDL_Event event{};
+            event.type = SDL_EVENT_TEXT_INPUT;
+            event.text.windowID = SDL_GetWindowID(window());
+            event.text.text = one.c_str();
+            SDL_PushEvent(&event);
+            frames(1);
+        }
+    }
+
+    tmui::App& app_;
+    Rml::ElementDocument* document_;
+    cm::Workbench& bench_;
+    fs::path project_;
+    std::string dir_;
+    int passed_ = 0, total_ = 0;
+};
+
+/** A small project for the self-test, in a fresh temporary folder */
+fs::path makeSampleProject(const fs::path& base)
+{
+    const fs::path root = base / "sample-project";
+    writeFile(root / "src/main.cpp", "#include \"util/strings.hpp\"\n\nint main() {\n    return 0;\n}\n");
+    writeFile(root / "src/util/strings.hpp", "#pragma once\n\n#include <string>\n\nstd::string trim(std::string text);\n");
+    writeFile(root / "README.md", "# Sample\n\nA project for CodeMan's self-test.\n");
+    writeFile(root / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.24)\nproject(sample CXX)\nadd_executable(sample src/main.cpp)\n");
+    writeFile(root / "build/main.o", "not shown");
+    return root;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    const Options options = parseArgs(argc, argv);
+    tmui::Resources::mount("codeman", TMUI_RESOURCES(codeman));
+
+    // Self-tests use a throwaway data folder and project, so they never touch the user's
+    fs::path scratch;
+    if (options.selftest) {
+        std::random_device random;
+        scratch = fs::temp_directory_path() / ("codeman-selftest-" + std::to_string(random()));
+        fs::create_directories(scratch);
+    }
+
+    tmui::AppOptions appOptions{.window = {.title = "CodeMan", .width = 1280, .height = 820},
+                                .organization = "CodeMan",
+                                .appName = "CodeMan",
+                                .rememberTheme = false};
+    appOptions.theme.dark = !options.light;
+    auto app = tmui::App::create(appOptions);
+    if (!app)
+        return 1;
+    Rml::Debugger::Initialise(app->context());
+    cm::EditorElement::registerElement();
+
+    Rml::ElementDocument* document = app->loadDocument("codeman://workbench.rml");
+    if (!document)
+        return 1;
+
+    const fs::path dataDir = options.selftest ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
+    int result = 0;
+    {
+        cm::Workbench workbench(*app, document, dataDir);
+        if (options.light)
+            workbench.settings().set("theme.dark", false);
+
+        if (options.selftest) {
+            if (!options.selftestDir.empty())
+                fs::create_directories(options.selftestDir);
+            SelfTest test(*app, document, workbench, makeSampleProject(scratch), options.selftestDir);
+            result = test.run();
+            workbench.shutdown();
+        } else {
+            if (!options.folder.empty())
+                workbench.openProject(options.folder);
+            else if (workbench.settings().get("startup.reopenLastProject", true)) {
+                cm::RecentProjects recent(dataDir / "recent-projects.json");
+                if (!recent.all().empty() && fs::is_directory(recent.all().front().path))
+                    workbench.openProject(recent.all().front().path);
+            }
+
+            if (!options.screenshot.empty()) {
+                for (int i = 0; i < 4; ++i) {
+                    app->frame({.wait = false, .forceRender = true});
+                    workbench.afterFrame();
+                }
+                app->frame({.wait = false, .forceRender = true, .screenshot = options.screenshot});
+            } else {
+                SDL_Window* window = app->window().sdlWindow();
+                for (;;) {
+                    const tmui::FrameResult frame = app->frame();
+                    if (!frame.running)
+                        break;
+                    if (frame.rendered)
+                        workbench.afterFrame();
+                    // F8: RmlUi's debugger
+                    if (SDL_GetKeyboardFocus() == window && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F8]) {
+                        Rml::Debugger::SetVisible(!Rml::Debugger::IsVisible());
+                        while (SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_F8])
+                            SDL_PumpEvents();
+                    }
+                }
+            }
+            workbench.shutdown();
+        }
+    }
+    if (!scratch.empty()) {
+        std::error_code ec;
+        fs::remove_all(scratch, ec);
+    }
+    return result;
+}

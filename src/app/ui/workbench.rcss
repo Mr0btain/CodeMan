@@ -1,0 +1,259 @@
+/* CodeMan's window: a top bar of menus, the project tool window and the editors, a status bar. Colors, type and
+   radii all come from the kit's tokens and classes */
+
+body {
+    display: flex;
+    flex-direction: column;
+    background-color: var(--tm-background);
+    color: var(--tm-text);
+}
+.cm-spacer { flex: 1 1 0; }
+/* Hiding has to beat the display of id and class rules, so it's spelled out for each */
+.cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, #project-panel.cm-hidden, #project-splitter.cm-hidden,
+.cm-editor-empty.cm-hidden, cm-editor.cm-hidden { display: none; }
+.tm-muted { color: var(--tm-text-muted); }
+.tm-faint { color: var(--tm-text-faint); }
+
+/* --- Top bar --- */
+#topbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4dp;
+    height: 36dp;
+    padding: 0 8dp;
+    flex: 0 0 auto;
+    background-color: var(--tm-surface-sunken);
+    border-bottom: 1dp var(--tm-hairline);
+}
+#menus { display: flex; flex-direction: row; gap: 2dp; }
+.cm-menu {
+    padding: 4dp 10dp;
+    border-radius: var(--tm-radius-control);
+    cursor: pointer;
+}
+.cm-menu:hover, .cm-menu.cm-open { background-color: var(--tm-neutral-soft); }
+#project-name { margin-left: 16dp; color: var(--tm-text-muted); }
+
+/* --- Main area --- */
+#main { display: flex; flex: 1 1 0; min-height: 0; flex-direction: row; }
+#workspace { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
+
+#welcome {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+}
+#welcome-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 12dp;
+    width: 560dp;
+    max-height: 80%;
+    padding: 32dp;
+    border-radius: var(--tm-radius-panel);
+}
+#welcome-actions { display: flex; flex-direction: row; gap: 8dp; margin: 8dp 0; }
+#recent-heading { margin-top: 8dp; }
+#recent-list { display: flex; flex-direction: column; gap: 2dp; max-height: 360dp; }
+.cm-recent-empty { padding: 8dp 0; }
+
+/* --- Project tool window --- */
+#project-panel {
+    display: flex;
+    flex-direction: column;
+    width: 280dp;
+    min-width: 0;
+    flex: 0 0 auto;
+    background-color: var(--tm-surface-sunken);
+}
+#project-header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 32dp;
+    padding: 0 12dp;
+    flex: 0 0 auto;
+}
+#project-tree {
+    flex: 1 1 0;
+    min-height: 0;
+    focus: auto;
+    tab-index: auto;
+    padding: 0 4dp;
+}
+#project-tree .tm-lazy-row { border-radius: var(--tm-radius-chip); }
+#project-tree .tm-lazy-row.cm-selected { background-color: var(--tm-neutral-soft); }
+#project-tree:focus .tm-lazy-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-tree-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4dp;
+    height: 24dp;
+    white-space: nowrap;
+}
+.cm-tree-chevron {
+    display: block;
+    width: 14dp;
+    height: 14dp;
+    flex: 0 0 auto;
+    image-color: var(--tm-text-muted);
+}
+.cm-tree-icon {
+    width: 16dp;
+    height: 16dp;
+    flex: 0 0 auto;
+    image-color: var(--tm-text-muted);
+}
+.cm-tree-icon.cm-folder { image-color: var(--tm-accent); }
+.cm-tree-name { white-space: nowrap; }
+
+#project-splitter {
+    width: 4dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+    background-color: var(--tm-hairline);
+    border-left: 1dp var(--tm-surface-sunken);
+    border-right: 1dp var(--tm-background);
+}
+#project-splitter:hover, #project-splitter:active, .cm-group-splitter:hover, .cm-group-splitter:active {
+    background-color: var(--tm-accent-line);
+}
+
+/* --- Editors --- */
+#editors { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
+.cm-group { display: flex; flex-direction: column; min-width: 0; }
+.cm-group-splitter {
+    width: 4dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+    background-color: var(--tm-hairline);
+}
+.cm-tab-strip {
+    display: flex;
+    flex-direction: row;
+    height: 34dp;
+    flex: 0 0 auto;
+    overflow: hidden;
+    background-color: var(--tm-surface-sunken);
+    border-bottom: 1dp var(--tm-hairline);
+}
+.cm-tab {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    padding: 0 6dp 0 12dp;
+    flex: 0 0 auto;
+    white-space: nowrap;
+    cursor: pointer;
+    border-bottom: 2dp transparent;
+}
+.cm-tab:hover { background-color: var(--tm-neutral-soft); }
+.cm-tab.cm-active { background-color: var(--tm-background); }
+.cm-tab.cm-active .cm-tab-name { color: var(--tm-text); }
+.cm-tab.cm-focused-group { border-bottom-color: var(--tm-accent); }
+.cm-tab-name { color: var(--tm-text-muted); }
+.cm-tab-close {
+    width: 14dp;
+    height: 14dp;
+    padding: 2dp;
+    border-radius: var(--tm-radius-chip);
+    image-color: var(--tm-text-faint);
+}
+.cm-tab-close:hover { background-color: var(--tm-neutral-soft); image-color: var(--tm-text); }
+.cm-dirty-dot {
+    width: 7dp;
+    height: 7dp;
+    border-radius: var(--tm-radius-pill);
+    background-color: var(--tm-accent);
+}
+
+.cm-editor-stack {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    padding-top: 4dp;
+}
+cm-editor {
+    display: block;
+    flex: 1 1 0;
+    min-height: 0;
+    font-weight: 400;
+    focus: auto;
+    tab-index: auto;
+    drag: drag;
+    cursor: text;
+    color: var(--tm-text);
+}
+.cm-editor-empty {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10dp;
+}
+.cm-empty-title { margin-bottom: 8dp; }
+.cm-empty-hint { display: flex; flex-direction: row; gap: 12dp; }
+.cm-keys { color: var(--tm-accent); }
+
+/* --- Status bar --- */
+#statusbar {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 16dp;
+    height: 26dp;
+    padding: 0 12dp;
+    flex: 0 0 auto;
+    background-color: var(--tm-surface-sunken);
+    border-top: 1dp var(--tm-hairline);
+}
+
+/* --- Quick open (an overlay; these styles reach it because it opens from this document) --- */
+.cm-quick-layer {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-top: 80dp;
+}
+.cm-quick {
+    display: flex;
+    flex-direction: column;
+    gap: 8dp;
+    width: 640dp;
+    max-width: 90%;
+    max-height: 70%;
+    padding: 12dp;
+    border-radius: var(--tm-radius-panel);
+}
+.cm-quick-results { display: flex; flex-direction: column; max-height: 440dp; }
+.cm-quick-section { padding: 8dp 10dp 2dp 10dp; }
+.cm-quick-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12dp;
+    padding: 5dp 10dp;
+    border-radius: var(--tm-radius-chip);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.cm-quick-item:hover { background-color: var(--tm-neutral-soft); }
+.cm-quick-item.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-quick-item.cm-disabled { opacity: 0.5; }
+.cm-quick-text { flex: 0 1 auto; overflow: hidden; }
+.cm-quick-detail { flex: 1 1 0; overflow: hidden; }
+.cm-quick-none { padding: 10dp; }
+.cm-match { color: var(--tm-accent); font-weight: bold; }
+
+/* --- Settings --- */
+.cm-settings { display: flex; flex-direction: column; gap: 16dp; }
+.cm-setting-row { display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16dp; }

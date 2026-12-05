@@ -231,6 +231,11 @@ enough, or whether it needs its own glyph atlas and draw path through the render
 
 ### Phase 1: Shell and workspace (3–4 weeks)
 
+Status: **the core is in** ([PHASE1.md](PHASE1.md)): the `codeman` app with a menu bar, the project tree, editor
+tabs in up to two groups, an IntelliJ-style keymap, Go to File, Find Action, Search Everywhere, file watching, JSON
+settings with a settings dialog, recent projects and session restore. Still to do: tool-window stripes and docking,
+split down, file-type icons, moving files by drag and drop, and a VS Code keymap.
+
 - Main window: menu bar, toolbar, tool-window stripes, split and dock areas, editor tab groups (split right or
   down), and a status bar.
 - Project tree (virtualized, with file-type icons, file watching, and new/rename/delete/move).
@@ -341,4 +346,6 @@ CodeMan and the kit in CodeMan.
 4. **Extension languages:** is Rust plus C/C++ enough for Tier 2 authors at first, or does Kotlin/Wasm matter early,
    given the Kotlin audience?
 5. **Grammar delivery:** WASM-only for third-party grammars (simplest for authors), or allow native libraries too?
-6. **Keymap:** start with IntelliJ's default shortcuts, or VS Code's?
+6. **Keymap:** start with IntelliJ's default shortcuts, or VS Code's? Phase 1 went with IntelliJ's (Ctrl+Shift+N, Ctrl+Shift+A,
+   double Shift, Alt+1), with Ctrl+P and Ctrl+Shift+P also bound so VS Code habits work; a full VS Code keymap can be
+   a settings preset.

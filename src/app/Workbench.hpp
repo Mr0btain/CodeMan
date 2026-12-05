@@ -1,0 +1,130 @@
+#pragma once
+
+// CodeMan's main window: the welcome screen with recent projects, or a project with its tree, editors, menus and
+// status bar. Everything the user can do is a command in commands(), reached from the menus, the keymap and
+// Find Action alike.
+
+#include "EditorArea.hpp"
+#include "ProjectView.hpp"
+#include "QuickOpen.hpp"
+
+#include "core/Commands.hpp"
+#include "core/FileWatcher.hpp"
+#include "core/Settings.hpp"
+#include "project/FileTree.hpp"
+#include "project/Session.hpp"
+#include "ui/Keymap.hpp"
+
+#include <atomic>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <thread>
+
+namespace tmui {
+class App;
+}
+namespace Rml {
+class ElementDocument;
+class Element;
+} // namespace Rml
+
+namespace cm {
+
+class Workbench {
+public:
+    /** [dataDir] holds settings.json, the recent projects and each project's session */
+    Workbench(tmui::App& app, Rml::ElementDocument* document, std::filesystem::path dataDir);
+    ~Workbench();
+
+    bool openProject(const std::filesystem::path& root);
+    void closeProject();
+    /** Saves files and the session; call before quitting */
+    void shutdown();
+    /** Call after each rendered frame: brings the status bar and title up to date */
+    void afterFrame();
+
+    bool hasProject() const { return !root_.empty(); }
+    const std::filesystem::path& root() const { return root_; }
+    EditorArea& editors() { return *editors_; }
+    ProjectView& project() { return *project_; }
+    QuickOpen& quickOpen() { return quick_; }
+    CommandRegistry& commands() { return commands_; }
+    Settings& settings() { return settings_; }
+    const Keymap& keymap() const { return keymap_; }
+    const FileIndex& index() const { return index_; }
+    bool indexing() const { return scanning_; }
+    bool projectVisible() const { return projectVisible_; }
+    std::string statusText() const { return statusText_; }
+
+private:
+    void addCommands();
+    void openMenu(const std::string& menu, Rml::Element* anchor);
+    void openRecentMenu(Rml::Element* anchor);
+    void onKeyDown(Rml::Event& event);
+    void applySettings();
+    Excludes excludes() const;
+    void showWelcome();
+    void renderRecent();
+    void pickFolder();
+    void showSettings();
+    void showAbout();
+    void openUserSettings();
+    void message(const std::string& text);
+    void status(const std::string& text);
+
+    void gotoFile(std::string query = {});
+    void findAction(std::string query = {});
+    void searchEverywhere();
+    void recentFiles();
+    std::vector<QuickItem> fileItems(const std::string& query, std::size_t count);
+    std::vector<QuickItem> actionItems(const std::string& query, std::size_t count);
+
+    void setProjectVisible(bool visible);
+    void setProjectWidth(float width);
+    void toggleProject();
+    void revealActive();
+    void onDiskChange(const std::set<std::filesystem::path>& folders);
+    bool isExcluded(const std::filesystem::path& path) const;
+    void startScan();
+    Session captureSession();
+    void saveSessionNow();
+    std::string relative(const std::filesystem::path& path) const;
+    void openFile(const std::filesystem::path& path);
+    void noteRecentFile(const std::filesystem::path& path);
+
+    tmui::App& app_;
+    Rml::ElementDocument* document_;
+    std::filesystem::path dataDir_;
+    Settings settings_;
+    CommandRegistry commands_;
+    Keymap keymap_;
+    RecentProjects recent_;
+    std::unique_ptr<EditorArea> editors_;
+    std::unique_ptr<ProjectView> project_;
+    QuickOpen quick_;
+
+    std::filesystem::path root_;
+    std::filesystem::path sessionFile_;
+    std::vector<std::string> recentFiles_;
+    std::unique_ptr<FileWatcher> watcher_;
+    FileIndex index_;
+    bool projectVisible_ = true;
+    float projectWidth_ = 280.f;
+    std::vector<std::string> excludePatterns_;
+
+    std::thread scanThread_;
+    bool scanning_ = false;
+    bool rescan_ = false;
+    int generation_ = 0;
+    std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+
+    // Scroll positions to restore once the editors have been laid out
+    std::vector<std::pair<std::filesystem::path, float>> pendingScroll_;
+    std::string statusText_;
+    std::string shownTitle_;
+    std::vector<std::pair<Rml::Element*, std::string>> shownStatus_;
+    std::string themeKey_;
+};
+
+} // namespace cm

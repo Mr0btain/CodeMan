@@ -177,7 +177,7 @@ Keymap Keymap::defaults()
     keymap.bind("project.reveal", "Alt+F1");
     // View
     keymap.bind("view.toggleProject", "Alt+1");
-    keymap.bind("view.focusEditor", "Escape", true);
+    keymap.bind("view.focusEditor", "Escape");
     return keymap;
 }
 

@@ -92,6 +92,8 @@ public:
 
     void setTabSize(int size);
     void setInsertSpaces(bool spaces) { insertSpaces_ = spaces; }
+    /** What Enter inserts: "\n", or "\r\n" for files that use it */
+    void setLineEnding(std::string newline) { newline_ = std::move(newline); }
     /** Gives the editor keyboard focus */
     void focusEditor() { Focus(true); }
 
@@ -178,6 +180,8 @@ private:
     float gutterWidth_ = 40;
     std::size_t gutterDigits_ = 0;
     int tabSize_ = 4;
+    std::string newline_ = "\n";
+    bool enterPending_ = false;
     bool insertSpaces_ = true;
 
     std::unordered_map<std::size_t, LineGeometry> lines_;

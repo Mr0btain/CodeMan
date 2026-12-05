@@ -46,6 +46,8 @@ struct Session {
     int activeGroup = 0;
     int groups = 1;
     std::vector<std::string> expandedFolders;
+    // Files opened lately, newest first, relative (Recent Files)
+    std::vector<std::string> recentFiles;
     float projectWidth = 280; // dp
     float splitRatio = 0.5f;
     bool projectVisible = true;
