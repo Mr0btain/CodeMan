@@ -262,6 +262,13 @@ mode. Folding and the sticky scope header move to Phase 3, which brings tree-sit
 
 ### Phase 2.5: Workbench look and tool-window bars (2–3 weeks)
 
+Status: **the core is in** ([PHASE2.5.md](PHASE2.5.md)). The workbench is now rounded panels on the window
+background. Tool-window bars run down both edges, and windows move between them by drag or "Move to". Their layout is
+saved per project. There's a `ToolWindows` registry that later phases will use, a project widget and a ☰ main menu,
+a status-bar breadcrumb and progress area, `workbench.compact`, and CodeMan's own code-tool and file-type icons.
+Scrolling the 1M-line file in the full workbench takes 1.42 ms a frame. Still to do: dropping a button onto a panel,
+keyboard access to the bars, and a Files view in the Project window.
+
 The workbench is functional, but it's one flat surface with hairlines between parts. This phase gives it the look of
 IntelliJ's newer UI (the "Islands" theme in CLion 2025): separate rounded panels on a darker window background, and
 icon bars down both sides for switching tool windows, like IntelliJ's stripes and VS Code's activity bar. It comes
