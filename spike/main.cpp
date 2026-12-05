@@ -337,9 +337,9 @@ public:
         frames(1);
         check("Ctrl+Z undoes it", editor->buffer().lineText(1) == "    return 0;");
 
-        withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Y); });
+        withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_Z); });
         frames(1);
-        check("Ctrl+Y redoes it", editor->buffer().lineText(1) == "    xreturn 0;");
+        check("Ctrl+Shift+Z redoes it", editor->buffer().lineText(1) == "    xreturn 0;");
         withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
         frames(1);
 

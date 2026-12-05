@@ -49,6 +49,25 @@ public:
         }
     }
 
+    /**
+     * [key] from the user's settings or the defaults, never the project's. For settings that say what to run (a
+     * language server's program and arguments): a project's .codeman/settings.json comes with whatever was cloned,
+     * and opening a project mustn't run something it names
+     */
+    Json userValue(std::string_view key) const;
+    template <typename T>
+    T getFromUser(std::string_view key, T fallback) const
+    {
+        const Json found = userValue(key);
+        if (found.is_null())
+            return fallback;
+        try {
+            return found.get<T>();
+        } catch (const Json::exception&) {
+            return fallback;
+        }
+    }
+
     /** Sets [key] in the user layer and saves the user file. False if it couldn't be written */
     bool set(std::string_view key, Json value);
 

@@ -20,7 +20,13 @@ FetchContent_Declare(treesitter_cpp
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR do-not-build
 )
-FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp)
+FetchContent_Declare(treesitter_cmake
+    GIT_REPOSITORY https://github.com/uyha/tree-sitter-cmake.git
+    GIT_TAG v0.7.6
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake)
 
 add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
 target_include_directories(cm_treesitter SYSTEM
@@ -44,10 +50,37 @@ else()
     target_compile_options(cm_grammar_cpp PRIVATE -O2 -w)
 endif()
 
-# The highlight queries: C's, then C++'s on top (the C++ grammar builds on C's)
-set(CM_CPP_HIGHLIGHTS
-    "${treesitter_c_SOURCE_DIR}/queries/highlights.scm"
-    "${treesitter_cpp_SOURCE_DIR}/queries/highlights.scm")
+# The CMake grammar, for the cmake pack
+add_library(cm_grammar_cmake STATIC
+    "${treesitter_cmake_SOURCE_DIR}/src/parser.c"
+    "${treesitter_cmake_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_cmake PRIVATE "${treesitter_cmake_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_cmake PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_cmake PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_cmake PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_cmake PRIVATE -O2 -w)
+endif()
+
+# --- miniz: reading the zip archives language servers are downloaded in ---
+FetchContent_Declare(miniz
+    URL https://github.com/richgel999/miniz/releases/download/3.1.2/miniz-3.1.2.zip
+    URL_HASH SHA256=f0446d863f9c19926ad9483c523fdc42e42b8d4a6a431d27e09d49c79a140d9a
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-build   # one .c file, built below
+)
+FetchContent_MakeAvailable(miniz)
+add_library(cm_miniz STATIC "${miniz_SOURCE_DIR}/miniz.c")
+target_include_directories(cm_miniz PUBLIC "${miniz_SOURCE_DIR}")
+# Its own names only: FreeType may bring zlib's
+target_compile_definitions(cm_miniz PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+set_target_properties(cm_miniz PROPERTIES C_STANDARD 11 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(cm_miniz PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_miniz PRIVATE -O2 -w)
+endif()
 
 # --- nlohmann/json: JSON-RPC for LSP and DAP ---
 FetchContent_Declare(json
@@ -57,6 +90,26 @@ FetchContent_Declare(json
 )
 set(JSON_Install OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(json)
+
+# --- PCRE2 (BSD): regular expressions for find and replace, in a file and across the project ---
+# Only the 8-bit library, static, with the JIT. efsw below forces the cache's BUILD_STATIC_LIBS off, so shadow it here
+set(BUILD_STATIC_LIBS ON)
+set(PCRE2_BUILD_PCRE2_8 ON CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2_16 OFF CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2_32 OFF CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_JIT ON CACHE BOOL "" FORCE)
+set(PCRE2_SUPPORT_UNICODE ON CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_PCRE2GREP OFF CACHE BOOL "" FORCE)
+set(PCRE2_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PCRE2_STATIC_PIC ON CACHE BOOL "" FORCE)
+FetchContent_Declare(pcre2
+    GIT_REPOSITORY https://github.com/PCRE2Project/pcre2.git
+    GIT_TAG pcre2-10.45
+    GIT_SHALLOW TRUE
+    SYSTEM
+)
+FetchContent_MakeAvailable(pcre2)
+unset(BUILD_STATIC_LIBS)
 
 # --- efsw: watching the project for changes made outside CodeMan ---
 # BUILD_SHARED_LIBS is off (the kit sets it), so the efsw target itself is static; skip its extra copy and tools

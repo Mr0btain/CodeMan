@@ -1,5 +1,6 @@
-/* CodeMan's window: a top bar of menus, the project tool window and the editors, a status bar. Colors, type and
-   radii all come from the kit's tokens and classes */
+/* CodeMan's window: a top bar, the tool-window bars down both edges, the tool windows and editors as rounded panels
+   ("islands") on the window background, and a status bar. Colors, type and radii all come from the kit's tokens and
+   classes */
 
 body {
     display: flex;
@@ -9,35 +10,64 @@ body {
 }
 .cm-spacer { flex: 1 1 0; }
 /* Hiding has to beat the display of id and class rules, so it's spelled out for each */
-.cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, #project-panel.cm-hidden, #project-splitter.cm-hidden,
-.cm-editor-empty.cm-hidden, cm-editor.cm-hidden { display: none; }
+.cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, .cm-editor-empty.cm-hidden, cm-editor.cm-hidden,
+.cm-find.cm-hidden, .cm-find-row.cm-hidden, .cm-tooltip.cm-hidden { display: none; }
 .tm-muted { color: var(--tm-text-muted); }
 .tm-faint { color: var(--tm-text-faint); }
 
-/* --- Top bar --- */
+/* --- Top bar: on the window background, like the status bar --- */
 #topbar {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 4dp;
-    height: 36dp;
+    height: 40dp;
     padding: 0 8dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
-    border-bottom: 1dp var(--tm-hairline);
 }
 #menus { display: flex; flex-direction: row; gap: 2dp; }
+#main-menu-button.cm-hidden, #menus.cm-hidden, #project-widget.cm-hidden { display: none; }
 .cm-menu {
     padding: 4dp 10dp;
     border-radius: var(--tm-radius-control);
     cursor: pointer;
 }
 .cm-menu:hover, .cm-menu.cm-open { background-color: var(--tm-neutral-soft); }
-#project-name { margin-left: 16dp; color: var(--tm-text-muted); }
+.cm-topbar-widget {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 30dp;
+    padding: 0 8dp 0 4dp;
+    margin-left: 8dp;
+    border-radius: var(--tm-radius-control);
+    cursor: pointer;
+}
+.cm-topbar-widget:hover, .cm-topbar-widget.cm-open { background-color: var(--tm-neutral-soft); }
+.cm-widget-chevron { width: 14dp; height: 14dp; image-color: var(--tm-text-muted); }
+.cm-topbar-slot { display: flex; flex-direction: row; align-items: center; gap: 4dp; }
+/* The project's initials in a tinted square; the tone comes from its name */
+#project-badge {
+    display: block;
+    width: 22dp;
+    height: 22dp;
+    line-height: 22dp;
+    text-align: center;
+    border-radius: var(--tm-radius-chip);
+    font-weight: bold;
+}
+#project-badge.cm-tone-0 { background-color: var(--tm-accent-soft); color: var(--tm-accent); }
+#project-badge.cm-tone-1 { background-color: var(--tm-success-soft); color: var(--tm-success); }
+#project-badge.cm-tone-2 { background-color: var(--tm-warning-soft); color: var(--tm-warning); }
+#project-badge.cm-tone-3 { background-color: var(--tm-danger-soft); color: var(--tm-danger); }
+#project-badge.cm-tone-4 { background-color: var(--tm-neutral-soft); color: var(--tm-text); }
 
 /* --- Main area --- */
 #main { display: flex; flex: 1 1 0; min-height: 0; flex-direction: row; }
 #workspace { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
+#workspace-center { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; }
+#workspace-top { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
 
 #welcome {
     display: flex;
@@ -59,31 +89,212 @@ body {
 #recent-list { display: flex; flex-direction: column; gap: 2dp; max-height: 360dp; }
 .cm-recent-empty { padding: 8dp 0; }
 
-/* --- Project tool window --- */
-#project-panel {
+/* --- Islands: rounded panels on the window background, with gaps between them that are the splitters --- */
+.cm-island {
+    background-color: var(--tm-surface);
+    border-radius: var(--tm-radius-panel);
+    border: 1dp transparent;
+    overflow: hidden;
+}
+/* The panel the keys go to */
+.cm-island.cm-island-focus { border-color: var(--tm-accent-line); }
+.cm-split-v {
+    width: 6dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+}
+.cm-split-h {
+    height: 6dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+}
+.cm-split-v:hover, .cm-split-v:active, .cm-split-h:hover, .cm-split-h:active { background-color: var(--tm-accent-soft); }
+#bottom-splitter { margin-top: 0; }
+
+/* Compact (workbench.compact): no gaps or corners, hairlines between the parts */
+body.cm-compact .cm-island { border-radius: 0; border-width: 0; }
+body.cm-compact .cm-split-v { width: 1dp; background-color: var(--tm-hairline); }
+body.cm-compact .cm-split-h { height: 1dp; background-color: var(--tm-hairline); }
+body.cm-compact .cm-split-v:hover, body.cm-compact .cm-split-h:hover { background-color: var(--tm-accent-line); }
+body.cm-compact #workspace-center { padding: 0; }
+body.cm-compact .cm-stripe { padding: 4dp 0; }
+
+/* --- Tool-window bars: icon buttons down both edges --- */
+.cm-stripe {
     display: flex;
     flex-direction: column;
-    width: 280dp;
-    min-width: 0;
+    align-items: center;
+    width: 40dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
+    padding: 0 0 4dp 0;
 }
-#project-header {
+.cm-stripe-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4dp;
+    min-height: 32dp;
+    padding: 2dp;
+    border-radius: var(--tm-radius-control);
+    border: 1dp transparent;
+}
+.cm-stripe-group.cm-drop { border-color: var(--tm-accent-line); background-color: var(--tm-accent-soft); }
+.cm-stripe-button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30dp;
+    height: 30dp;
+    border-radius: var(--tm-radius-control);
+    cursor: pointer;
+    drag: drag;
+}
+.cm-stripe-button.cm-hidden { display: none; }
+.cm-stripe-button:hover { background-color: var(--tm-neutral-soft); }
+.cm-stripe-button.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-stripe-icon { width: 18dp; height: 18dp; image-color: var(--tm-text-muted); }
+.cm-stripe-button:hover .cm-stripe-icon { image-color: var(--tm-text); }
+.cm-stripe-button.cm-selected .cm-stripe-icon { image-color: var(--tm-accent); }
+.cm-stripe-dot {
+    display: none;
+    position: absolute;
+    top: 4dp;
+    right: 4dp;
+    width: 7dp;
+    height: 7dp;
+    border-radius: var(--tm-radius-pill);
+    background-color: var(--tm-accent);
+}
+.cm-stripe-button.cm-badge .cm-stripe-dot { display: block; }
+
+/* Tooltips: one label, placed beside what's hovered */
+.cm-tooltip {
+    position: absolute;
+    z-index: 100;
+    padding: 4dp 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+    pointer-events: none;
+}
+
+/* Hover: what a language server says about the code under the mouse. It never takes the keyboard */
+.cm-hover {
+    position: absolute;
+    z-index: 90;
+    max-width: 560dp;
+    max-height: 320dp;
+    padding: 8dp 10dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+    overflow: auto;
+}
+.cm-hover-title { color: var(--tm-text); padding-bottom: 4dp; }
+.cm-hover-text { padding: 2dp 0; }
+.cm-hover-code { padding: 4dp 0; color: var(--tm-text); white-space: nowrap; }
+.cm-hover-mono { font-family: var(--tm-font-mono); color: var(--tm-accent); }
+.cm-hover-bold { font-weight: bold; }
+/* Completion: the list, and the chosen item's documentation beside it */
+.cm-completion {
+    position: absolute;
+    z-index: 95;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+}
+.cm-completion.cm-hidden, .cm-completion-doc.cm-hidden, .cm-signature.cm-hidden { display: none; }
+.cm-completion-list {
+    width: 440dp;
+    max-height: 264dp;
+    overflow: auto;
+    padding: 3dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+}
+.cm-completion-row {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 8dp;
-    height: 32dp;
-    padding: 0 12dp;
+    height: 24dp;
+    padding: 0 6dp;
+    border-radius: var(--tm-radius-chip);
+    color: var(--tm-text);
+    white-space: nowrap;
+}
+.cm-completion-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-completion-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-completion-label { font-family: var(--tm-font-mono); margin-left: 6dp; flex: 1 1 auto; overflow: hidden; }
+.cm-completion-label .cm-match { color: var(--tm-accent); font-weight: bold; }
+.cm-completion-detail { color: var(--tm-text-muted); margin-left: 12dp; flex: 0 1 auto; overflow: hidden; }
+.cm-deprecated .cm-completion-label { color: var(--tm-text-muted); }
+.cm-completion-doc { position: relative; margin-left: 4dp; width: 360dp; max-height: 264dp; }
+/* Where the context actions menu hangs from: the caret's line */
+.cm-caret-anchor { position: absolute; width: 1dp; pointer-events: none; }
+/* Parameter info */
+.cm-signature {
+    position: absolute;
+    z-index: 96;
+    max-width: 640dp;
+    padding: 4dp 8dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+}
+.cm-signature-label { color: var(--tm-text); white-space: nowrap; }
+.cm-signature-active { color: var(--tm-accent); font-weight: bold; }
+.cm-signature-count { color: var(--tm-text-muted); margin-right: 8dp; }
+.cm-signature-doc { color: var(--tm-text-muted); padding-top: 2dp; }
+.cm-hover-rule { height: 1dp; margin: 6dp 0; background-color: var(--tm-hairline); }
+
+/* --- Tool windows --- */
+.cm-tool-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 0 0 auto; }
+#left-panel.cm-hidden, #right-panel.cm-hidden, #bottom-panel.cm-hidden, #left-splitter.cm-hidden,
+#right-splitter.cm-hidden, #bottom-splitter.cm-hidden, .cm-tool-content.cm-hidden { display: none; }
+#left-panel { width: 280dp; }
+#right-panel { width: 320dp; }
+#bottom-panel { height: 240dp; }
+.cm-tool-header {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 2dp;
+    height: 34dp;
+    padding: 0 6dp 0 12dp;
     flex: 0 0 auto;
 }
+.cm-tool-title {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4dp;
+    padding: 2dp 6dp;
+    margin-left: -6dp;
+    border-radius: var(--tm-radius-chip);
+}
+.cm-tool-title.cm-has-views { cursor: pointer; }
+.cm-tool-title.cm-has-views:hover { background-color: var(--tm-neutral-soft); }
+.cm-tool-title-chevron { width: 14dp; height: 14dp; image-color: var(--tm-text-muted); }
+.cm-tool-body { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-tool-content { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+
+/* --- Project tool window --- */
 #project-tree {
     flex: 1 1 0;
     min-height: 0;
     focus: auto;
     tab-index: auto;
-    padding: 0 4dp;
+    padding: 0 6dp;
 }
+#project-tree.cm-hidden, #open-files.cm-hidden { display: none; }
 #project-tree .tm-lazy-row { border-radius: var(--tm-radius-chip); }
 #project-tree .tm-lazy-row.cm-selected { background-color: var(--tm-neutral-soft); }
 #project-tree:focus .tm-lazy-row.cm-selected { background-color: var(--tm-accent-soft); }
@@ -108,57 +319,173 @@ body {
     flex: 0 0 auto;
     image-color: var(--tm-text-muted);
 }
-.cm-tree-icon.cm-folder { image-color: var(--tm-accent); }
 .cm-tree-name { white-space: nowrap; }
+#open-files { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-open-file {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+}
+.cm-open-file:hover { background-color: var(--tm-neutral-soft); }
+.cm-open-file.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-open-files-empty { padding: 8dp; }
 
-#project-splitter {
-    width: 4dp;
+/* Problems: diagnostics by file */
+#problems { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-problem-file {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+}
+.cm-problem {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp 0 30dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+}
+.cm-problem:hover { background-color: var(--tm-neutral-soft); }
+.cm-problem-message { overflow: hidden; }
+#status-lsp.cm-status-problem { color: var(--tm-warning); }
+
+/* Hierarchy: callers, callees, subtypes or supertypes */
+#hierarchy { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+#hierarchy .cm-structure-item { gap: 4dp; }
+#hierarchy .cm-open-files-empty { padding-left: 24dp; }
+
+/* CMake: the configure output, and asking for trust */
+#cmake { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-cmake-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 12dp;
+    margin: 4dp 8dp;
+    padding: 8dp 12dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-warning-soft);
+}
+.cm-cmake-banner span { flex: 1 1 auto; }
+.cm-cmake-log { flex: 1 1 0; min-height: 0; padding: 4dp 12dp; focus: auto; }
+.cm-cmake-line { font-family: var(--tm-font-mono); white-space: pre-wrap; }
+.cm-cmake-error { color: var(--tm-danger); }
+.cm-cmake-warning { color: var(--tm-warning); }
+
+/* Structure: the active file's outline */
+#structure { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-structure-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding-right: 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+}
+.cm-structure-item:hover { background-color: var(--tm-neutral-soft); }
+.cm-structure-item.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-kind {
+    display: block;
     flex: 0 0 auto;
-    drag: drag;
-    cursor: resize;
-    background-color: var(--tm-hairline);
-    border-left: 1dp var(--tm-surface-sunken);
-    border-right: 1dp var(--tm-background);
+    width: 16dp;
+    height: 16dp;
+    line-height: 16dp;
+    text-align: center;
+    border-radius: var(--tm-radius-chip);
+    font-weight: bold;
 }
-#project-splitter:hover, #project-splitter:active, .cm-group-splitter:hover, .cm-group-splitter:active {
-    background-color: var(--tm-accent-line);
-}
+.cm-kind-accent { background-color: var(--tm-accent-soft); color: var(--tm-accent); }
+.cm-kind-success { background-color: var(--tm-success-soft); color: var(--tm-success); }
+.cm-kind-warning { background-color: var(--tm-warning-soft); color: var(--tm-warning); }
+.cm-kind-danger { background-color: var(--tm-danger-soft); color: var(--tm-danger); }
+.cm-kind-neutral { background-color: var(--tm-neutral-soft); color: var(--tm-text-muted); }
 
-/* --- Editors --- */
+/* File types: the icon's tint, from the theme */
+.cm-ft-folder { image-color: var(--tm-accent); }
+.cm-ft-source { image-color: var(--tm-accent); }
+.cm-ft-header { image-color: var(--tm-success); }
+.cm-ft-cmake { image-color: var(--tm-warning); }
+.cm-ft-json { image-color: var(--tm-warning); }
+.cm-ft-git { image-color: var(--tm-danger); }
+.cm-ft-markdown, .cm-ft-plain { image-color: var(--tm-text-muted); }
+
+/* --- Notifications tool window --- */
+#notifications {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 0 8dp 8dp 8dp;
+    gap: 6dp;
+    focus: auto;
+    tab-index: auto;
+}
+.cm-note {
+    display: flex;
+    flex-direction: column;
+    gap: 2dp;
+    padding: 8dp 10dp;
+    border-radius: var(--tm-radius-control);
+    background-color: var(--tm-surface-raised);
+}
+.cm-notes-empty { padding: 8dp 4dp; }
+
+/* --- Editors: each group is an island, its tabs inside it --- */
 #editors { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
 .cm-group { display: flex; flex-direction: column; min-width: 0; }
 .cm-group-splitter {
-    width: 4dp;
+    width: 6dp;
     flex: 0 0 auto;
     drag: drag;
     cursor: resize;
-    background-color: var(--tm-hairline);
 }
+.cm-group-splitter:hover, .cm-group-splitter:active { background-color: var(--tm-accent-soft); }
+body.cm-compact .cm-group-splitter { width: 1dp; background-color: var(--tm-hairline); }
 .cm-tab-strip {
     display: flex;
     flex-direction: row;
-    height: 34dp;
+    align-items: center;
+    gap: 2dp;
+    height: 36dp;
+    padding: 0 6dp;
     flex: 0 0 auto;
     overflow: hidden;
-    background-color: var(--tm-surface-sunken);
-    border-bottom: 1dp var(--tm-hairline);
 }
 .cm-tab {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 6dp;
-    padding: 0 6dp 0 12dp;
+    height: 26dp;
+    padding: 0 4dp 0 8dp;
     flex: 0 0 auto;
     white-space: nowrap;
     cursor: pointer;
-    border-bottom: 2dp transparent;
+    border-radius: var(--tm-radius-control);
 }
 .cm-tab:hover { background-color: var(--tm-neutral-soft); }
-.cm-tab.cm-active { background-color: var(--tm-background); }
+/* The selected tab is a pill; in the group with focus it takes the accent */
+.cm-tab.cm-active { background-color: var(--tm-neutral-soft); }
 .cm-tab.cm-active .cm-tab-name { color: var(--tm-text); }
-.cm-tab.cm-focused-group { border-bottom-color: var(--tm-accent); }
+.cm-tab.cm-focused-group { background-color: var(--tm-accent-soft); }
 .cm-tab-name { color: var(--tm-text-muted); }
+.cm-tab-icon { width: 14dp; height: 14dp; flex: 0 0 auto; }
 .cm-tab-close {
     width: 14dp;
     height: 14dp;
@@ -179,7 +506,7 @@ body {
     flex-direction: column;
     flex: 1 1 0;
     min-height: 0;
-    padding-top: 4dp;
+    padding-bottom: 4dp;
 }
 cm-editor {
     display: block;
@@ -204,18 +531,70 @@ cm-editor {
 .cm-empty-hint { display: flex; flex-direction: row; gap: 12dp; }
 .cm-keys { color: var(--tm-accent); }
 
+/* --- Find bar, over an editor --- */
+.cm-find {
+    display: flex;
+    flex-direction: column;
+    gap: 4dp;
+    padding: 6dp 8dp;
+    flex: 0 0 auto;
+    margin: 0 6dp 4dp 6dp;
+    border-radius: var(--tm-radius-control);
+    background-color: var(--tm-surface-sunken);
+}
+.cm-find-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
+.cm-find-field { width: 320dp; flex: 0 1 auto; }
+.cm-mask-field { width: 180dp; flex: 0 1 auto; }
+.cm-find-count { min-width: 80dp; padding: 0 4dp; }
+.cm-find-count.cm-find-none { color: var(--tm-danger); }
+
+/* --- Find tool window --- */
+.cm-tool-subtitle { padding: 0 12dp 4dp 12dp; flex: 0 0 auto; }
+.cm-tool-list-host { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-tool-list { flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-tool-list .tm-lazy-row, .cm-fif-list .tm-lazy-row { border-radius: var(--tm-radius-chip); cursor: pointer; }
+.cm-tool-list .tm-lazy-row:hover, .cm-fif-list .tm-lazy-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-tool-list .tm-lazy-row.cm-selected, .cm-fif-list .tm-lazy-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-fif-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+    overflow: hidden;
+}
+.cm-fif-match { padding-left: 28dp; }
+.cm-fif-line { width: 40dp; flex: 0 0 auto; text-align: right; }
+.cm-fif-text { flex: 1 1 0; overflow: hidden; }
+.cm-fif-where { flex: 0 0 auto; }
+
+/* Find in Files popup */
+.cm-find-files { width: 900dp; }
+.cm-fif-results { display: flex; flex-direction: column; height: 420dp; }
+.cm-fif-list { flex: 1 1 0; min-height: 0; }
+
 /* --- Status bar --- */
+.cm-status-button { cursor: pointer; padding: 2dp 4dp; border-radius: var(--tm-radius-chip); }
+.cm-status-button:hover { background-color: var(--tm-neutral-soft); }
 #statusbar {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 16dp;
-    height: 26dp;
+    height: 28dp;
     padding: 0 12dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
-    border-top: 1dp var(--tm-hairline);
 }
+#status-breadcrumb { display: flex; flex-direction: row; align-items: center; gap: 2dp; white-space: nowrap; }
+.cm-crumb { padding: 2dp 4dp; border-radius: var(--tm-radius-chip); cursor: pointer; color: var(--tm-text-muted); }
+.cm-crumb:hover { background-color: var(--tm-neutral-soft); color: var(--tm-text); }
+.cm-crumb.cm-last { color: var(--tm-text); }
+.cm-crumb-sep { width: 12dp; height: 12dp; image-color: var(--tm-text-faint); }
+#status-progress { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
+#status-progress.cm-hidden { display: none; }
+.cm-progress-spinner { width: 14dp; height: 14dp; image-color: var(--tm-accent); }
 
 /* --- Quick open (an overlay; these styles reach it because it opens from this document) --- */
 .cm-quick-layer {

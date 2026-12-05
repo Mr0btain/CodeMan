@@ -2,177 +2,273 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
+#include <utility>
 
 namespace cm {
 
 namespace detail {
 
-void TextBlock::append(std::string_view more)
+std::shared_ptr<TextBlock> TextBlock::frozen(std::string text)
 {
-    const std::size_t base = text.size();
-    text.append(more);
-    for (std::size_t i = 0; i < more.size(); ++i)
-        if (more[i] == '\n')
-            lineStarts.push_back(base + i + 1);
+    auto block = std::make_shared<TextBlock>();
+    block->storage = std::move(text);
+    block->data = block->storage.data();
+    block->isFrozen = true;
+    const char* at = block->data;
+    const char* end = at + block->storage.size();
+    while ((at = static_cast<const char*>(std::memchr(at, '\n', std::size_t(end - at))))) {
+        ++at;
+        block->lineStarts.push_back(std::size_t(at - block->data));
+    }
+    return block;
+}
+
+std::shared_ptr<TextBlock> TextBlock::growable(std::size_t capacity)
+{
+    auto block = std::make_shared<TextBlock>();
+    block->storage.reserve(capacity);
+    block->data = block->storage.data(); // appending within the capacity never moves it
+    return block;
 }
 
 std::size_t TextBlock::lineFeeds(std::size_t start, std::size_t length) const
 {
-    // A '\n' at p is inside [start, start + length) when p + 1 is in (start, start + length]
-    const auto first = std::upper_bound(lineStarts.begin(), lineStarts.end(), start);
-    const auto last = std::upper_bound(first, lineStarts.end(), start + length);
-    return std::size_t(last - first);
+    if (isFrozen) {
+        // A '\n' at p is inside [start, start + length) when p + 1 is in (start, start + length]
+        const auto first = std::upper_bound(lineStarts.begin(), lineStarts.end(), start);
+        const auto last = std::upper_bound(first, lineStarts.end(), start + length);
+        return std::size_t(last - first);
+    }
+    std::size_t n = 0;
+    const char* at = data + start;
+    const char* end = at + length;
+    while ((at = static_cast<const char*>(std::memchr(at, '\n', std::size_t(end - at))))) {
+        ++at;
+        ++n;
+    }
+    return n;
+}
+
+std::size_t TextBlock::afterLineFeed(std::size_t start, std::size_t length, std::size_t nth) const
+{
+    if (isFrozen) {
+        const auto first = std::upper_bound(lineStarts.begin(), lineStarts.end(), start);
+        return *(first + std::ptrdiff_t(nth - 1));
+    }
+    const char* at = data + start;
+    const char* end = at + length;
+    while ((at = static_cast<const char*>(std::memchr(at, '\n', std::size_t(end - at))))) {
+        ++at;
+        if (--nth == 0)
+            break;
+    }
+    assert(at);
+    return std::size_t(at - data);
 }
 
 } // namespace detail
 
-std::string_view TextSnapshot::chunkAt(std::size_t offset) const
+namespace {
+
+using detail::Piece;
+using detail::PieceNode;
+using detail::PieceRef;
+
+std::size_t lengthOf(const PieceRef& node) { return node ? node->length : 0; }
+std::size_t lineFeedsOf(const PieceRef& node) { return node ? node->lineFeeds : 0; }
+std::size_t countOf(const PieceRef& node) { return node ? node->count : 0; }
+
+PieceRef make(PieceRef left, PieceRef right, const Piece& piece, std::uint32_t priority)
 {
-    if (offset >= length())
+    auto node = std::make_shared<PieceNode>();
+    node->length = lengthOf(left) + piece.length + lengthOf(right);
+    node->lineFeeds = lineFeedsOf(left) + piece.lineFeeds + lineFeedsOf(right);
+    node->count = countOf(left) + 1 + countOf(right);
+    node->left = std::move(left);
+    node->right = std::move(right);
+    node->piece = piece;
+    node->priority = priority;
+    return node;
+}
+
+Piece slice(const Piece& piece, std::size_t from, std::size_t length)
+{
+    const std::size_t start = piece.start + from;
+    // Count the smaller side; the other is the difference
+    std::size_t lineFeeds;
+    if (length * 2 <= piece.length)
+        lineFeeds = piece.block->lineFeeds(start, length);
+    else
+        lineFeeds = piece.lineFeeds - piece.block->lineFeeds(piece.start, from) -
+                    piece.block->lineFeeds(start + length, piece.length - from - length);
+    return {piece.block, start, length, lineFeeds};
+}
+
+/** Splits [node] into the bytes before [offset] and the rest, cutting a piece in two if the offset falls inside it */
+std::pair<PieceRef, PieceRef> split(const PieceRef& node, std::size_t offset)
+{
+    if (!node)
         return {};
-    const auto it = std::upper_bound(lengthBefore_.begin(), lengthBefore_.end() - 1, offset);
-    const std::size_t i = std::size_t(it - lengthBefore_.begin()) - 1;
-    return pieces_[i].substr(offset - lengthBefore_[i]);
-}
-
-TextBuffer::TextBuffer(std::string text)
-{
-    auto original = std::make_shared<detail::TextBlock>();
-    original->text = std::move(text);
-    for (std::size_t i = 0; i < original->text.size(); ++i)
-        if (original->text[i] == '\n')
-            original->lineStarts.push_back(i + 1);
-    blocks_.push_back(std::move(original));
-    if (!blocks_[0]->text.empty())
-        pieces_.push_back(makePiece(0, 0, blocks_[0]->text.size()));
-}
-
-TextBuffer::Piece TextBuffer::makePiece(std::uint32_t block, std::size_t start, std::size_t length) const
-{
-    return {block, start, length, blocks_[block]->lineFeeds(start, length)};
-}
-
-std::pair<std::uint32_t, std::size_t> TextBuffer::store(std::string_view text)
-{
-    detail::TextBlock* last = blocks_.size() > 1 ? blocks_.back().get() : nullptr;
-    // Appending must never reallocate a block: snapshots point into it
-    if (!last || last->text.capacity() - last->text.size() < text.size()) {
-        auto block = std::make_shared<detail::TextBlock>();
-        block->text.reserve(std::max(blockSize, text.size()));
-        blocks_.push_back(std::move(block));
-        last = blocks_.back().get();
+    if (offset == 0)
+        return {nullptr, node};
+    if (offset >= node->length)
+        return {node, nullptr};
+    const std::size_t left = lengthOf(node->left);
+    const Piece& piece = node->piece;
+    if (offset <= left) {
+        auto [a, b] = split(node->left, offset);
+        return {std::move(a), make(std::move(b), node->right, piece, node->priority)};
     }
-    const std::size_t start = last->text.size();
-    last->append(text);
-    return {std::uint32_t(blocks_.size() - 1), start};
-}
-
-TextSnapshot TextBuffer::snapshot() const
-{
-    index();
-    TextSnapshot snapshot;
-    snapshot.pieces_.reserve(pieces_.size());
-    for (const Piece& piece : pieces_)
-        snapshot.pieces_.push_back(std::string_view(blocks_[piece.block]->text.data() + piece.start, piece.length));
-    snapshot.lengthBefore_ = lengthBefore_;
-    snapshot.keep_.assign(blocks_.begin(), blocks_.end());
-    snapshot.version_ = version_;
-    return snapshot;
-}
-
-void TextBuffer::index() const
-{
-    if (!dirty_)
-        return;
-    lengthBefore_.resize(pieces_.size() + 1);
-    lineFeedsBefore_.resize(pieces_.size() + 1);
-    lengthBefore_[0] = 0;
-    lineFeedsBefore_[0] = 0;
-    for (std::size_t i = 0; i < pieces_.size(); ++i) {
-        lengthBefore_[i + 1] = lengthBefore_[i] + pieces_[i].length;
-        lineFeedsBefore_[i + 1] = lineFeedsBefore_[i] + pieces_[i].lineFeeds;
+    if (offset >= left + piece.length) {
+        auto [a, b] = split(node->right, offset - left - piece.length);
+        return {make(node->left, std::move(a), piece, node->priority), std::move(b)};
     }
-    dirty_ = false;
+    const std::size_t within = offset - left;
+    const Piece head = slice(piece, 0, within);
+    const Piece tail{piece.block, piece.start + within, piece.length - within, piece.lineFeeds - head.lineFeeds};
+    return {make(node->left, nullptr, head, node->priority), make(nullptr, node->right, tail, node->priority)};
 }
 
-std::size_t TextBuffer::length() const
+PieceRef merge(const PieceRef& a, const PieceRef& b)
 {
-    index();
-    return lengthBefore_.back();
+    if (!a)
+        return b;
+    if (!b)
+        return a;
+    if (a->priority > b->priority)
+        return make(a->left, merge(a->right, b), a->piece, a->priority);
+    return make(merge(a, b->left), b->right, b->piece, b->priority);
 }
 
-std::size_t TextBuffer::lineCount() const
+const Piece* rightmost(const PieceRef& node)
 {
-    index();
-    return lineFeedsBefore_.back() + 1;
+    const PieceNode* at = node.get();
+    if (!at)
+        return nullptr;
+    while (at->right)
+        at = at->right.get();
+    return &at->piece;
 }
 
-std::size_t TextBuffer::pieceAt(std::size_t offset) const
+/** [node] with its last piece replaced */
+PieceRef replaceRightmost(const PieceRef& node, const Piece& piece)
 {
-    index();
-    // The last piece whose start is at or before offset
-    const auto it = std::upper_bound(lengthBefore_.begin(), lengthBefore_.end() - 1, offset);
-    const std::size_t i = std::size_t(it - lengthBefore_.begin()) - 1;
-    return offset >= lengthBefore_.back() ? pieces_.size() : i;
+    if (!node->right)
+        return make(node->left, nullptr, piece, node->priority);
+    return make(node->left, replaceRightmost(node->right, piece), node->piece, node->priority);
 }
 
-std::size_t TextBuffer::lineStart(std::size_t line) const
+/** The piece holding [offset] (< length), with the offset its piece starts at and the line breaks before it */
+struct Found {
+    const Piece* piece;
+    std::size_t start;
+    std::size_t lineFeedsBefore;
+};
+
+Found findOffset(const PieceRef& root, std::size_t offset)
+{
+    const PieceNode* at = root.get();
+    std::size_t start = 0, lineFeeds = 0;
+    while (at) {
+        const std::size_t left = lengthOf(at->left);
+        if (offset < left) {
+            at = at->left.get();
+            continue;
+        }
+        if (offset < left + at->piece.length)
+            return {&at->piece, start + left, lineFeeds + lineFeedsOf(at->left)};
+        offset -= left + at->piece.length;
+        start += left + at->piece.length;
+        lineFeeds += lineFeedsOf(at->left) + at->piece.lineFeeds;
+        at = at->right.get();
+    }
+    return {nullptr, start, lineFeeds};
+}
+
+} // namespace
+
+// --- Reading ---
+
+TextSnapshot::TextSnapshot() = default;
+
+std::size_t TextSnapshot::length() const { return lengthOf(root_); }
+
+std::size_t TextSnapshot::lineCount() const { return lineFeedsOf(root_) + 1; }
+
+std::size_t TextSnapshot::pieceCount() const { return countOf(root_); }
+
+std::size_t TextSnapshot::lineStart(std::size_t line) const
 {
     if (line == 0)
         return 0;
-    index();
-    if (line > lineFeedsBefore_.back())
+    if (line > lineFeedsOf(root_))
         return length();
-    // The first piece in which the line-th '\n' falls
-    const auto it = std::lower_bound(lineFeedsBefore_.begin() + 1, lineFeedsBefore_.end(), line);
-    const std::size_t i = std::size_t(it - lineFeedsBefore_.begin()) - 1;
-    const Piece& piece = pieces_[i];
-    const detail::TextBlock& buffer = *blocks_[piece.block];
-    const std::size_t nth = line - lineFeedsBefore_[i]; // 1-based, within this piece
-    const auto first = std::upper_bound(buffer.lineStarts.begin(), buffer.lineStarts.end(), piece.start);
-    const std::size_t after = *(first + std::ptrdiff_t(nth - 1));
-    return lengthBefore_[i] + (after - piece.start);
+    // Find the line-th '\n'
+    const PieceNode* at = root_.get();
+    std::size_t nth = line, offset = 0;
+    while (at) {
+        const std::size_t leftFeeds = lineFeedsOf(at->left);
+        if (nth <= leftFeeds) {
+            at = at->left.get();
+            continue;
+        }
+        nth -= leftFeeds;
+        offset += lengthOf(at->left);
+        const Piece& piece = at->piece;
+        if (nth <= piece.lineFeeds)
+            return offset + piece.block->afterLineFeed(piece.start, piece.length, nth) - piece.start;
+        nth -= piece.lineFeeds;
+        offset += piece.length;
+        at = at->right.get();
+    }
+    return length();
 }
 
-std::size_t TextBuffer::lineEnd(std::size_t line) const
+std::size_t TextSnapshot::lineEnd(std::size_t line) const
 {
+    const std::size_t start = lineStart(line);
     std::size_t end = line + 1 < lineCount() ? lineStart(line + 1) - 1 : length();
-    if (end > lineStart(line) && chunkAt(end - 1).front() == '\r')
+    if (end > start && at(end - 1) == '\r')
         --end;
     return end;
 }
 
-std::string TextBuffer::lineText(std::size_t line) const
+std::string TextSnapshot::lineText(std::size_t line) const
 {
     const std::size_t start = lineStart(line);
     return text(start, lineEnd(line) - start);
 }
 
-std::size_t TextBuffer::lineOf(std::size_t offset) const
+std::size_t TextSnapshot::lineOf(std::size_t offset) const
 {
-    index();
-    offset = std::min(offset, length());
-    const std::size_t i = pieceAt(offset);
-    if (i == pieces_.size())
-        return lineFeedsBefore_.back();
-    const Piece& piece = pieces_[i];
-    return lineFeedsBefore_[i] + blocks_[piece.block]->lineFeeds(piece.start, offset - lengthBefore_[i]);
+    if (offset >= length())
+        return lineFeedsOf(root_);
+    const Found found = findOffset(root_, offset);
+    const Piece& piece = *found.piece;
+    return found.lineFeedsBefore + piece.block->lineFeeds(piece.start, offset - found.start);
 }
 
-std::string_view TextBuffer::chunkAt(std::size_t offset) const
+std::string_view TextSnapshot::chunkAt(std::size_t offset) const
 {
-    const std::size_t i = pieceAt(offset);
-    if (i == pieces_.size())
+    if (offset >= length())
         return {};
-    const Piece& piece = pieces_[i];
-    const std::size_t into = offset - lengthBefore_[i];
-    return std::string_view(blocks_[piece.block]->text).substr(piece.start + into, piece.length - into);
+    const Found found = findOffset(root_, offset);
+    const Piece& piece = *found.piece;
+    const std::size_t into = offset - found.start;
+    return {piece.block->data + piece.start + into, piece.length - into};
 }
 
-std::string TextBuffer::text(std::size_t offset, std::size_t count) const
+char TextSnapshot::at(std::size_t offset) const
+{
+    const std::string_view chunk = chunkAt(offset);
+    return chunk.empty() ? '\0' : chunk.front();
+}
+
+std::string TextSnapshot::text(std::size_t offset, std::size_t count) const
 {
     std::string out;
-    const std::size_t end = std::min(offset + count, length());
+    const std::size_t end = offset + std::min(count, length() - std::min(offset, length()));
     out.reserve(end > offset ? end - offset : 0);
     while (offset < end) {
         std::string_view chunk = chunkAt(offset);
@@ -183,42 +279,73 @@ std::string TextBuffer::text(std::size_t offset, std::size_t count) const
     return out;
 }
 
-std::size_t TextBuffer::splitAt(std::size_t offset)
+// --- Editing ---
+
+TextBuffer::TextBuffer(std::string text)
 {
-    const std::size_t i = pieceAt(offset);
-    if (i == pieces_.size() || lengthBefore_[i] == offset)
-        return i;
-    const Piece piece = pieces_[i];
-    const std::size_t left = offset - lengthBefore_[i];
-    pieces_[i] = makePiece(piece.block, piece.start, left);
-    pieces_.insert(pieces_.begin() + std::ptrdiff_t(i + 1),
-                   makePiece(piece.block, piece.start + left, piece.length - left));
-    dirty_ = true;
-    return i + 1;
+    auto original = detail::TextBlock::frozen(std::move(text));
+    if (!original->storage.empty()) {
+        const Piece piece{original.get(), 0, original->storage.size(), original->lineStarts.size()};
+        root_ = make(nullptr, nullptr, piece, nextPriority());
+    }
+    blocks_.push_back(std::move(original));
+}
+
+std::uint32_t TextBuffer::nextPriority()
+{
+    // xorshift32: the treap only needs priorities that look random
+    seed_ ^= seed_ << 13;
+    seed_ ^= seed_ >> 17;
+    seed_ ^= seed_ << 5;
+    return seed_;
+}
+
+void TextBuffer::insertPiece(std::size_t offset, std::string_view text)
+{
+    offset = std::min(offset, length());
+    auto [before, after] = split(root_, offset);
+
+    // Store the text: append to the current growable block, or give a big paste a block of its own
+    detail::TextBlock* block = nullptr;
+    std::size_t start = 0;
+    if (text.size() > blockSize) {
+        auto frozen = detail::TextBlock::frozen(std::string(text));
+        block = frozen.get();
+        blocks_.push_back(std::move(frozen));
+        const Piece piece{block, 0, text.size(), block->lineStarts.size()};
+        root_ = merge(merge(before, make(nullptr, nullptr, piece, nextPriority())), after);
+        return;
+    }
+    if (blocks_.back()->isFrozen || blocks_.back()->room() < text.size())
+        blocks_.push_back(detail::TextBlock::growable(blockSize));
+    block = blocks_.back().get();
+    start = block->storage.size();
+    block->storage.append(text);
+    const std::size_t lineFeeds = block->lineFeeds(start, text.size());
+
+    // Typing: the piece just before ends where this text starts in the same block, so it just grows
+    if (const Piece* last = rightmost(before); last && last->block == block && last->start + last->length == start) {
+        const Piece grown{block, last->start, last->length + text.size(), last->lineFeeds + lineFeeds};
+        root_ = merge(replaceRightmost(before, grown), after);
+        return;
+    }
+    const Piece piece{block, start, text.size(), lineFeeds};
+    root_ = merge(merge(before, make(nullptr, nullptr, piece, nextPriority())), after);
+}
+
+void TextBuffer::erasePieces(std::size_t offset, std::size_t count)
+{
+    auto [before, rest] = split(root_, offset);
+    auto [gone, after] = split(rest, count);
+    root_ = merge(before, after);
 }
 
 void TextBuffer::insert(std::size_t offset, std::string_view text)
 {
     if (text.empty())
         return;
-    offset = std::min(offset, length());
-    const auto [block, start] = store(text);
+    insertPiece(offset, text);
     ++version_;
-
-    // Typing: the piece just before the caret ends where its block ended, so it just grows
-    if (offset > 0) {
-        const std::size_t before = pieceAt(offset - 1);
-        Piece& piece = pieces_[before];
-        if (piece.block == block && lengthBefore_[before] + piece.length == offset && piece.start + piece.length == start) {
-            piece.length += text.size();
-            piece.lineFeeds = blocks_[block]->lineFeeds(piece.start, piece.length);
-            dirty_ = true;
-            return;
-        }
-    }
-    const std::size_t at = splitAt(offset);
-    pieces_.insert(pieces_.begin() + std::ptrdiff_t(at), makePiece(block, start, text.size()));
-    dirty_ = true;
 }
 
 void TextBuffer::erase(std::size_t offset, std::size_t count)
@@ -226,10 +353,19 @@ void TextBuffer::erase(std::size_t offset, std::size_t count)
     const std::size_t end = std::min(offset + count, length());
     if (offset >= end)
         return;
-    const std::size_t first = splitAt(offset);
-    const std::size_t last = splitAt(end);
-    pieces_.erase(pieces_.begin() + std::ptrdiff_t(first), pieces_.begin() + std::ptrdiff_t(last));
-    dirty_ = true;
+    erasePieces(offset, end - offset);
+    ++version_;
+}
+
+void TextBuffer::replace(std::size_t offset, std::size_t count, std::string_view text)
+{
+    const std::size_t end = std::min(offset + count, length());
+    if (offset >= end && text.empty())
+        return;
+    if (offset < end)
+        erasePieces(offset, end - offset);
+    if (!text.empty())
+        insertPiece(offset, text);
     ++version_;
 }
 

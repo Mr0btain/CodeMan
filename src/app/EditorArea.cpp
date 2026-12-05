@@ -1,5 +1,11 @@
 #include "EditorArea.hpp"
 
+#include "ext/Packs.hpp"
+
+#include "FileIcons.hpp"
+
+#include "project/FileTree.hpp"
+
 #include "core/TextFile.hpp"
 #include "syntax/Syntax.hpp"
 #include "ui/Listen.hpp"
@@ -19,15 +25,42 @@ namespace fs = std::filesystem;
 
 std::string languageOf(const fs::path& path)
 {
+    // Packs first; the table below names files no pack covers yet, for the status bar
+    if (const LanguageDef* def = packRegistry().forFile(path))
+        return def->name;
     std::string extension = path.extension().string();
     for (char& c : extension)
         c = char(std::tolower(static_cast<unsigned char>(c)));
+    const std::string name = path.filename().string();
     static const char* const cpp[] = {".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++",
                                       ".inl", ".ipp", ".tpp", ".ino", ".cu", ".cuh", ".m", ".mm"};
     for (const char* e : cpp)
         if (extension == e)
             return "C++";
+    if (name == "CMakeLists.txt" || extension == ".cmake")
+        return "CMake";
+    struct Known {
+        const char* extension;
+        const char* language;
+    };
+    static const Known known[] = {
+        {".java", "Java"},     {".kt", "Kotlin"},     {".kts", "Kotlin"},      {".py", "Python"},
+        {".js", "JavaScript"}, {".mjs", "JavaScript"}, {".ts", "TypeScript"}, {".rs", "Rust"},
+        {".go", "Go"},         {".cs", "C#"},         {".json", "JSON"},       {".jsonc", "JSON"},
+        {".md", "Markdown"},   {".sh", "Shell"},      {".bash", "Shell"},      {".yml", "YAML"},
+        {".yaml", "YAML"},     {".toml", "TOML"},     {".xml", "XML"},         {".html", "HTML"},
+    };
+    for (const Known& k : known)
+        if (extension == k.extension)
+            return k.language;
     return "Plain text";
+}
+
+LanguageConfig configFor(const fs::path& path, const std::string& language)
+{
+    if (const LanguageDef* def = packRegistry().forFile(path))
+        return def->config;
+    return languageConfigFor(language);
 }
 
 namespace {
@@ -75,9 +108,11 @@ EditorArea::Group& EditorArea::addGroup()
                 setSplitRatio(x / width);
         });
     }
-    g->root = addDiv(host_, "cm-group");
+    g->root = addDiv(host_, "cm-group cm-island");
     g->strip = addDiv(g->root, "cm-tab-strip");
     g->stack = addDiv(g->root, "cm-editor-stack");
+    g->find = std::make_unique<FindBar>(app_, g->root, g->stack);
+    g->find->onMessage = [this](const std::string& text) { message(text); };
     g->empty = addDiv(g->stack, "cm-editor-empty");
     groups_.push_back(std::move(group));
     renderEmpty(*g);
@@ -198,8 +233,10 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
     t->path = path;
     t->bom = file.bom;
     t->crlf = file.crlf;
+    t->encoding = file.encoding;
     t->language = languageOf(path);
     t->modified = modifiedTime(path);
+    t->largeFile = file.size > settings_.largeFileBytes;
 
     Rml::ElementPtr element = host_->GetOwnerDocument()->CreateElement("cm-editor");
     element->SetClassNames("tm-numeric cm-hidden");
@@ -208,28 +245,34 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
         message("The editor isn't registered");
         return nullptr;
     }
-    applyTo(*t);
     t->editor->setLineEnding(file.crlf ? "\r\n" : "\n");
+    t->editor->setLanguage(configFor(path, t->language));
     t->editor->setText(std::move(file.text));
-    t->savedVersion = t->editor->buffer().version();
-
-    if (t->language == "C++") {
-        if (auto syntax = Syntax::create(cppLanguage())) {
-            EditorElement* editor = t->editor;
-            syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
-                                    [this, editor] {
-                                        editor->invalidateLines();
-                                        app_.requestRedraw();
-                                    });
-            editor->setSyntax(std::move(syntax));
-        }
-    }
+    applyTo(*t);
+    t->editor->setReadOnly(file.size > settings_.readOnlyBytes);
+    t->savedState = t->editor->model().stateId();
+    startSyntax(*t);
+    if (t->largeFile)
+        message(path.filename().string() + " is large: highlighting and soft wrap are off" +
+                (t->editor->readOnly() ? ", and it's read-only" : ""));
 
     t->editor->onChange([this, t] {
+        lastEdit_ = std::chrono::steady_clock::now();
         if (t->dirty() != t->shownDirty)
             renderTab(*t);
+        int g = 0, i = 0;
+        locate(t, g, i);
+        if (g >= 0)
+            groups_[std::size_t(g)]->find->refresh();
         stateChanged();
     });
+    t->editor->onCaretMove([this] { stateChanged(); });
+    t->editor->onTextChange([this, t](const TextChange& change) {
+        if (onTextChange)
+            onTextChange(*t, change);
+    });
+    t->editor->onModifierClick([this, t](std::size_t offset) { return onModifierClick && onModifierClick(*t, offset); });
+    t->editor->onShortcut([this](Rml::Event& event) { return onShortcut && onShortcut(event); });
     listen(t->editor, Rml::EventId::Focus, [this, t](Rml::Event&) {
         int g = 0, i = 0;
         locate(t, g, i);
@@ -239,9 +282,6 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
             stateChanged();
         }
     });
-    // The caret moved: the status bar shows where
-    listen(t->editor, Rml::EventId::Keyup, [this](Rml::Event&) { stateChanged(); });
-    listen(t->editor, Rml::EventId::Mouseup, [this](Rml::Event&) { stateChanged(); });
 
     t->tab = addDiv(group.strip, "cm-tab");
     listen(t->tab, Rml::EventId::Mousedown, [this, t](Rml::Event& event) {
@@ -274,6 +314,8 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
 
     group.tabs.push_back(std::move(tab));
     renderTabs();
+    if (onTabOpened)
+        onTabOpened(*t);
     if (onOpened)
         onOpened(path);
     activate(groupIndex, int(group.tabs.size()) - 1, focus);
@@ -286,7 +328,41 @@ void EditorArea::applyTo(EditorTab& tab)
         tab.editor->setColors(colors_);
     tab.editor->setTabSize(settings_.tabSize);
     tab.editor->setInsertSpaces(settings_.insertSpaces);
+    bool wrap = settings_.softWrap;
+    for (const std::string& pattern : settings_.softWrapFiles)
+        wrap = wrap || globMatch(pattern, tab.path.filename().string());
+    tab.editor->setSoftWrap(wrap && !tab.largeFile);
 }
+
+void EditorArea::startSyntax(EditorTab& tab)
+{
+    tab.editor->setSyntax(nullptr);
+    tab.editor->setFoldRegions({});
+    const LanguageDef* def = packRegistry().forFile(tab.path);
+    if (!def || !def->spec.language || tab.largeFile)
+        return;
+    if (auto syntax = Syntax::create(def->spec)) {
+        EditorTab* t = &tab;
+        EditorElement* editor = tab.editor;
+        syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
+                                [this, t, editor] {
+                                    editor->invalidateLines();
+                                    if (const Syntax* s = editor->syntax())
+                                        editor->setFoldRegions(s->folds());
+                                    if (onSyntaxUpdated)
+                                        onSyntaxUpdated(*t);
+                                    app_.requestRedraw();
+                                });
+        editor->setSyntax(std::move(syntax));
+    }
+}
+
+void EditorArea::attachFind(Group& group)
+{
+    group.find->attach(group.active >= 0 ? group.tabs[std::size_t(group.active)]->editor : nullptr);
+}
+
+FindBar& EditorArea::findBar() { return *groups_[std::size_t(activeGroup_)]->find; }
 
 void EditorArea::renderTab(EditorTab& tab)
 {
@@ -299,6 +375,8 @@ void EditorArea::renderTab(EditorTab& tab)
                 where = tab.path.parent_path().filename().string();
     tab.shownDirty = tab.dirty();
     std::string rml;
+    const FileIcon icon = fileIcon(tab.path);
+    rml += "<svg class=\"cm-tab-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
     if (tab.shownDirty)
         rml += "<span class=\"cm-dirty-dot\"/>";
     rml += "<span class=\"tm-label cm-tab-name\">" + escapeRml(name) + "</span>";
@@ -331,6 +409,7 @@ void EditorArea::activate(int groupIndex, int index, bool focus)
         group.tabs[i]->editor->SetClass("cm-hidden", int(i) != index);
     group.active = index;
     activeGroup_ = groupIndex;
+    attachFind(group);
     renderTabs();
     if (focus)
         group.tabs[std::size_t(index)]->editor->focusEditor();
@@ -347,11 +426,13 @@ bool EditorArea::save(EditorTab& tab)
 {
     if (!tab.dirty())
         return true;
-    if (!writeTextFile(tab.path, tab.editor->buffer().text(), tab.bom)) {
-        message("Couldn't save " + tab.path.filename().string());
+    std::string error;
+    if (!writeTextFile(tab.path, tab.editor->buffer().text(), tab.bom, tab.encoding, &error)) {
+        message("Couldn't save " + tab.path.filename().string() + ": " + error);
         return false;
     }
-    tab.savedVersion = tab.editor->buffer().version();
+    tab.savedState = tab.editor->model().stateId();
+    tab.editor->model().breakUndoGroup();
     tab.modified = modifiedTime(tab.path);
     renderTab(tab);
     stateChanged();
@@ -386,6 +467,10 @@ void EditorArea::close(int groupIndex, int index)
         return;
     EditorTab& tab = *group.tabs[std::size_t(index)];
     save(tab);
+    if (onTabClosing)
+        onTabClosing(tab);
+    if (index == group.active)
+        group.find->attach(nullptr);
     group.strip->RemoveChild(tab.tab);
     group.stack->RemoveChild(tab.editor);
     group.tabs.erase(group.tabs.begin() + index);
@@ -399,10 +484,12 @@ void EditorArea::close(int groupIndex, int index)
     }
     // IntelliJ goes to the tab on the left
     group.active = group.tabs.empty() ? -1 : std::max(0, std::min(index, int(group.tabs.size())) - (index > 0 ? 1 : 0));
-    if (group.active >= 0)
+    if (group.active >= 0) {
         activate(groupIndex, group.active);
-    else
+    } else {
+        group.find->close(false);
         renderTabs();
+    }
     stateChanged();
 }
 
@@ -448,6 +535,7 @@ void EditorArea::splitRight()
 
     // Move the tab and its editor (with its text, undo and colors) to the other group
     const int index = source.active;
+    source.find->attach(nullptr);
     std::unique_ptr<EditorTab> moving = std::move(source.tabs[std::size_t(index)]);
     source.tabs.erase(source.tabs.begin() + index);
     Rml::ElementPtr editor = source.stack->RemoveChild(moving->editor);
@@ -459,6 +547,7 @@ void EditorArea::splitRight()
     if (source.active >= 0)
         for (std::size_t i = 0; i < source.tabs.size(); ++i)
             source.tabs[i]->editor->SetClass("cm-hidden", int(i) != source.active);
+    attachFind(source);
 
     if (source.tabs.empty() && groups_.size() > 1) {
         removeGroup(from);
@@ -475,6 +564,8 @@ void EditorArea::unsplit()
     EditorTab* keep = active();
     Group& source = *groups_[1];
     Group& target = *groups_[0];
+    source.find->attach(nullptr);
+    target.find->attach(nullptr);
     for (auto& tab : source.tabs) {
         target.stack->AppendChild(source.stack->RemoveChild(tab->editor));
         target.strip->AppendChild(source.strip->RemoveChild(tab->tab));
@@ -500,35 +591,109 @@ void EditorArea::checkDisk(const fs::path& path)
         return;
     tab->modified = modified;
     if (tab->dirty()) {
-        message(tab->path.filename().string() + " changed on disk; your changes here are kept");
+        if (onConflict)
+            onConflict(*tab);
+        else
+            message(tab->path.filename().string() + " changed on disk; your changes here are kept");
         return;
     }
-    TextFile file = readTextFile(tab->path);
-    if (!file.ok || file.binary)
-        return;
-    if (file.text == tab->editor->buffer().text())
-        return;
-    EditorElement* editor = tab->editor;
-    const std::size_t caret = std::min(editor->caret(), file.text.size());
-    const float scroll = editor->scrollY();
-    std::unique_ptr<Syntax> syntax;
-    if (tab->language == "C++")
-        syntax = Syntax::create(cppLanguage());
-    editor->setSyntax(nullptr);
-    editor->setText(std::move(file.text));
-    if (syntax) {
-        syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
-                                [this, editor] {
-                                    editor->invalidateLines();
-                                    app_.requestRedraw();
-                                });
-        editor->setSyntax(std::move(syntax));
+    reload(*tab);
+}
+
+bool EditorArea::reload(EditorTab& tab, std::optional<Encoding> encoding)
+{
+    TextFile file = readTextFile(tab.path, std::size_t(-1) >> 1, encoding);
+    if (!file.ok || file.binary) {
+        message(file.ok ? tab.path.filename().string() + " is binary now" : file.error);
+        return false;
     }
-    editor->setCaret(caret);
-    editor->scrollTo(scroll);
-    tab->savedVersion = editor->buffer().version();
-    tab->bom = file.bom;
-    renderTab(*tab);
+    EditorElement* editor = tab.editor;
+    tab.modified = modifiedTime(tab.path);
+    tab.bom = file.bom;
+    tab.crlf = file.crlf;
+    editor->setLineEnding(file.crlf ? "\r\n" : "\n");
+    const bool reinterpret = encoding && *encoding != tab.encoding;
+    tab.encoding = file.encoding;
+    if (file.text != editor->buffer().text()) {
+        const std::size_t caret = std::min(editor->caret(), file.text.size());
+        const float scroll = editor->scrollY();
+        if (!reinterpret && file.text.size() < (8u << 20)) {
+            // As an edit, so undo can bring back what was there
+            EditModel& model = editor->model();
+            const bool wasReadOnly = model.readOnly;
+            model.readOnly = false;
+            model.breakUndoGroup();
+            model.apply({{0, editor->buffer().length(), file.text}}, {Selection::at(caret)});
+            model.breakUndoGroup();
+            model.readOnly = wasReadOnly;
+        } else {
+            editor->setText(std::move(file.text));
+            startSyntax(tab);
+            editor->setCaret(caret);
+            if (onTextReset)
+                onTextReset(tab);
+        }
+        editor->scrollTo(scroll);
+    }
+    tab.savedState = editor->model().stateId();
+    renderTab(tab);
+    stateChanged();
+    return true;
+}
+
+bool EditorArea::convertEncoding(EditorTab& tab, Encoding encoding)
+{
+    const Encoding was = tab.encoding;
+    const bool wasBom = tab.bom;
+    tab.encoding = encoding;
+    // UTF-16 always gets its byte order mark; UTF-8 keeps whatever it had
+    tab.bom = encoding == Encoding::Utf16LE || encoding == Encoding::Utf16BE || (encoding == Encoding::Utf8 && wasBom);
+    std::string error;
+    if (!writeTextFile(tab.path, tab.editor->buffer().text(), tab.bom, tab.encoding, &error)) {
+        tab.encoding = was;
+        tab.bom = wasBom;
+        message("Couldn't convert to " + encodingName(encoding) + ": " + error);
+        return false;
+    }
+    tab.savedState = tab.editor->model().stateId();
+    tab.modified = modifiedTime(tab.path);
+    renderTab(tab);
+    stateChanged();
+    message("Saved " + tab.path.filename().string() + " as " + encodingName(encoding));
+    return true;
+}
+
+void EditorArea::setLineEnding(EditorTab& tab, bool crlf)
+{
+    const std::string text = tab.editor->buffer().text();
+    std::string converted;
+    converted.reserve(text.size() + text.size() / 16);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n')
+            continue;
+        if (text[i] == '\n' && crlf)
+            converted += '\r';
+        converted += text[i];
+    }
+    tab.crlf = crlf;
+    tab.editor->setLineEnding(crlf ? "\r\n" : "\n");
+    if (converted != text) {
+        const std::size_t line = tab.editor->caretLine();
+        tab.editor->run([&](EditModel& m) { m.apply({{0, text.size(), converted}}, {Selection::at(0)}); });
+        tab.editor->setCaret(tab.editor->buffer().lineStart(line));
+    }
+    stateChanged();
+}
+
+void EditorArea::setSoftWrap(EditorTab& tab, bool wrap)
+{
+    tab.editor->setSoftWrap(wrap && !tab.largeFile);
+    stateChanged();
+}
+
+void EditorArea::setReadOnly(EditorTab& tab, bool readOnly)
+{
+    tab.editor->setReadOnly(readOnly);
     stateChanged();
 }
 
@@ -538,8 +703,16 @@ void EditorArea::renamed(const fs::path& from, const fs::path& to)
     for (auto& group : groups_)
         for (auto& tab : group->tabs)
             if (isUnder(tab->path, a)) {
+                const fs::path old = tab->path;
                 tab->path = (b / tab->path.lexically_relative(a)).lexically_normal();
+                const std::string before = tab->language;
                 tab->language = languageOf(tab->path);
+                if (tab->language != before) {
+                    tab->editor->setLanguage(configFor(tab->path, tab->language));
+                    startSyntax(*tab);
+                }
+                if (onTabRenamed)
+                    onTabRenamed(*tab, old);
             }
     renderTabs();
     stateChanged();
@@ -552,7 +725,7 @@ void EditorArea::deleted(const fs::path& path)
         for (int i = int(groups_[std::size_t(g)]->tabs.size()) - 1; i >= 0; --i) {
             EditorTab& tab = *groups_[std::size_t(g)]->tabs[std::size_t(i)];
             if (isUnder(tab.path, target)) {
-                tab.savedVersion = tab.editor->buffer().version(); // nothing to save: it's gone
+                tab.savedState = tab.editor->model().stateId(); // nothing to save: it's gone
                 close(g, i);
             }
         }

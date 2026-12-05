@@ -1,0 +1,150 @@
+#pragma once
+
+// The language servers for the open project. Packs name the servers and the languages they serve (clangd for C++).
+// A server starts when the first file it serves opens. The open tabs are kept in sync with it: open, each change,
+// save and close. It reports diagnostics, progress, and when it stops, and it can be restarted.
+//
+// Everything here runs on the UI thread: the clients' handlers post their work to it.
+
+#include "lsp/LspClient.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace tmui {
+class App;
+} // namespace tmui
+
+namespace cm {
+
+struct EditorTab;
+struct LanguageServerDef;
+struct TextChange;
+class Settings;
+
+class LanguageServers {
+public:
+    enum class State { Missing, Downloading, Starting, Ready, Stopped, Crashed };
+
+    struct Status {
+        std::string id;
+        std::string name;
+        State state = State::Stopped;
+        /** The program, or what to do when it's missing */
+        std::string detail;
+        /** Its current work ("Indexing 40%"), or empty */
+        std::string progress;
+        int openFiles = 0;
+        /** What it was started with */
+        std::vector<std::string> command;
+    };
+
+    LanguageServers(tmui::App& app, Settings& settings);
+    ~LanguageServers();
+
+    /** A project opened (or closed, with an empty path): every server stops */
+    void setRoot(const std::filesystem::path& root);
+
+    // Following the tabs
+    void opened(EditorTab& tab);
+    void closing(EditorTab& tab);
+    void renamed(EditorTab& tab, const std::filesystem::path& from);
+    void changed(EditorTab& tab, const TextChange& change);
+    void reset(EditorTab& tab);
+    void saved(EditorTab& tab);
+    /** Sends the changes gathered since the last flush; call once a frame (requests flush first themselves) */
+    void flush();
+
+    void restart(const std::string& id);
+    void stop(const std::string& id);
+    /**
+     * The folder with the build's compile_commands.json (empty: none). Servers that take one (the pack's
+     * compileCommandsArgument) restart with it when it changes
+     */
+    void setCompileCommandsDir(const std::filesystem::path& dir);
+    const std::filesystem::path& compileCommandsDir() const { return compileCommandsDir_; }
+
+    /** What [id]'s download is ("clangd 23.1.0 (118 MB)"), if it's missing and the pack has one for this platform */
+    std::string downloadable(const std::string& id) const;
+    /** Downloads [id]'s pinned build; once it's installed, the server starts. Only ever when asked */
+    void download(const std::string& id);
+    void cancelDownload(const std::string& id);
+    bool downloading(const std::string& id) const { return installs_.count(id) > 0; }
+
+    /** The ready client for [tab]'s language, or null */
+    LspClient* clientFor(const EditorTab& tab);
+    /** The id of the server for [tab]'s language ("clangd"), or empty */
+    std::string serverIdFor(const EditorTab& tab);
+    /** The server's client by id if it's ready, or null: for requests that aren't about one open tab */
+    LspClient* clientById(const std::string& id);
+    /** The tab's document URI as its server knows it */
+    static std::string uriOf(const EditorTab& tab);
+
+    std::vector<Status> statuses() const;
+    /** Diagnostics by file, from every server */
+    const std::map<std::filesystem::path, std::vector<Diagnostic>>& diagnostics() const { return diagnostics_; }
+    /** Whether a file's diagnostics count characters in UTF-8 (else UTF-16) */
+    bool utf8(const std::filesystem::path& file) const;
+
+    /** A file's diagnostics changed */
+    std::function<void(const std::filesystem::path& file)> onDiagnostics;
+    /** A server's state or progress changed */
+    std::function<void()> onStatus;
+    /** A server asks to change files (workspace/applyEdit); call [reply] once it's done. [utf8] is its encoding */
+    std::function<void(const nlohmann::json& edit, bool utf8, LspClient::ApplyReply reply)> onApplyEdit;
+    /** Something to tell the user */
+    std::function<void(const std::string&)> onMessage;
+
+private:
+    struct Document {
+        std::string uri;
+        std::string languageId;
+        std::vector<LspTextChange> pending;
+    };
+    struct Server {
+        const LanguageServerDef* def = nullptr;
+        std::unique_ptr<LspClient> client;
+        State state = State::Stopped;
+        std::string detail;
+        std::vector<std::string> command;
+        bool utf8 = false;
+        std::map<EditorTab*, Document> documents;
+        std::map<std::string, LspProgress> progress; // by token
+        int crashes = 0;
+        // Bumped on each start: handlers from an earlier process check it
+        int generation = 0;
+    };
+
+    Server* serverFor(const EditorTab& tab, bool create);
+    void start(Server& server);
+    void openDocument(Server& server, EditorTab& tab);
+    void clearDiagnostics(Server& server);
+    void status();
+
+    tmui::App& app_;
+    Settings& settings_;
+    std::filesystem::path root_;
+    std::filesystem::path compileCommandsDir_;
+    std::map<std::string, std::unique_ptr<Server>> servers_;
+    std::map<std::filesystem::path, std::vector<Diagnostic>> diagnostics_;
+    std::map<std::filesystem::path, std::string> diagnosticsServer_;
+    // Downloads under way, by server id. Apart from servers_: closing the project doesn't end them
+    struct Install {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
+        std::string progress;
+    };
+    std::map<std::string, Install> installs_;
+    void finishInstall(const std::string& id, bool ok, const std::string& program, const std::string& error);
+    std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+};
+
+} // namespace cm

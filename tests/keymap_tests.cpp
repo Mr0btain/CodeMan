@@ -28,8 +28,10 @@ TEST_CASE("the keymap finds commands, skips passive bindings and takes overrides
 {
     cm::Keymap keymap = cm::Keymap::defaults();
     CHECK(keymap.commandFor({KI_S, mod}) == "file.save");
-    CHECK(keymap.commandFor({KI_C, mod}).empty()); // passive: the editor copies
-    CHECK_FALSE(keymap.shortcutText("edit.copy").empty());
+    CHECK(keymap.commandFor({KI_C, mod}) == "edit.copy");
+    CHECK(keymap.commandFor({KI_TAB, 0}).empty()); // passive: only shown, the editor indents
+    CHECK(keymap.shortcutText("edit.indent") == "Tab");
+    CHECK(keymap.commandFor({KI_F, mod | KM_SHIFT}) == "find.inFiles");
     CHECK(keymap.commandFor({KI_N, mod | KM_SHIFT}) == "navigate.gotoFile");
 
     keymap.applyOverrides({{"file.save", "Alt+S"}, {"navigate.gotoFile", ""}});

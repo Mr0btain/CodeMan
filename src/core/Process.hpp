@@ -1,6 +1,7 @@
 #pragma once
 
-// A child process with its stdin and stdout as pipes, for language servers and debug adapters. stderr goes to ours.
+// A child process with its stdin and stdout as pipes, for language servers, debug adapters, CMake and builds. stderr
+// goes to ours, or into stdout for tools whose errors you read with their output.
 // POSIX (posix_spawn) on Linux and macOS, CreateProcess on Windows.
 
 #include <cstddef>
@@ -13,8 +14,12 @@ namespace cm {
 
 class Process {
 public:
-    /** Starts [argv][0] (looked up on PATH) in [workingDir]; null and logs why if it can't */
-    static std::unique_ptr<Process> start(const std::vector<std::string>& argv, const std::string& workingDir = {});
+    /**
+     * Starts [argv][0] (looked up on PATH) in [workingDir]; null and logs why if it can't. [mergeErrors] sends its
+     * stderr into the same pipe as its stdout
+     */
+    static std::unique_ptr<Process> start(const std::vector<std::string>& argv, const std::string& workingDir = {},
+                                          bool mergeErrors = false);
     ~Process();
 
     Process(const Process&) = delete;
@@ -28,6 +33,10 @@ public:
     void closeInput();
     /** Waits up to [timeoutMs] for it to exit, then kills it */
     void stop(int timeoutMs = 2000);
+    /** Waits for it to exit; its exit code, or -1 if a signal ended it */
+    int wait();
+    /** Kills it without waiting: for another thread that's in wait() or read() */
+    void terminate();
 
     struct Impl;
 

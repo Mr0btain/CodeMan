@@ -2,6 +2,21 @@
 add_executable(codeman
     main.cpp
     EditorArea.cpp
+    FindBar.cpp
+    FindInFilesView.cpp
+    Timers.cpp
+    ToolWindows.cpp
+    Annotations.cpp
+    CodeCompletion.cpp
+    CodeInsight.cpp
+    Refactoring.cpp
+    LanguageServers.cpp
+    ProblemsView.cpp
+    StructureView.cpp
+    HierarchyView.cpp
+    CMakeProjects.cpp
+    CMakeView.cpp
+    Tooltips.cpp
     ProjectView.cpp
     QuickOpen.cpp
     Workbench.cpp

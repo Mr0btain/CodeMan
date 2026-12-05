@@ -1,5 +1,7 @@
 #include "ProjectView.hpp"
 
+#include "FileIcons.hpp"
+
 #include "ui/Listen.hpp"
 
 #include <tmui/App.hpp>
@@ -41,7 +43,7 @@ std::string checkName(const std::string& name)
 
 ProjectView::ProjectView(tmui::App& app, Rml::Element* panel) : app_(app), panel_(panel)
 {
-    title_ = panel->GetElementById("project-title");
+    title_ = panel->GetElementById("project-title"); // optional
     list_ = tmui::LazyColumn(panel->GetElementById("project-tree"));
     Rml::Element* list = list_.element();
     listen(list, Rml::EventId::Keydown, [this](Rml::Event& event) {
@@ -58,7 +60,8 @@ void ProjectView::setRoot(const fs::path& root, Excludes excludes)
     tree_ = std::make_unique<FileTree>(root, std::move(excludes));
     selected_ = 0;
     selectedPath_ = tree_->root().path;
-    title_->SetInnerRML(escapeRml(tree_->root().name));
+    if (title_)
+        title_->SetInnerRML(escapeRml(tree_->root().name));
     update();
 }
 
@@ -109,8 +112,8 @@ void ProjectView::render(Rml::Element* row, std::size_t index)
                (node.expanded ? "chevron-down" : "chevron-right") + ".svg\"/>";
     else
         rml += "<span class=\"cm-tree-chevron\"/>";
-    rml += std::string("<svg class=\"cm-tree-icon") + (node.directory ? " cm-folder" : "") + "\" src=\"tm://icons/" +
-           (node.directory ? "folder" : "file-text") + ".svg\"/>";
+    const FileIcon icon = fileIcon(node.path, node.directory);
+    rml += "<svg class=\"cm-tree-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
     rml += "<span class=\"tm-body cm-tree-name\">" + escapeRml(node.name) + "</span>";
     rml += "</div>";
     row->SetInnerRML(rml);
@@ -161,6 +164,28 @@ void ProjectView::activate(int index)
 void ProjectView::focus()
 {
     list_.element()->Focus(true);
+}
+
+void ProjectView::collapseAll()
+{
+    if (!tree_)
+        return;
+    std::vector<FileTree::Node*> open;
+    for (FileTree::Node* node : tree_->rows())
+        if (node->directory && node->expanded && node != &tree_->root())
+            open.push_back(node);
+    // Deepest first, so closing a parent doesn't hide a child still to close
+    std::sort(open.begin(), open.end(), [](const FileTree::Node* a, const FileTree::Node* b) { return a->depth > b->depth; });
+    for (FileTree::Node* node : open)
+        tree_->setExpanded(*node, false);
+    // The selection may have been inside a closed folder: keep it on a visible row
+    const auto& rows = tree_->rows();
+    selected_ = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i)
+        if (rows[i]->path == selectedPath_)
+            selected_ = int(i);
+    selectedPath_ = rows.empty() ? std::filesystem::path() : rows[std::size_t(selected_)]->path;
+    update();
 }
 
 bool ProjectView::reveal(const fs::path& path)

@@ -109,7 +109,8 @@ std::wstring widen(const std::string& text)
 
 } // namespace
 
-std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir)
+std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
+                                       bool mergeErrors)
 {
     if (argv.empty())
         return nullptr;
@@ -138,7 +139,7 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
     startup.dwFlags = STARTF_USESTDHANDLES;
     startup.hStdInput = childIn;
     startup.hStdOutput = childOut;
-    startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    startup.hStdError = mergeErrors ? childOut : GetStdHandle(STD_ERROR_HANDLE);
 
     auto impl = std::make_unique<Impl>();
     const std::wstring dir = widen(workingDir);
@@ -191,6 +192,15 @@ void Process::stop(int timeoutMs)
         TerminateProcess(impl_->info.hProcess, 1);
 }
 
+void Process::terminate() { TerminateProcess(impl_->info.hProcess, 1); }
+
+int Process::wait()
+{
+    WaitForSingleObject(impl_->info.hProcess, INFINITE);
+    DWORD code = 0;
+    return GetExitCodeProcess(impl_->info.hProcess, &code) ? int(code) : -1;
+}
+
 #else
 
 struct Process::Impl {
@@ -198,6 +208,9 @@ struct Process::Impl {
     int input = -1;
     int output = -1;
     bool exited = false;
+    int exitCode = -1;
+
+    void record(int status) { exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1; }
 
     ~Impl()
     {
@@ -208,7 +221,8 @@ struct Process::Impl {
     }
 };
 
-std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir)
+std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
+                                       bool mergeErrors)
 {
     if (argv.empty())
         return nullptr;
@@ -230,6 +244,8 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, toChild[0], STDIN_FILENO);
     posix_spawn_file_actions_adddup2(&actions, fromChild[1], STDOUT_FILENO);
+    if (mergeErrors)
+        posix_spawn_file_actions_adddup2(&actions, fromChild[1], STDERR_FILENO);
     posix_spawn_file_actions_addclose(&actions, toChild[0]);
     posix_spawn_file_actions_addclose(&actions, fromChild[1]);
 
@@ -313,6 +329,7 @@ void Process::stop(int timeoutMs)
     while (std::chrono::steady_clock::now() < deadline) {
         if (waitpid(impl_->pid, &status, WNOHANG) == impl_->pid) {
             impl_->exited = true;
+            impl_->record(status);
             return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -320,6 +337,25 @@ void Process::stop(int timeoutMs)
     kill(impl_->pid, SIGKILL);
     waitpid(impl_->pid, &status, 0);
     impl_->exited = true;
+    impl_->record(status);
+}
+
+void Process::terminate()
+{
+    if (impl_->pid > 0 && !impl_->exited)
+        kill(impl_->pid, SIGKILL);
+}
+
+int Process::wait()
+{
+    if (impl_->exited || impl_->pid < 0)
+        return impl_->exitCode;
+    int status = 0;
+    while (waitpid(impl_->pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    impl_->exited = true;
+    impl_->record(status);
+    return impl_->exitCode;
 }
 
 #endif

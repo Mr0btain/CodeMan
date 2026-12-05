@@ -38,6 +38,8 @@ public:
     void refresh(const std::set<std::filesystem::path>& folders);
     void setExcludes(Excludes excludes);
     void focus();
+    /** Closes every folder but the project's own */
+    void collapseAll();
     /** The selected file or folder, or empty */
     std::filesystem::path selected() const;
 

@@ -51,6 +51,12 @@ struct Session {
     float projectWidth = 280; // dp
     float splitRatio = 0.5f;
     bool projectVisible = true;
+    // The tool windows' layout (ToolWindows::save); null in sessions from before Phase 2.5
+    nlohmann::json toolWindows;
+    // The CMake profile chosen, and whether the project is trusted to run its build scripts. Kept here, in CodeMan's
+    // data folder, so a project can't declare itself trusted
+    std::string cmakeProfile;
+    bool trusted = false;
 
     nlohmann::json toJson() const;
     static Session fromJson(const nlohmann::json& json);

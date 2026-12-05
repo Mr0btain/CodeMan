@@ -114,6 +114,14 @@ TEST_CASE("sessions and recent projects round trip")
     CHECK(loaded.activeGroup == 1);
     CHECK(loaded.projectWidth == 300);
     CHECK(cm::loadSession(dir.path / "missing.json").files.empty());
+    CHECK(loaded.toolWindows.is_null()); // none saved: the workbench falls back to projectWidth and projectVisible
+
+    // The tool-window layout is kept as it was given
+    session.toolWindows = {{"windows", {{"find", {{"dock", "right"}, {"order", 0}, {"bar", true}}}}},
+                           {"docks", {{"left", {{"active", "project"}, {"visible", true}, {"size", 333}}}}}};
+    REQUIRE(cm::saveSession(file, session));
+    const cm::Session withLayout = cm::loadSession(file);
+    CHECK(withLayout.toolWindows == session.toolWindows);
 
     cm::RecentProjects recent(dir.path / "recent.json");
     recent.opened(dir.path / "one");

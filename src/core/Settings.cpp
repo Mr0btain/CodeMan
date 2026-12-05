@@ -15,16 +15,33 @@ namespace {
 const char* const defaults = R"({
     // Colors: "bench", "copper" or "mono", dark or light
     "theme": { "palette": "bench", "dark": true },
+    "workbench": {
+        // Panels sit edge to edge, without the gaps and rounded corners
+        "compact": false,
+        // The main menu: "menuBar", "button" (one ☰ button) or "auto" (the button, but a menu bar on macOS)
+        "mainMenu": "auto"
+    },
     "editor": {
         // Spaces a tab stands for, and what the Tab key inserts
         "tabSize": 4,
-        "insertSpaces": true
+        "insertSpaces": true,
+        // Parameter names and deduced types from the language server, shown in the code (not while soft-wrapping)
+        "inlayHints": true,
+        // Colors from the language server where it knows more than the syntax: parameters, fields, macros, ...
+        "semanticHighlighting": true
     },
     "files": {
         // Folders and files left out of the project tree and Go to File. A name, or a pattern with * in it
         "exclude": [".git", ".svn", ".hg", ".cache", ".idea", ".vs", ".vscode", "node_modules", "build",
                     "cmake-build-*", "out", "__pycache__", ".DS_Store", "*.o", "*.obj"]
     },
+    // Language servers, by id. "path" picks the program (empty: look for it), "args" are added to the pack's
+    "lsp": {
+        "clangd": { "enabled": true, "path": "", "args": [] }
+    },
+    // CMake projects. "path" picks the program (empty: cmake on PATH); "autoReload" configures again when a CMake
+    // file changes. Only your own settings can set "path"
+    "cmake": { "path": "", "autoReload": true },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one
@@ -198,6 +215,14 @@ Settings::Json Settings::value(std::string_view key) const
 {
     for (int layer = 2; layer >= 0; --layer)
         if (const Json* found = find(layers_[layer], key))
+            return *found;
+    return nullptr;
+}
+
+Settings::Json Settings::userValue(std::string_view key) const
+{
+    for (Layer layer : {Layer::User, Layer::Defaults})
+        if (const Json* found = find(layers_[int(layer)], key))
             return *found;
     return nullptr;
 }

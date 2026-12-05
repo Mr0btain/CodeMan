@@ -5,11 +5,15 @@
 //
 // Like IntelliJ, CodeMan saves rather than asks: closing a tab, the project or the app writes its changes.
 
+#include "FindBar.hpp"
+#include "core/TextFile.hpp"
 #include "ui/EditorElement.hpp"
 
 #include <tmui/theme/Types.hpp>
 
+#include <chrono>
 #include <filesystem>
+#include <optional>
 #include <functional>
 #include <memory>
 #include <string>
@@ -27,17 +31,28 @@ struct EditorTab {
     Rml::Element* tab = nullptr;
     bool bom = false;
     bool crlf = false;
-    std::string language; // "C++" or "Plain text"
-    std::uint64_t savedVersion = 0;
+    Encoding encoding = Encoding::Utf8;
+    std::string language; // "C++", "CMake", "Plain text", ...
+    /** The editor's undo state when last saved or loaded: equal means unmodified */
+    std::uint64_t savedState = 0;
     std::filesystem::file_time_type modified{};
     bool shownDirty = false;
+    /** Big enough that highlighting and soft wrap are off */
+    bool largeFile = false;
 
-    bool dirty() const { return editor->buffer().version() != savedVersion; }
+    bool dirty() const { return editor->model().stateId() != savedState; }
 };
 
 struct EditorSettings {
     int tabSize = 4;
     bool insertSpaces = true;
+    bool softWrap = false;
+    /** Files soft-wrapped even when softWrap is off ("*.md") */
+    std::vector<std::string> softWrapFiles;
+    /** Past this size a file opens without highlighting or soft wrap */
+    std::uintmax_t largeFileBytes = 20u << 20;
+    /** Past this, read-only */
+    std::uintmax_t readOnlyBytes = 200u << 20;
 };
 
 class EditorArea {
@@ -71,8 +86,20 @@ public:
     EditorTab* find(const std::filesystem::path& path, int* group = nullptr, int* index = nullptr) const;
     bool anyDirty() const;
 
-    /** A file may have changed on disk: reload it if it isn't edited here */
+    /** A file may have changed on disk: reload it if it isn't edited here, else ask through onConflict */
     void checkDisk(const std::filesystem::path& path);
+    /** Reads the tab's file again, as an undoable edit; [encoding] reads it in that encoding instead */
+    bool reload(EditorTab& tab, std::optional<Encoding> encoding = std::nullopt);
+    /** Saves the tab in another encoding */
+    bool convertEncoding(EditorTab& tab, Encoding encoding);
+    /** Changes every line break to "\r\n" or "\n" (undoable) */
+    void setLineEnding(EditorTab& tab, bool crlf);
+    void setSoftWrap(EditorTab& tab, bool wrap);
+    void setReadOnly(EditorTab& tab, bool readOnly);
+    /** The find bar over the active group */
+    FindBar& findBar();
+    /** When the text last changed in any editor, for saving after a pause */
+    std::chrono::steady_clock::time_point lastEdit() const { return lastEdit_; }
     /** A file or folder was renamed: tabs under it follow */
     void renamed(const std::filesystem::path& from, const std::filesystem::path& to);
     /** A file or folder was deleted: tabs under it close without saving */
@@ -91,6 +118,22 @@ public:
     std::function<void(const std::filesystem::path&)> onOpened;
     /** After a tab was saved */
     std::function<void(const std::filesystem::path&)> onSaved;
+    /** Every editor's keydowns go here first; true when a command ran */
+    std::function<bool(Rml::Event&)> onShortcut;
+    // For language servers: a tab's life, and each change to its text
+    std::function<void(EditorTab&)> onTabOpened;
+    /** Before the tab goes */
+    std::function<void(EditorTab&)> onTabClosing;
+    std::function<void(EditorTab&, const std::filesystem::path& from)> onTabRenamed;
+    std::function<void(EditorTab&, const TextChange&)> onTextChange;
+    /** The text was replaced without changes to follow (reloaded from disk): send it all again */
+    std::function<void(EditorTab&)> onTextReset;
+    /** Ctrl+click in a tab's text; true if it did something */
+    std::function<bool(EditorTab&, std::size_t offset)> onModifierClick;
+    /** A tab's syntax tree was brought up to date (for the Structure window) */
+    std::function<void(EditorTab&)> onSyntaxUpdated;
+    /** A file edited here changed on disk too */
+    std::function<void(EditorTab&)> onConflict;
     /** Hint text for the empty editor area (the shortcuts), one line each */
     std::vector<std::pair<std::string, std::string>> emptyHints;
 
@@ -102,6 +145,7 @@ private:
         Rml::Element* empty = nullptr;
         std::vector<std::unique_ptr<EditorTab>> tabs;
         int active = -1;
+        std::unique_ptr<FindBar> find;
     };
 
     Group& addGroup();
@@ -112,6 +156,8 @@ private:
     void renderEmpty(Group& group);
     void locate(const EditorTab* tab, int& group, int& index) const;
     void applyTo(EditorTab& tab);
+    void startSyntax(EditorTab& tab);
+    void attachFind(Group& group);
     void stateChanged();
     void message(const std::string& text);
 
@@ -124,9 +170,10 @@ private:
     tmui::Colors colors_{};
     bool haveColors_ = false;
     EditorSettings settings_;
+    std::chrono::steady_clock::time_point lastEdit_{};
 };
 
-/** "C++" for C and C++ sources and headers, else "Plain text" */
+/** The language of a file by its name: "C++" for C and C++ sources and headers, "CMake", "Java", ..., or "Plain text" */
 std::string languageOf(const std::filesystem::path& path);
 
 } // namespace cm

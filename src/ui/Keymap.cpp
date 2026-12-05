@@ -152,31 +152,94 @@ void Keymap::bind(std::string command, std::string_view chord, bool passive)
 Keymap Keymap::defaults()
 {
     Keymap keymap;
+#ifdef __APPLE__
+    constexpr bool mac = true;
+#else
+    constexpr bool mac = false;
+#endif
     // File
     keymap.bind("file.save", "Mod+S");
     keymap.bind("file.saveAll", "Mod+Shift+S");
     keymap.bind("editor.close", "Mod+F4");
-    keymap.bind("editor.close", "Mod+W");
+    if (mac)
+        keymap.bind("editor.close", "Mod+W"); // elsewhere Ctrl+W is Extend Selection, as in IntelliJ
     keymap.bind("app.settings", "Mod+Alt+S");
-    keymap.bind("app.quit", "Mod+Q");
-    // Edit: the editor and text fields handle these keys themselves
-    keymap.bind("edit.undo", "Mod+Z", true);
-    keymap.bind("edit.redo", "Mod+Shift+Z", true);
-    keymap.bind("edit.cut", "Mod+X", true);
-    keymap.bind("edit.copy", "Mod+C", true);
-    keymap.bind("edit.paste", "Mod+V", true);
-    keymap.bind("edit.selectAll", "Mod+A", true);
+    // Elsewhere Ctrl+Q is Quick Documentation, and quitting has no key, as in IntelliJ
+    if (mac)
+        keymap.bind("app.quit", "Mod+Q");
+
+    // Edit: edit.* commands run in the focused editor, before its own keys; text fields keep their own
+    keymap.bind("edit.undo", "Mod+Z");
+    keymap.bind("edit.redo", "Mod+Shift+Z");
+    keymap.bind("edit.cut", "Mod+X");
+    keymap.bind("edit.copy", "Mod+C");
+    keymap.bind("edit.paste", "Mod+V");
+    keymap.bind("edit.selectAll", "Mod+A");
+    keymap.bind("edit.duplicate", "Mod+D");
+    keymap.bind("edit.deleteLine", mac ? "Mod+Backspace" : "Mod+Y");
+    keymap.bind("edit.moveLineUp", "Alt+Shift+Up");
+    keymap.bind("edit.moveLineDown", "Alt+Shift+Down");
+    keymap.bind("edit.joinLines", mac ? "Ctrl+Shift+J" : "Mod+Shift+J");
+    keymap.bind("edit.commentLine", "Mod+/");
+    keymap.bind("edit.commentBlock", mac ? "Mod+Alt+/" : "Mod+Shift+/");
+    keymap.bind("edit.toggleCase", "Mod+Shift+U");
+    keymap.bind("edit.extendSelection", mac ? "Alt+Up" : "Mod+W");
+    keymap.bind("edit.shrinkSelection", mac ? "Alt+Down" : "Mod+Shift+W");
+    keymap.bind("edit.selectNextOccurrence", mac ? "Ctrl+G" : "Alt+J");
+    keymap.bind("edit.unselectOccurrence", mac ? "Ctrl+Shift+G" : "Alt+Shift+J");
+    keymap.bind("edit.selectAllOccurrences", mac ? "Ctrl+Mod+G" : "Mod+Alt+Shift+J");
+    keymap.bind("edit.addCaretAbove", "Mod+Alt+Up");
+    keymap.bind("edit.addCaretBelow", "Mod+Alt+Down");
+    keymap.bind("edit.newLineAbove", "Mod+Alt+Enter");
+    keymap.bind("edit.matchingBracket", mac ? "Ctrl+M" : "Mod+Shift+M");
+    keymap.bind("edit.indent", "Tab", true);
+    keymap.bind("edit.unindent", "Shift+Tab", true);
+
+    // Find
+    keymap.bind("find.find", "Mod+F");
+    keymap.bind("find.replace", "Mod+R");
+    keymap.bind("find.next", mac ? "Mod+G" : "F3");
+    keymap.bind("find.previous", mac ? "Mod+Shift+G" : "Shift+F3");
+    keymap.bind("find.inFiles", "Mod+Shift+F");
+    keymap.bind("find.replaceInFiles", "Mod+Shift+R");
+
     // Navigate
     keymap.bind("navigate.gotoFile", "Mod+Shift+N");
     keymap.bind("navigate.gotoFile", "Mod+P");
     keymap.bind("navigate.findAction", "Mod+Shift+A");
     keymap.bind("navigate.findAction", "Mod+Shift+P");
     keymap.bind("navigate.recentFiles", "Mod+E");
+    keymap.bind("navigate.gotoLine", mac ? "Mod+L" : "Mod+G");
     keymap.bind("editor.previousTab", "Alt+Left");
     keymap.bind("editor.nextTab", "Alt+Right");
     keymap.bind("project.reveal", "Alt+F1");
     // View
     keymap.bind("view.toggleProject", "Alt+1");
+    keymap.bind("view.toggleFind", "Alt+3");
+    keymap.bind("view.toggleStructure", "Alt+7");
+    keymap.bind("view.toggleProblems", "Alt+6");
+    // Code insight
+    keymap.bind("navigate.declaration", "Mod+B");
+    keymap.bind("code.completion", "Ctrl+Space");
+    keymap.bind("refactor.rename", "Shift+F6");
+    keymap.bind("navigate.findUsages", "Alt+F7");
+    // IntelliJ's keys, Ctrl on macOS too
+    keymap.bind("navigate.callHierarchy", "Ctrl+Alt+H");
+    keymap.bind("navigate.typeHierarchy", "Ctrl+H");
+    keymap.bind("code.reformat", "Mod+Alt+L");
+    keymap.bind("code.autoIndent", mac ? "Ctrl+Alt+I" : "Mod+Alt+I");
+    keymap.bind("code.showActions", "Alt+Enter");
+    keymap.bind("navigate.switchHeaderSource", mac ? "Ctrl+Mod+Up" : "Ctrl+Alt+Home");
+    keymap.bind("code.parameterInfo", "Ctrl+Shift+Space");
+    keymap.bind("help.quickDocumentation", mac ? "F1" : "Mod+Q");
+    keymap.bind("navigate.back", mac ? "Mod+[" : "Ctrl+Alt+Left");
+    keymap.bind("navigate.forward", mac ? "Mod+]" : "Ctrl+Alt+Right");
+    // Folding
+    keymap.bind("editor.collapse", "Mod+-");
+    keymap.bind("editor.expand", "Mod+=");
+    keymap.bind("editor.collapseAll", "Mod+Shift+-");
+    keymap.bind("editor.expandAll", "Mod+Shift+=");
+    keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;
 }

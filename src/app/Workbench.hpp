@@ -1,12 +1,26 @@
 #pragma once
 
-// CodeMan's main window: the welcome screen with recent projects, or a project with its tree, editors, menus and
-// status bar. Everything the user can do is a command in commands(), reached from the menus, the keymap and
+// CodeMan's main window: the welcome screen with recent projects, or a project: the editors and tool windows as
+// rounded panels, the tool-window bars down both sides, a top bar and a status bar. Everything the user can do is a command in commands(), reached from the menus, the keymap and
 // Find Action alike.
 
 #include "EditorArea.hpp"
+#include "FindInFilesView.hpp"
+#include "Timers.hpp"
 #include "ProjectView.hpp"
+#include "CodeCompletion.hpp"
+#include "Annotations.hpp"
+#include "CodeInsight.hpp"
+#include "CMakeProjects.hpp"
+#include "CMakeView.hpp"
+#include "HierarchyView.hpp"
+#include "Refactoring.hpp"
+#include "LanguageServers.hpp"
+#include "ProblemsView.hpp"
 #include "QuickOpen.hpp"
+#include "StructureView.hpp"
+#include "ToolWindows.hpp"
+#include "Tooltips.hpp"
 
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
@@ -14,6 +28,8 @@
 #include "project/FileTree.hpp"
 #include "project/Session.hpp"
 #include "ui/Keymap.hpp"
+
+#include <RmlUi/Core/ObserverPtr.h>
 
 #include <atomic>
 #include <filesystem>
@@ -43,25 +59,59 @@ public:
     void shutdown();
     /** Call after each rendered frame: brings the status bar and title up to date */
     void afterFrame();
+    /** Call after every frame, drawn or not: saving after a pause or when the window loses focus */
+    void tick();
+    /** Opens [path] with [offset, offset + length) selected and in view */
+    void openAt(const std::filesystem::path& path, std::size_t offset, std::size_t length);
 
     bool hasProject() const { return !root_.empty(); }
     const std::filesystem::path& root() const { return root_; }
     EditorArea& editors() { return *editors_; }
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
+    FindInFilesView& findInFiles() { return *findInFiles_; }
+    bool findWindowVisible() const { return tools_->visible("find"); }
+    ToolWindows& toolWindows() { return *tools_; }
+    StructureView& structure() { return *structure_; }
+    LanguageServers& languageServers() { return *servers_; }
+    ProblemsView& problems() { return *problems_; }
+    CodeInsight& insight() { return *insight_; }
+    CodeCompletion& completion() { return *completion_; }
+    Refactoring& refactoring() { return *refactoring_; }
+    HierarchyView& hierarchy() { return *hierarchy_; }
+    CMakeProjects& cmake() { return *cmake_; }
+    /** The session as it would be saved now, for tests */
+    Session currentSession() { return captureSession(); }
+    CMakeView& cmakeView() { return *cmakeView_; }
+    Annotations& annotations() { return *annotations_; }
+    /** Notifications, newest first: (time, text) */
+    const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
     CommandRegistry& commands() { return commands_; }
     Settings& settings() { return settings_; }
     const Keymap& keymap() const { return keymap_; }
     const FileIndex& index() const { return index_; }
     bool indexing() const { return scanning_; }
-    bool projectVisible() const { return projectVisible_; }
+    bool projectVisible() const { return tools_->visible("project"); }
     std::string statusText() const { return statusText_; }
 
 private:
+    void diagnosticsChanged(const std::filesystem::path& file);
+    /** Opens [file] at [position], remembering where we were for Back */
+    void goTo(const std::filesystem::path& file, LspPosition position, bool utf8);
+    void navigate(bool back);
+    void serverMenu(Rml::Element* anchor);
     void addCommands();
     void openMenu(const std::string& menu, Rml::Element* anchor);
     void openRecentMenu(Rml::Element* anchor);
     void onKeyDown(Rml::Event& event);
+    bool runEditorShortcut(Rml::Event& event);
+    void gotoLine();
+    void showConflict(EditorTab& tab);
+    void setFindWindowVisible(bool visible);
+    void statusMenu(const std::string& which, Rml::Element* anchor);
+    std::size_t replaceInFiles(const std::vector<FileMatches>& files, const Matcher& matcher, const std::string& with);
+    FindInFilesOptions findOptions();
+    void saveQuietly();
     void applySettings();
     Excludes excludes() const;
     void showWelcome();
@@ -80,9 +130,16 @@ private:
     std::vector<QuickItem> fileItems(const std::string& query, std::size_t count);
     std::vector<QuickItem> actionItems(const std::string& query, std::size_t count);
 
+    void addToolWindows();
     void setProjectVisible(bool visible);
-    void setProjectWidth(float width);
-    void toggleProject();
+    void setProjectView(const std::string& view);
+    void renderOpenFiles();
+    void renderNotifications();
+    void renderBreadcrumb();
+    void updateIslandFocus();
+    void applyLayoutSettings();
+    void openMainMenu(Rml::Element* anchor);
+    void openProjectMenu(Rml::Element* anchor);
     void revealActive();
     void onDiskChange(const std::set<std::filesystem::path>& folders);
     bool isExcluded(const std::filesystem::path& path) const;
@@ -103,14 +160,45 @@ private:
     std::unique_ptr<EditorArea> editors_;
     std::unique_ptr<ProjectView> project_;
     QuickOpen quick_;
+    std::unique_ptr<Timers> timers_;
+    std::unique_ptr<Tooltips> tooltips_;
+    std::unique_ptr<ToolWindows> tools_;
+    std::unique_ptr<FindInFilesView> findInFiles_;
+    std::unique_ptr<StructureView> structure_;
+    std::unique_ptr<LanguageServers> servers_;
+    std::unique_ptr<ProblemsView> problems_;
+    std::unique_ptr<CodeInsight> insight_;
+    std::unique_ptr<CodeCompletion> completion_;
+    std::unique_ptr<Refactoring> refactoring_;
+    std::unique_ptr<HierarchyView> hierarchy_;
+    std::unique_ptr<CMakeProjects> cmake_;
+    std::unique_ptr<CMakeView> cmakeView_;
+    /** The CMake window's header: its profiles */
+    void showCMakeProfiles();
+    std::unique_ptr<Annotations> annotations_;
+    bool serverStatusChanged_ = false;
+    // Places to go back and forward to: (file, offset)
+    std::vector<std::pair<std::filesystem::path, std::size_t>> navigationBack_, navigationForward_;
+    // The tab whose outline is wanted, and whether Structure was showing then
+    const EditorTab* outlineTab_ = nullptr;
+    const Syntax* outlineSyntax_ = nullptr;
+    bool outlineShown_ = false;
+    // Notifications, newest first, and whether the window has seen the newest
+    std::vector<std::pair<std::string, std::string>> notes_;
+    std::string projectView_ = "Project";
+    std::string shownOpenFiles_;
+    std::string shownCrumbs_;
+    std::string shownProgress_;
+    Rml::ObserverPtr<Rml::Element> focusedIsland_;
+    bool windowFocused_ = true;
+    std::chrono::steady_clock::time_point autosavedEdit_{};
+    int autosaveTimer_ = 0;
 
     std::filesystem::path root_;
     std::filesystem::path sessionFile_;
     std::vector<std::string> recentFiles_;
     std::unique_ptr<FileWatcher> watcher_;
     FileIndex index_;
-    bool projectVisible_ = true;
-    float projectWidth_ = 280.f;
     std::vector<std::string> excludePatterns_;
 
     std::thread scanThread_;

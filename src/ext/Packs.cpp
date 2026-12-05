@@ -1,0 +1,529 @@
+#include "Packs.hpp"
+
+#include "core/Process.hpp"
+#include "core/Settings.hpp"
+#include "core/Zip.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <system_error>
+
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+extern "C" {
+const TSLanguage* tree_sitter_cpp();
+const TSLanguage* tree_sitter_cmake();
+
+// The built-in packs, from cm_embed_tree (cmake/EmbedText.cmake)
+struct CmEmbeddedFile {
+    const char* path;
+    const char* data;
+    unsigned long size;
+};
+extern const CmEmbeddedFile cm_tree_packs[];
+}
+
+namespace cm {
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+namespace {
+
+std::string lower(std::string text)
+{
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return text;
+}
+
+std::optional<std::string> readFile(const fs::path& path)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return std::nullopt;
+    std::stringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+/** A grammar from a shared library. Libraries stay loaded: their languages live as long as the app */
+const TSLanguage* loadLibraryGrammar(const fs::path& library, const std::string& symbol, std::string& error)
+{
+    using Entry = const TSLanguage* (*)();
+#ifdef _WIN32
+    HMODULE module = LoadLibraryW(library.wstring().c_str());
+    if (!module) {
+        error = "couldn't load " + library.string();
+        return nullptr;
+    }
+    auto entry = reinterpret_cast<Entry>(reinterpret_cast<void*>(GetProcAddress(module, symbol.c_str())));
+#else
+    void* module = dlopen(library.string().c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!module) {
+        const char* why = dlerror();
+        error = "couldn't load " + library.string() + (why ? std::string(": ") + why : "");
+        return nullptr;
+    }
+    auto entry = reinterpret_cast<Entry>(dlsym(module, symbol.c_str()));
+#endif
+    if (!entry) {
+        error = library.string() + " has no " + symbol;
+        return nullptr;
+    }
+    return entry();
+}
+
+std::vector<std::string> stringList(const Json& value)
+{
+    std::vector<std::string> out;
+    if (value.is_string())
+        out.push_back(value.get<std::string>());
+    else if (value.is_array())
+        for (const Json& item : value)
+            if (item.is_string())
+                out.push_back(item.get<std::string>());
+    return out;
+}
+
+/**
+ * A server's "download", for this platform: {"version", "program", "files": {"linux-x86_64": {"url", "sha256",
+ * "size"}, "macos": {...}}}. A platform key with an architecture wins over one without. Nothing if there's no build
+ * for this platform; [fail] hears what's wrong with a broken entry
+ */
+std::optional<LanguageServerDef::Download> parseDownload(const Json& entry, const std::string& id,
+                                                         const std::function<void(const std::string&)>& fail)
+{
+    if (entry.is_null())
+        return std::nullopt;
+    auto broken = [&](const std::string& why) {
+        fail("language server " + id + "'s download " + why);
+        return std::nullopt;
+    };
+    if (!entry.is_object())
+        return broken("isn't an object");
+    LanguageServerDef::Download d;
+    d.version = entry.value("version", std::string());
+    d.program = entry.value("program", std::string());
+    const bool plainVersion = !d.version.empty() && d.version.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
+                                                                                "ABCDEFGHIJKLMNOPQRSTUVWXYZ.-_+") == std::string::npos;
+    if (!plainVersion || d.version.find("..") != std::string::npos)
+        return broken("needs a \"version\" of letters, digits, dots and dashes");
+    if (!safeZipName(d.program) || d.program.back() == '/')
+        return broken("needs a \"program\" inside the archive");
+    const Json files = entry.value("files", Json::object());
+    if (!files.is_object())
+        return broken("needs \"files\" by platform");
+    for (const std::string& key : platformKeys()) {
+        const Json file = files.value(key, Json());
+        if (!file.is_object())
+            continue;
+        d.url = file.value("url", std::string());
+        d.sha256 = file.value("sha256", std::string());
+        const Json size = file.value("size", Json());
+        d.size = size.is_number_unsigned() ? size.get<std::uint64_t>() : 0;
+        std::transform(d.sha256.begin(), d.sha256.end(), d.sha256.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (d.url.rfind("https://", 0) != 0 && d.url.rfind("file://", 0) != 0)
+            return broken("for " + key + " needs an https URL");
+        if (d.sha256.size() != 64 || d.sha256.find_first_not_of("0123456789abcdef") != std::string::npos)
+            return broken("for " + key + " needs its \"sha256\"");
+        return d;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+const TSLanguage* builtinGrammar(const std::string& name)
+{
+    if (name == "cpp")
+        return tree_sitter_cpp();
+    if (name == "cmake")
+        return tree_sitter_cmake();
+    return nullptr;
+}
+
+void PackRegistry::addBuiltin()
+{
+    // Group the embedded files by their top folder: one pack each
+    std::map<std::string, std::map<std::string, std::string>> byPack;
+    for (const CmEmbeddedFile* file = cm_tree_packs; file->path; ++file) {
+        const std::string path = file->path;
+        const std::size_t slash = path.find('/');
+        if (slash == std::string::npos)
+            continue; // README.md and the like
+        byPack[path.substr(0, slash)][path.substr(slash + 1)] = std::string(file->data, file->size);
+    }
+    for (const auto& [name, files] : byPack) {
+        const auto manifest = files.find("codeman-extension.json");
+        if (manifest == files.end())
+            continue;
+        addPack(manifest->second,
+                [&files](const std::string& path) -> std::optional<std::string> {
+                    const auto it = files.find(path);
+                    return it == files.end() ? std::nullopt : std::optional<std::string>(it->second);
+                },
+                "built in");
+    }
+}
+
+void PackRegistry::addFolder(const fs::path& dir)
+{
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return;
+    // Once per folder: the workbench can be made again in one run
+    const fs::path key = fs::weakly_canonical(dir, ec);
+    if (std::find(folders_.begin(), folders_.end(), key) != folders_.end())
+        return;
+    folders_.push_back(key);
+    std::vector<fs::path> folders;
+    for (const fs::directory_entry& entry : fs::directory_iterator(dir, ec))
+        if (entry.is_directory(ec) && fs::exists(entry.path() / "codeman-extension.json", ec))
+            folders.push_back(entry.path());
+    std::sort(folders.begin(), folders.end());
+    for (const fs::path& folder : folders) {
+        const auto manifest = readFile(folder / "codeman-extension.json");
+        if (!manifest)
+            continue;
+        addPack(*manifest, [folder](const std::string& path) { return readFile(folder / fs::path(path)); },
+                folder.string(), folder);
+    }
+}
+
+bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, const std::string& source,
+                           const fs::path& folder)
+{
+    std::string problem;
+    const Json manifest = parseJsonc(manifestText, &problem);
+    if (!problem.empty()) {
+        errors_.push_back(source + ": codeman-extension.json isn't valid JSON (" + problem + ")");
+        return false;
+    }
+    if (!manifest.is_object() || !manifest.contains("id") || !manifest["id"].is_string()) {
+        errors_.push_back(source + ": codeman-extension.json needs an \"id\"");
+        return false;
+    }
+    PackInfo info;
+    info.id = manifest["id"].get<std::string>();
+    info.name = manifest.value("name", info.id);
+    info.version = manifest.value("version", std::string());
+    info.description = manifest.value("description", std::string());
+    info.source = source;
+    auto fail = [&](const std::string& what) { errors_.push_back(info.id + " (" + source + "): " + what); };
+
+    const Json languages = manifest.value("languages", Json::array());
+    for (const Json& entry : languages.is_array() ? languages : Json::array()) try {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+            fail("a language needs an \"id\"");
+            continue;
+        }
+        LanguageDef def;
+        def.id = entry["id"].get<std::string>();
+        def.name = entry.value("name", def.id);
+        def.pack = info.id;
+        for (const std::string& ext : stringList(entry.value("extensions", Json::array())))
+            def.extensions.push_back(lower(ext.empty() || ext[0] == '.' ? ext : "." + ext));
+        def.filenames = stringList(entry.value("filenames", Json::array()));
+        def.config.lineComment = entry.value("lineComment", std::string());
+        const std::vector<std::string> block = stringList(entry.value("blockComment", Json::array()));
+        if (block.size() == 2) {
+            def.config.blockCommentStart = block[0];
+            def.config.blockCommentEnd = block[1];
+        }
+        def.config.brackets = entry.value("brackets", def.config.brackets);
+        def.config.quotes = entry.value("quotes", def.config.quotes);
+        if (entry.contains("languageIds") && entry["languageIds"].is_object())
+            for (const auto& [ext, languageId] : entry["languageIds"].items())
+                if (languageId.is_string())
+                    def.languageIds[lower(ext)] = languageId.get<std::string>();
+
+        // The grammar
+        def.spec.id = def.id;
+        const Json grammar = entry.value("grammar", Json());
+        if (grammar.is_string()) {
+            const std::string name = grammar.get<std::string>();
+            if (name.rfind("builtin:", 0) == 0)
+                def.spec.language = builtinGrammar(name.substr(8));
+            if (!def.spec.language)
+                fail("no built-in grammar \"" + name + "\"");
+        } else if (grammar.is_object()) {
+            const std::string library = grammar.value("library", std::string());
+            const std::string symbol = grammar.value("symbol", "tree_sitter_" + def.id);
+            if (folder.empty() || library.empty()) {
+                fail("a grammar library needs a pack folder and a \"library\"");
+            } else {
+                std::string error;
+                def.spec.language = loadLibraryGrammar(folder / fs::path(library), symbol, error);
+                if (!def.spec.language)
+                    fail(error);
+            }
+        }
+
+        // Its queries, each kind from one or more files joined in order
+        const Json queries = entry.value("queries", Json::object());
+        auto query = [&](const char* kind) {
+            std::string text;
+            for (const std::string& path : stringList(queries.is_object() ? queries.value(kind, Json()) : Json())) {
+                const auto file = read(path);
+                if (!file) {
+                    fail(std::string("no ") + kind + " query " + path);
+                    continue;
+                }
+                text += *file;
+                text += '\n';
+            }
+            return text;
+        };
+        def.spec.highlightsQuery = query("highlights");
+        def.spec.foldsQuery = query("folds");
+        def.spec.outlineQuery = query("outline");
+        def.spec.indentsQuery = query("indents");
+        if (def.spec.language && def.spec.highlightsQuery.empty())
+            def.spec.language = nullptr; // a grammar without highlights isn't worth a parse
+
+        info.languages.push_back(def.id);
+        auto existing = std::find_if(languages_.begin(), languages_.end(),
+                                     [&](const std::unique_ptr<LanguageDef>& l) { return l->id == def.id; });
+        if (existing != languages_.end())
+            **existing = std::move(def);
+        else
+            languages_.push_back(std::make_unique<LanguageDef>(std::move(def)));
+    } catch (const Json::exception& e) {
+        // A value of the wrong type ("extensions": 3): skip that language, keep the rest
+        fail(std::string("a language's manifest entry: ") + e.what());
+    }
+    const Json servers = manifest.value("languageServers", Json::array());
+    for (const Json& entry : servers.is_array() ? servers : Json::array()) try {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+            fail("a language server needs an \"id\"");
+            continue;
+        }
+        LanguageServerDef def;
+        def.id = entry["id"].get<std::string>();
+        def.name = entry.value("name", def.id);
+        def.pack = info.id;
+        def.languages = stringList(entry.value("languages", Json::array()));
+        def.command = stringList(entry.value("command", Json::array()));
+        if (def.command.empty()) {
+            fail("language server " + def.id + " needs a \"command\"");
+            continue;
+        }
+        def.find = stringList(entry.value("find", Json::array()));
+#if defined(_WIN32)
+        const char* platform = "windows";
+#elif defined(__APPLE__)
+        const char* platform = "macos";
+#else
+        const char* platform = "linux";
+#endif
+        const Json paths = entry.value("searchPaths", Json::object());
+        if (paths.is_object())
+            def.searchPaths = stringList(paths.value(platform, Json::array()));
+        def.initializationOptions = entry.value("initializationOptions", Json());
+        def.settings = entry.value("settings", Json::object());
+        def.install = entry.value("install", std::string());
+        def.compileCommandsArgument = entry.value("compileCommandsArgument", std::string());
+        def.download = parseDownload(entry.value("download", Json()), def.id, fail);
+        auto existing = std::find_if(servers_.begin(), servers_.end(),
+                                     [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });
+        if (existing != servers_.end())
+            **existing = std::move(def);
+        else
+            servers_.push_back(std::make_unique<LanguageServerDef>(std::move(def)));
+    } catch (const Json::exception& e) {
+        fail(std::string("a language server's manifest entry: ") + e.what());
+    }
+    packs_.push_back(std::move(info));
+    return true;
+}
+
+std::string LanguageDef::lspLanguageId(const fs::path& path) const
+{
+    const auto it = languageIds.find(lower(path.extension().string()));
+    return it != languageIds.end() ? it->second : id;
+}
+
+const LanguageServerDef* PackRegistry::serverFor(const std::string& languageId) const
+{
+    for (auto it = servers_.rbegin(); it != servers_.rend(); ++it)
+        if (std::find((*it)->languages.begin(), (*it)->languages.end(), languageId) != (*it)->languages.end())
+            return it->get();
+    return nullptr;
+}
+
+const LanguageServerDef* PackRegistry::server(const std::string& id) const
+{
+    for (const auto& s : servers_)
+        if (s->id == id)
+            return s.get();
+    return nullptr;
+}
+
+std::vector<std::string> platformKeys()
+{
+#if defined(_WIN32)
+    const std::string os = "windows";
+#elif defined(__APPLE__)
+    const std::string os = "macos";
+#else
+    const std::string os = "linux";
+#endif
+#if defined(__x86_64__) || defined(_M_X64)
+    return {os + "-x86_64", os};
+#elif defined(__aarch64__) || defined(_M_ARM64)
+    return {os + "-arm64", os};
+#else
+    return {os};
+#endif
+}
+
+namespace {
+
+fs::path& installRoot()
+{
+    static fs::path root;
+    return root;
+}
+
+#ifdef _WIN32
+const char* const programSuffix = ".exe";
+#else
+const char* const programSuffix = "";
+#endif
+
+} // namespace
+
+void setServerInstallRoot(const fs::path& root) { installRoot() = root; }
+
+const fs::path& serverInstallRoot() { return installRoot(); }
+
+fs::path serverInstallFolder(const LanguageServerDef& def)
+{
+    if (!def.download || installRoot().empty())
+        return {};
+    return installRoot() / def.id / def.download->version;
+}
+
+std::string installedServerProgram(const LanguageServerDef& def)
+{
+    const fs::path folder = serverInstallFolder(def);
+    if (folder.empty())
+        return {};
+    std::error_code ec;
+    const fs::path program = folder / fs::path(def.download->program + programSuffix);
+    return fs::is_regular_file(program, ec) ? program.string() : std::string();
+}
+
+std::string findServerProgram(const LanguageServerDef& def, const std::string& configured)
+{
+    std::error_code ec;
+    auto runnable = [&](const fs::path& p) { return fs::is_regular_file(p, ec); };
+    if (!configured.empty()) {
+        if (runnable(configured))
+            return configured;
+        return findOnPath(configured);
+    }
+    std::vector<std::string> names = def.find;
+    const std::string program = def.command.empty() ? std::string() : def.command[0];
+    if (!program.empty() && fs::path(program).has_parent_path())
+        return runnable(program) ? program : std::string();
+    if (names.empty() && !program.empty())
+        names.push_back(program);
+    for (const std::string& name : names)
+        if (std::string found = findOnPath(name); !found.empty())
+            return found;
+    // Then the usual install folders, with a "*" standing for a version
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    for (const std::string& pattern : def.searchPaths) {
+        std::vector<fs::path> folders;
+        const std::size_t star = pattern.find('*');
+        if (star == std::string::npos) {
+            folders.push_back(pattern);
+        } else {
+            const fs::path parent = fs::path(pattern.substr(0, star)).parent_path();
+            const std::string head = fs::path(pattern.substr(0, star)).filename().string();
+            const std::string rest = pattern.substr(star + 1); // "/bin"
+            std::vector<fs::path> matches;
+            for (const fs::directory_entry& entry : fs::directory_iterator(parent, ec))
+                if (entry.path().filename().string().rfind(head, 0) == 0)
+                    matches.push_back(fs::path(entry.path().string() + rest));
+            // Newest first: llvm-21 before llvm-9
+            std::sort(matches.begin(), matches.end(), [](const fs::path& a, const fs::path& b) {
+                const std::string x = a.string(), y = b.string();
+                return x.size() != y.size() ? x.size() > y.size() : x > y;
+            });
+            folders.insert(folders.end(), matches.begin(), matches.end());
+        }
+        for (const fs::path& folder : folders)
+            for (const std::string& name : names)
+                if (runnable(folder / (name + exe)))
+                    return (folder / (name + exe)).string();
+    }
+    return installedServerProgram(def);
+}
+
+const LanguageDef* PackRegistry::forFile(const fs::path& path) const
+{
+    const std::string name = path.filename().string();
+    // The last pack added wins, so a user's pack can take a file type over
+    for (auto it = languages_.rbegin(); it != languages_.rend(); ++it)
+        if (std::find((*it)->filenames.begin(), (*it)->filenames.end(), name) != (*it)->filenames.end())
+            return it->get();
+    const std::string ext = lower(path.extension().string());
+    if (ext.empty())
+        return nullptr;
+    for (auto it = languages_.rbegin(); it != languages_.rend(); ++it)
+        if (std::find((*it)->extensions.begin(), (*it)->extensions.end(), ext) != (*it)->extensions.end())
+            return it->get();
+    return nullptr;
+}
+
+const LanguageDef* PackRegistry::language(const std::string& id) const
+{
+    for (const auto& l : languages_)
+        if (l->id == id)
+            return l.get();
+    return nullptr;
+}
+
+const LanguageDef* PackRegistry::byName(const std::string& name) const
+{
+    for (const auto& l : languages_)
+        if (l->name == name)
+            return l.get();
+    return nullptr;
+}
+
+PackRegistry& packRegistry()
+{
+    static PackRegistry* registry = [] {
+        auto* r = new PackRegistry();
+        r->addBuiltin();
+        return r;
+    }();
+    return *registry;
+}
+
+const LanguageSpec& cppLanguage()
+{
+    static const LanguageSpec spec = [] {
+        const LanguageDef* cpp = packRegistry().language("cpp");
+        return cpp ? cpp->spec : LanguageSpec{"cpp", builtinGrammar("cpp"), {}, {}, {}};
+    }();
+    return spec;
+}
+
+} // namespace cm

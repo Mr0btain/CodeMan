@@ -1,10 +1,12 @@
 #pragma once
 
-// A document's text: a piece table over the file as loaded (never copied or changed) and append-only blocks of
-// everything typed since. Lines are found through per-buffer line-start tables plus prefix sums over the pieces.
+// A document's text: a piece tree, the design VS Code uses. The file as loaded is one block that is never copied or
+// changed; everything typed or pasted afterwards is appended to blocks of its own. The text is a sequence of pieces,
+// each a span of one block, kept in a balanced tree (a treap) whose nodes also sum their subtree's bytes and line
+// breaks. Finding an offset or a line, inserting and erasing all cost O(log pieces).
 //
-// Phase 0 keeps the pieces in a vector, so an edit costs O(pieces). Phase 2 swaps in a balanced piece tree with the
-// same interface, for heavy editing of big files.
+// The tree is persistent: an edit copies the O(log n) nodes on its path and shares the rest. So a snapshot is just
+// the root, made in O(1), and stays readable from any thread while the buffer goes on changing.
 
 #include <cstddef>
 #include <cstdint>
@@ -16,39 +18,59 @@
 namespace cm {
 
 namespace detail {
-/** Stored text. Never reallocated once made, so snapshots can point into it while more is appended */
+
+/** Stored text. Its bytes never move once written, so pieces (and snapshots on other threads) can point into them */
 struct TextBlock {
-    std::string text;
-    /** Offsets just after each '\n' */
+    /** A block holding [text] for good: its line starts are indexed, and nothing is ever appended */
+    static std::shared_ptr<TextBlock> frozen(std::string text);
+    /** An empty block that typed text is appended to, up to [capacity] bytes */
+    static std::shared_ptr<TextBlock> growable(std::size_t capacity);
+
+    /** The bytes. Set when the block is made and never changed, so any thread may read it */
+    const char* data = nullptr;
+    /** Offsets just after each '\n'. Only for frozen blocks: a growable one isn't indexed (its pieces are small) */
     std::vector<std::size_t> lineStarts;
-    void append(std::string_view more);
+    bool isFrozen = false;
+
+    // The writer's side: only the buffer that owns the block touches these
+    std::string storage;
+    std::size_t room() const { return storage.capacity() - storage.size(); }
+
     /** '\n' bytes in [start, start + length) */
     std::size_t lineFeeds(std::size_t start, std::size_t length) const;
+    /** The offset just after the [nth] (1-based) '\n' in [start, start + length); it must be there */
+    std::size_t afterLineFeed(std::size_t start, std::size_t length, std::size_t nth) const;
 };
+
+struct Piece {
+    const TextBlock* block;
+    std::size_t start;
+    std::size_t length;
+    std::size_t lineFeeds;
+};
+
+struct PieceNode;
+using PieceRef = std::shared_ptr<const PieceNode>;
+
+struct PieceNode {
+    PieceRef left, right;
+    Piece piece;
+    std::uint32_t priority;
+    // Sums over the subtree
+    std::size_t length;
+    std::size_t lineFeeds;
+    std::size_t count;
+};
+
 } // namespace detail
 
 /**
- * The text at one moment, readable from any thread while the buffer goes on changing. Cheap to make: it copies the
- * piece list, not the text
+ * The text at one moment. Reading only; readable from any thread, and unaffected by later edits to the buffer it came
+ * from. TextBuffer is one of these plus editing
  */
 class TextSnapshot {
 public:
-    std::size_t length() const { return lengthBefore_.empty() ? 0 : lengthBefore_.back(); }
-    /** Same as TextBuffer::chunkAt */
-    std::string_view chunkAt(std::size_t offset) const;
-    std::uint64_t version() const { return version_; }
-
-private:
-    friend class TextBuffer;
-    std::vector<std::string_view> pieces_;
-    std::vector<std::size_t> lengthBefore_;
-    std::vector<std::shared_ptr<const detail::TextBlock>> keep_;
-    std::uint64_t version_ = 0;
-};
-
-class TextBuffer {
-public:
-    explicit TextBuffer(std::string text = {});
+    TextSnapshot();
 
     /** Size in bytes (UTF-8) */
     std::size_t length() const;
@@ -66,9 +88,8 @@ public:
 
     std::string text(std::size_t offset, std::size_t count) const;
     std::string text() const { return text(0, length()); }
-
-    void insert(std::size_t offset, std::string_view text);
-    void erase(std::size_t offset, std::size_t count);
+    /** The byte at [offset], or 0 past the end */
+    char at(std::size_t offset) const;
 
     /** The longest run of bytes stored together from [offset] on, for tree-sitter's reader. Empty at the end */
     std::string_view chunkAt(std::size_t offset) const;
@@ -76,37 +97,36 @@ public:
     /** Changes on every edit */
     std::uint64_t version() const { return version_; }
 
-    /** The text as it is now, for a worker thread (a background parse) */
-    TextSnapshot snapshot() const;
+    std::size_t pieceCount() const;
 
-    std::size_t pieceCount() const { return pieces_.size(); }
+protected:
+    detail::PieceRef root_;
+    /** Keeps the blocks the pieces point into alive */
+    std::vector<std::shared_ptr<detail::TextBlock>> blocks_;
+    std::uint64_t version_ = 0;
+};
+
+class TextBuffer : public TextSnapshot {
+public:
+    explicit TextBuffer(std::string text = {});
+
+    void insert(std::size_t offset, std::string_view text);
+    void erase(std::size_t offset, std::size_t count);
+    /** erase then insert, as one version step */
+    void replace(std::size_t offset, std::size_t count, std::string_view text);
+
+    /** The text as it is now, for a worker thread (a background parse). O(1) */
+    TextSnapshot snapshot() const { return *this; }
 
 private:
-    struct Piece {
-        std::uint32_t block; // 0 the file as loaded, then blocks of typed text
-        std::size_t start;
-        std::size_t length;
-        std::size_t lineFeeds;
-    };
-    /** Typed text goes into blocks this big; a bigger paste gets a block of its own */
+    /** Typed text goes into blocks this big; a bigger paste gets a frozen block of its own */
     static constexpr std::size_t blockSize = 64 * 1024;
 
-    std::vector<std::shared_ptr<detail::TextBlock>> blocks_;
-    std::vector<Piece> pieces_;
-    // Prefix sums over pieces_ (size pieces_ + 1), rebuilt on the first lookup after an edit
-    mutable std::vector<std::size_t> lengthBefore_;
-    mutable std::vector<std::size_t> lineFeedsBefore_;
-    mutable bool dirty_ = true;
-    std::uint64_t version_ = 0;
+    void insertPiece(std::size_t offset, std::string_view text);
+    void erasePieces(std::size_t offset, std::size_t count);
+    std::uint32_t nextPriority();
 
-    void index() const;
-    /** The piece holding [offset] (pieces_.size() at the end) */
-    std::size_t pieceAt(std::size_t offset) const;
-    /** Splits so a piece starts exactly at [offset]; returns its index */
-    std::size_t splitAt(std::size_t offset);
-    Piece makePiece(std::uint32_t block, std::size_t start, std::size_t length) const;
-    /** Stores [text]; returns its block and start */
-    std::pair<std::uint32_t, std::size_t> store(std::string_view text);
+    std::uint32_t seed_ = 0x9E3779B9u;
 };
 
 } // namespace cm
