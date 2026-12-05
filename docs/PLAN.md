@@ -1,0 +1,337 @@
+# CodeMan: Plan
+
+An IDE in the spirit of IntelliJ IDEA and CLion, written in C++ on [Tm-UI-Kit-Cpp](https://github.com/Mr0btain/Tm-UI-Kit-Cpp)
+(RmlUi + SDL3). It starts with C and C++ and adds Java and Kotlin. Other languages and tools come in as extensions.
+
+**C++ comes first.** Each phase is judged by how far it gets a C++/CMake developer toward using CodeMan every day.
+
+## Goals
+
+- A C++ developer can open a CMake project, edit it with full code intelligence, then build, run, test and debug it,
+  without leaving CodeMan. That milestone is **M1, "C++ daily driver"**.
+- Java and Kotlin (Gradle and Maven projects) work to the same level next: **M2**.
+- Languages are added through **extensions**. The built-in C/C++, Java and Kotlin support is written as extensions
+  too, so the extension API gets used from day one.
+- Fast: about 1 s to start, keystroke to screen within one frame (≤ 16 ms), and smooth scrolling in files of
+  1,000,000 lines.
+- Same targets as the kit: Windows x64 and arm64, Linux x64 and arm64, macOS universal.
+- Looks like a Tm app: kit palettes, type, components. Nothing in CodeMan picks its own colors (the kit's rules
+  checker runs in CI).
+
+Out of scope for now: remote development, collaborative editing, an AI assistant, screen readers (the kit has no
+screen reader support), and a hosted extension marketplace. Extensions install from a folder or a git URL.
+
+## The big decision: lean on protocols, don't build a JetBrains-style index
+
+JetBrains IDEs build their own parsers, indexes and refactorings for every language. That takes hundreds of
+person-years. CodeMan uses the open protocols the rest of the industry shares, the way VS Code, Zed and Helix do.
+CLion itself has moved toward clangd and DAP in places.
+
+| Layer | Standard | Gives us |
+|---|---|---|
+| Syntax | [tree-sitter](https://tree-sitter.github.io) grammars plus `.scm` queries | Highlighting, folding, brackets, indentation, document outline. Fast, incremental and error tolerant, so it works while a language server is still starting |
+| Semantics | Language Server Protocol (LSP 3.17) | Completion, diagnostics, go to definition, references, rename, hover, signature help, code actions, inlay hints, semantic tokens, call and type hierarchy, formatting |
+| Debugging | Debug Adapter Protocol (DAP) | Breakpoints, stepping, variables, watches, threads, call stacks, the debug console |
+| Builds | Build-system APIs (CMake File API, Gradle, Maven) | Targets, run configurations, `compile_commands.json` for clangd |
+
+Language support in CodeMan is mostly configuration: a grammar, some queries, a server command and a debug
+adapter. That keeps extensions simple. The work that is CodeMan's own goes into the editor, the project model, the
+run/debug experience and the UI, where an IDE earns its keep.
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| UI | Tm-UI-Kit-Cpp (RmlUi 6.3, SDL3, DX12 or GL3) | It's ours. Theming, overlays, focus and IME already work |
+| Code editor | A custom RmlUi element, `cm-editor`, that draws its own glyphs (see below) | RmlUi's `<textarea>` and text elements are built for forms, not for 1M-line files, multiple cursors or per-token color |
+| Text buffer | Piece tree with a line index (the VS Code design), UTF-8 inside | Cheap edits and undo in big files, quick line lookup, snapshots for background threads |
+| Syntax | tree-sitter, MIT, a C library | Incremental parsing; grammars exist for C, C++, Java, Kotlin, CMake and about 300 more |
+| LSP client | Our own, on nlohmann/json (MIT), over stdio | Small and fully under our control. Negotiates UTF-8 positions where servers allow it (clangd does) |
+| C/C++ server | clangd, at a pinned LLVM version, downloaded on first use or taken from the system | The best C++ server available, and what CLion uses too |
+| Java server | Eclipse JDT LS (EPL, runs as its own process) | Mature; imports Gradle and Maven projects |
+| Kotlin server | JetBrains' official [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp) | Official, but **alpha** as of May 2026. Needs pull diagnostics (`textDocument/diagnostic`), so our client must support them. fwcd's older server is the fallback |
+| Debuggers | lldb-dap (LLVM) and GDB's built-in DAP (`gdb -i=dap`, GDB 14+). java-debug for Java and Kotlin | Both C/C++ debuggers speak DAP natively now, so no bridge is needed |
+| C++ build model | CMake File API (codemodel v2) plus CMake presets; plain `compile_commands.json` for anything else | The same data CLion uses. Gives targets, sources, flags and artifacts without parsing CMake ourselves |
+| Terminal | libvterm (MIT) plus a PTY (`forkpty` on Unix, ConPTY on Windows) | Proven terminal emulation (Neovim uses it) |
+| Version control | The `git` executable, parsing porcelain output | No libgit2 license or build cost. It behaves exactly like the user's own git |
+| File watching | efsw (MIT) | inotify, FSEvents and ReadDirectoryChangesW behind one interface |
+| Search | Our own multi-threaded search with PCRE2 (BSD) that respects `.gitignore` | Fast find in files, and no ripgrep process to ship |
+| Extensions | Declarative packs now, WebAssembly code extensions later (see Extensions) | Most language support needs no code, and code extensions run sandboxed |
+| Settings | JSON with comments, per user and per project (`.codeman/`) | Easy to diff and to share in a repo |
+| Language and build | C++20, CMake presets, FetchContent pinned to tags, like the kit | Consistent with the kit; one `cmake --preset` builds everything |
+
+## The editor element
+
+This is the biggest technical risk, because RmlUi was never meant to host a code editor. The plan is a custom
+element that handles its own layout and drawing:
+
+- **Virtual rendering.** It draws only the visible lines, plus a margin. Glyph geometry is built per line through
+  RmlUi's font engine (`FontEngineInterface::GenerateString`), so the text uses the kit's fonts and DPI, and is
+  cached until the line or its tokens change. Monospace makes column math exact (except tabs, wide CJK and emoji,
+  which are handled separately).
+- **Layers**, back to front: current-line highlight, selections, search matches, text (one color run per token),
+  diagnostics squiggles, carets, inlay hints, and code lens or blame. The gutter, with line numbers, fold markers,
+  breakpoints and git changes, is a sibling element that scrolls with the text.
+- **Input.** Its own keyboard handling, routed through a command and keymap layer, so every action can be rebound.
+  IME uses RmlUi 6.3's `TextInputHandler`/`TextInputContext`, the same path the kit's text fields use, so
+  composition shows inline.
+- **Features**, in order: carets and selection, undo and redo (grouped by typing pause), clipboard, multiple
+  cursors and column selection, find and replace (regex), go to line, soft wrap, folding (tree-sitter), auto
+  indent, bracket and quote pairing, comment toggling, the sticky scope header, and a minimap (maybe, later).
+- **Popups that don't take focus.** Completion, hover, signature help and quick fixes open as overlays while
+  typing goes on in the editor. The kit lists this as not done yet ("menus that leave focus in the text field").
+  CodeMan needs it in the kit before Phase 3.
+- **Ligatures.** JetBrains Mono has them, but they need HarfBuzz. The kit uses the FreeType engine (PHASE0 finding
+  8), so ligatures are off until the kit adds HarfBuzz.
+
+## Extensions
+
+Three tiers, each built on the one before it.
+
+### Tier 1: declarative packs (from Phase 3)
+
+A folder with a `codeman-extension.json` manifest and files. No code. It can add:
+
+- **Languages:** file patterns, a tree-sitter grammar, `highlights`/`folds`/`indents`/`locals`/`outline` queries,
+  comment and bracket characters, and indentation rules.
+- **Language servers:** the command, its arguments, init options, settings, which languages it serves, and how to
+  find or download it (with a pinned version and checksum per platform).
+- **Debug adapters:** the command, plus the launch/attach configuration templates shown in Run/Debug.
+- **Formatters and linters** that run as a command on a file (clang-format, ktlint, and so on).
+- **Build systems:** files that mark a project as this kind (`build.gradle.kts`, `meson.build`) and the commands for
+  configure, build, test and clean, with problem matchers (regexes that turn compiler output into clickable errors).
+- **Themes** (kit palettes, registered through `tmui::Palettes::add`) and syntax color schemes, mapped onto
+  tree-sitter capture names and LSP semantic token types.
+- **Snippets, file templates, keymaps, and project templates** for the New Project dialog.
+
+Grammars ship either as a prebuilt shared library for each platform, or as **WASM**. tree-sitter can load WASM
+grammars through wasmtime, so one file works on every OS. WASM grammars are the plan for third-party packs, which
+saves extension authors from building for five targets.
+
+**C/C++, CMake, Java, Kotlin, Gradle and Maven support are first-party Tier 1 packs** that ship in the app. They
+don't use any private API.
+
+### Tier 2: code extensions in WebAssembly (Phase 8)
+
+For behavior that configuration can't express: custom commands, actions on save, project generators, an LSP
+server that needs special bootstrapping, a custom tool window, and so on. Extensions compile to WASM components
+from any language (Rust, C, C++, Go, Kotlin/Wasm, AssemblyScript) and run in **wasmtime** with a host API we define
+in WIT:
+
+- Commands, menu items, keybindings, status bar items, notifications, and quick pick or input dialogs.
+- Workspace access: read and write files, edit documents, and listen for events (open, save, change, project
+  loaded).
+- Starting processes, LSP servers and DAP adapters, behind permissions the user grants (filesystem scope, process
+  spawn, network).
+- Tool windows described in RML with a data model. The extension supplies markup and data, and the host renders
+  them with kit components, so extension UI looks like the rest of the app.
+
+Each extension gets its own sandbox. A crashing or looping extension can be stopped without taking down the IDE.
+
+**Alternatives considered:** native plugins (`.so`/`.dll`): fastest, but a C++ ABI breaks between compilers, and
+one bad plugin crashes the IDE. Lua (sol2): easy to embed, but limited to one language and unsandboxed by default.
+An out-of-process JavaScript host like VS Code's: a heavy runtime to bundle. WASM is what Zed chose for the same
+reasons.
+
+### Tier 3: native plugins (maybe, much later)
+
+A stable C ABI for things that WASM can't do fast enough, such as a custom renderer. Only if someone actually needs
+it.
+
+## Architecture
+
+```
+┌───────────────────────── CodeMan process ──────────────────────────┐
+│ UI (Tm-UI-Kit): shell, docks, editor element, tool windows         │
+│ Services: commands, keymap, settings, workspace, project model,    │
+│   documents and buffers, syntax (tree-sitter), LSP/DAP clients,    │
+│   tasks and processes, search, VCS, extension host (wasmtime)      │
+└────────┬──────────────┬───────────────┬───────────────┬────────────┘
+         │ stdio        │ stdio         │ pipes         │ PTY
+   clangd, jdtls,   lldb-dap,       cmake, ninja,    shells in the
+   kotlin-lsp, …    gdb -i=dap, …   gradle, git, …   terminal
+```
+
+- **Threads.** UI on the main thread. Parsing, search, LSP/DAP I/O and process pipes run on a worker pool, and hand
+  results back with `tmui::App::post`. Buffers give immutable snapshots, so workers never lock the UI.
+- **Libraries.** `codeman-core` has no UI dependency (buffers, project model, protocol clients, tasks), so most of
+  it can be unit tested without a window. `codeman-ui` is the kit-based front end. `codeman-ext` is the extension
+  host and manifest loader.
+- **Everything is a command.** Menus, toolbar buttons, the command palette, keymaps and extensions all call named
+  commands (`editor.action.comment`, `build.run`). That is what makes keymaps and extensions possible.
+
+## What CodeMan needs from the kit
+
+Some of this is already in the kit's plan. Some is new, and generic enough that it belongs in the kit rather than
+in CodeMan.
+
+| Need | Kit status | Where it should live |
+|---|---|---|
+| Tabs, list rows, dialogs, snackbars | Phase 3c, planned | Kit |
+| Virtualized list (`TmLazyColumn`), table, `TmLogTerminal` with selectable text | Phase 3d, planned | Kit |
+| Platform services: file and folder pickers, clipboard, file drop, open URL | Phase 4, planned | Kit |
+| **Popups that don't steal focus** (completion, hover) | "Not yet" in CORE.md | Kit, needed by Phase 3 |
+| **Resizable split panes** | Not planned | Kit (generic) |
+| **Virtualized tree view** (project tree, debugger variables, outline) | Not planned | Kit (generic) |
+| **Tooltips**, and context menus with submenus, separators and shortcut text | Partly (menus) | Kit |
+| Docking tool windows (side stripes, hide or show, move between sides) | Not planned | CodeMan first, the kit later if another app wants it |
+| Several windows per process (detached editors and tool windows) | "One window per process for now" | Kit, after M1 |
+| Overlay open/close animations | Not done | Kit, nice to have |
+
+Glass and blur: the editor area should be a plain surface. Glass is for floating layers (completion, the command
+palette, dialogs), so a large repaint never pays for blur.
+
+## Repository layout
+
+```
+CMakeLists.txt  CMakePresets.json
+cmake/                 dependencies (the kit, tree-sitter, nlohmann/json, libvterm, efsw, PCRE2, wasmtime)
+src/
+  core/                buffers, documents, commands, settings, workspace, tasks/processes, file watching
+  syntax/              tree-sitter wrapper, query runner, highlighter, folding and indents
+  lsp/                 JSON-RPC, LSP client, capability adapters
+  dap/                 DAP client, debug session model
+  project/             project model; cmake/ (File API, presets, CTest), gradle/, maven/, compdb/
+  vcs/                 git
+  search/              find in files, fuzzy matching, go-to-anything
+  terminal/            libvterm and PTY
+  ext/                 manifest loader, pack registry, wasmtime host (Phase 8)
+  ui/                  shell, docks, editor element, tool windows, dialogs
+  app/                 main(), startup, the welcome screen
+extensions/            first-party packs: cpp/, cmake/, java/, kotlin/, gradle/, maven/, json/, markdown/
+assets/                RML/RCSS screens, icons beyond Feather (file-type, run, debug)
+tests/                 unit tests (doctest), protocol tests against recorded sessions, UI self-tests
+docs/
+```
+
+## Phases
+
+Estimates are for one developer working full time. M1 is about 7–9 months, and the whole plan about 12–15.
+Phases 6 and 7 can overlap others once the foundations are in.
+
+### Phase 0: Spike (2–3 weeks)
+
+Prove the risky parts before building anything.
+
+- CMake skeleton using the kit (sibling `../Tm-UI-Kit-Cpp` checkout, or FetchContent at a pinned tag) and CI on
+  the kit's five targets.
+- **The editor element:** a 1,000,000-line file scrolls at 60 fps, typing latency is measured, a caret and
+  selection work, and IME composition shows inline. Built on a minimal piece tree.
+- tree-sitter C++ highlighting on that file, re-parsing incrementally as you type.
+- Start clangd on a small CMake project and show its diagnostics as squiggles.
+
+**Done when** all four work on Linux and Windows. **Decide:** whether the editor's per-line geometry caching is
+enough, or whether it needs its own glyph atlas and draw path through the render interface.
+
+### Phase 1: Shell and workspace (3–4 weeks)
+
+- Main window: menu bar, toolbar, tool-window stripes, split and dock areas, editor tab groups (split right or
+  down), and a status bar.
+- Project tree (virtualized, with file-type icons, file watching, and new/rename/delete/move).
+- Commands, keymap (an IntelliJ-like default; a VS Code keymap as an option), a command palette, and **Search
+  Everywhere** (files, then symbols and actions as later phases add them).
+- Settings UI over JSON settings. Recent projects and a welcome screen. Session restore (open tabs, layout).
+
+### Phase 2: Editor core (5–7 weeks)
+
+- The full piece tree, undo and redo, encodings (UTF-8 and UTF-16 with BOM detection), line endings, and
+  autosave and external-change reload.
+- Everything in the editor section above, minus the language-specific parts.
+- Find and replace in a file; find in files with a results tool window.
+- Large-file mode: past a size limit, turn off syntax and wrap, and open read-only past a second limit.
+
+### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
+
+- The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
+- tree-sitter highlighting, folding, indentation and outline (the Structure tool window).
+- A full LSP client: completion (with snippets and resolve), hover, signature help, diagnostics (push and pull),
+  go to definition/declaration/type, find usages, rename, document and workspace symbols, code actions and quick
+  fixes, formatting (clang-format through clangd), inlay hints, semantic tokens over tree-sitter colors, call
+  hierarchy, type hierarchy, and switching between header and source (`textDocument/switchSourceHeader`).
+- A Problems tool window, and server status with restart in the status bar.
+- clangd setup: find it on the system or download a pinned build; per-project `.clangd` and flags; background
+  indexing progress (`$/progress`).
+
+### Phase 4: CMake projects, build and run (3–4 weeks)
+
+- Open a folder with `CMakeLists.txt`: detect presets or create a default build directory, configure, and read the
+  CMake File API reply for targets, sources and artifacts. Reconfigure when CMake files change.
+- Write `compile_commands.json` and point clangd at it. Show profile switching (Debug or Release, presets) in the
+  toolbar.
+- Toolchains: detect GCC, Clang and MSVC (through `vswhere` and the developer environment). Ninja or Make.
+- Build, rebuild and clean per target. Build output goes into a tool window with problem matchers for GCC, Clang
+  and MSVC, so errors are clickable.
+- Run configurations: target, arguments, working directory, environment. Output goes to a Run tool window.
+- Tests: CTest discovery (`ctest --show-only=json-v1`), run, re-run failed, and a test tree with results.
+  GoogleTest, Catch2 and doctest names come through CTest.
+- Plain `compile_commands.json` and Makefile projects as a fallback.
+
+### Phase 5: Debugger (4–6 weeks)
+
+- A DAP client, plus lldb-dap and `gdb -i=dap` adapters, chosen per toolchain (LLDB on macOS; GDB or LLDB on Linux;
+  on Windows, lldb-dap for Clang and MinGW builds. MSVC-built code needs a separate decision: see open questions).
+- Breakpoints in the gutter: line, conditional, hit count, logpoints, function and exception breakpoints.
+- Debug tool window: threads and frames, variables (a lazy tree), watches, the debug console, inline values in the
+  editor, and execution point highlighting.
+- Run to cursor, set next statement, attach to a process. Later: disassembly, memory view, and core dumps.
+
+**M1, "C++ daily driver"**, is done after Phase 5 plus Phase 6's terminal and git basics. Dogfood: develop
+CodeMan and the kit in CodeMan.
+
+### Phase 6: Terminal, VCS and search (3–4 weeks, can overlap Phases 3–5)
+
+- Terminal tool window: libvterm plus a PTY, several tabs, the user's shell, links to `file:line` in output.
+- Git: changed-file gutter markers, a Commit tool window (stage, unstage, commit, amend), a side-by-side diff
+  viewer, branches (switch, create), log, blame annotations, and push or pull through the git executable.
+- Go to file, class or symbol, recent files, and recent locations.
+
+### Phase 7: Java and Kotlin, M2 (5–7 weeks)
+
+- JDK detection and management (find installed JDKs, `JAVA_HOME`, the project's toolchain).
+- `java` pack: JDT LS, tree-sitter-java, Maven and Gradle import through JDT LS, java-debug, JUnit test running.
+- `kotlin` pack: kotlin-lsp (alpha, see risks), tree-sitter-kotlin, Gradle Kotlin DSL support, debugging through
+  java-debug.
+- Gradle and Maven tool windows listing tasks and goals, running them with problem matchers.
+- Mixed Java and Kotlin projects.
+
+### Phase 8: Extensions v2 and the SDK (4–6 weeks)
+
+- wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
+- The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.
+- Extension manager UI: install from a folder, a `.cmx` archive or a git URL; enable, disable and update.
+- SDK: templates for Rust and C++ extensions, a sample language pack (Rust, Go or Zig as a test that the system
+  works for a language we didn't plan for), and documentation.
+
+### Phase 9: Packaging, CI and release (2–3 weeks, partly earlier)
+
+- Installers: MSI or MSIX on Windows, a signed and notarized `.dmg` on macOS, AppImage and `.tar.gz` on Linux
+  (Flatpak later).
+- Update checks. Crash reports written locally, with the user choosing whether to send them.
+- Startup and typing-latency benchmarks in CI so regressions show up.
+- `docs/` for users: getting started, keymaps, writing an extension.
+
+## Risks
+
+| Risk | What we do |
+|---|---|
+| RmlUi can't draw a big editor fast enough | Phase 0 measures it first. Fallback: draw editor text through the kit's render interface directly, bypassing RmlUi layout for that element |
+| Completion and hover popups take focus away from the editor | Needed in the kit (it's already on its list); do it before Phase 3 |
+| Kotlin LSP is alpha | Pin a version, and keep fwcd's server as a setting. Kotlin is M2, so the server will have had more time |
+| Language servers differ in quality | A server per language is a setting, so users can switch. Protocol tests against recorded sessions |
+| Debugging MSVC-built code on Windows | lldb-dap's PDB support is partial. Look at it before Phase 5 (see open questions) |
+| wasmtime is a Rust project | Use its prebuilt C API release artifacts. If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
+| Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Download servers on first use, with pinned versions and checksums. The system's copy works too |
+| Scope: JetBrains has hundreds of people | Protocols over custom engines; C++ first; M1 is the bar before anything else |
+| Kit changes break CodeMan | Pin the kit at a tag; work on both side by side through `../Tm-UI-Kit-Cpp` |
+
+## Open questions
+
+1. **Kit or CodeMan?** Do split panes, the tree view and tooltips go into the kit (recommended, since they are
+   generic), and should docking go there later?
+2. **Windows C++ debugging:** is lldb-dap enough, or do we need an adapter for Microsoft's debug engine?
+   Microsoft's own adapter (`vsdbg`) is licensed for Microsoft products only, so it can't be used.
+3. **License** for CodeMan: MIT like the kit, or something else (Apache-2.0, or a copyleft license)?
+4. **Extension languages:** is Rust plus C/C++ enough for Tier 2 authors at first, or does Kotlin/Wasm matter early,
+   given the Kotlin audience?
+5. **Grammar delivery:** WASM-only for third-party grammars (simplest for authors), or allow native libraries too?
+6. **Keymap:** start with IntelliJ's default shortcuts, or VS Code's?
