@@ -245,6 +245,11 @@ split down, file-type icons, moving files by drag and drop, and a VS Code keymap
 
 ### Phase 2: Editor core (5–7 weeks)
 
+Status: **the core is in** ([PHASE2.md](PHASE2.md)). It has a persistent piece tree, an editing model with multiple
+carets and grouped undo, IntelliJ's editing commands, soft wrap, encodings and line endings, PCRE2 find and replace,
+Find in Files with a Find tool window, autosave, reload on external change with a conflict dialog, and a large-file
+mode. Folding and the sticky scope header move to Phase 3, which brings tree-sitter structure.
+
 - The full piece tree, undo and redo, encodings (UTF-8 and UTF-16 with BOM detection), line endings, and
   autosave and external-change reload.
 - Everything in the editor section above, minus the language-specific parts.
