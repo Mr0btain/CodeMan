@@ -18,6 +18,7 @@ cm_embed_text(codeman-core NAME cpp_highlights FILES ${CM_CPP_HIGHLIGHTS})
 # codeman-ui: the kit-based front end
 add_library(codeman-ui STATIC
     ui/EditorElement.cpp
+    ui/Keymap.cpp
 )
 target_link_libraries(codeman-ui PUBLIC codeman-core TmUiKit::tmui)
 

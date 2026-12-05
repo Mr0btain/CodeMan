@@ -370,7 +370,7 @@ std::size_t EditorElement::columnOf(std::size_t offset) const
     std::size_t column = 0;
     for (unsigned char c : text) {
         if (c == '\t')
-            column = (column / tabSize + 1) * tabSize;
+            column = (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_);
         else if (!isContinuation(c))
             ++column;
     }
@@ -385,7 +385,7 @@ std::size_t EditorElement::offsetAtColumn(std::size_t line, float target) const
     std::size_t i = 0;
     while (i < text.size()) {
         const unsigned char c = static_cast<unsigned char>(text[i]);
-        const std::size_t next = c == '\t' ? (column / tabSize + 1) * tabSize : column + 1;
+        const std::size_t next = c == '\t' ? (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_) : column + 1;
         // Past the middle of this character: the caret goes after it
         if (target * 2 < float(column + next))
             break;
@@ -560,6 +560,9 @@ bool EditorElement::onKey(Rml::Event& event)
 #else
     const bool command = event.GetParameter<int>("ctrl_key", 0) != 0;
     const bool word = command;
+    // Alt with a key is a shortcut (Alt+Left: previous tab), not editing
+    if (event.GetParameter<int>("alt_key", 0) != 0)
+        return false;
 #endif
     const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
     const float page = std::max(1.f, std::floor(GetClientHeight() / lineHeight_) - 1);
@@ -598,7 +601,8 @@ bool EditorElement::onKey(Rml::Event& event)
         return true;
     case KI_TAB:
         if (!shift)
-            insertText(std::string(std::size_t(tabSize - columnOf(caret_) % tabSize), ' '));
+            insertText(insertSpaces_ ? std::string(std::size_t(tabSize_ - columnOf(caret_) % std::size_t(tabSize_)), ' ')
+                                     : std::string("\t"));
         return true;
     case KI_RETURN:
     case KI_NUMPADENTER:
@@ -611,9 +615,7 @@ bool EditorElement::onKey(Rml::Event& event)
         return false;
     switch (key) {
     case KI_A:
-        anchor_ = 0;
-        caret_ = buffer_.length();
-        caretMoved();
+        selectAll();
         return true;
     case KI_Z:
         shift ? redo() : undo();
@@ -622,23 +624,52 @@ bool EditorElement::onKey(Rml::Event& event)
         redo();
         return true;
     case KI_C:
+        copy();
+        return true;
     case KI_X:
-        if (hasSelection()) {
-            Rml::GetSystemInterface()->SetClipboardText(selectedText());
-            if (key == KI_X)
-                eraseSelection();
-        }
+        cut();
         return true;
-    case KI_V: {
-        Rml::String text;
-        Rml::GetSystemInterface()->GetClipboardText(text);
-        if (!text.empty())
-            insertText(text);
+    case KI_V:
+        paste();
         return true;
-    }
     default:
         return false;
     }
+}
+
+void EditorElement::selectAll()
+{
+    anchor_ = 0;
+    caret_ = buffer_.length();
+    caretMoved();
+}
+
+void EditorElement::copy()
+{
+    if (hasSelection())
+        Rml::GetSystemInterface()->SetClipboardText(selectedText());
+}
+
+void EditorElement::cut()
+{
+    if (hasSelection()) {
+        copy();
+        eraseSelection();
+    }
+}
+
+void EditorElement::paste()
+{
+    Rml::String text;
+    Rml::GetSystemInterface()->GetClipboardText(text);
+    if (!text.empty())
+        insertText(text);
+}
+
+void EditorElement::setTabSize(int size)
+{
+    tabSize_ = std::clamp(size, 1, 16);
+    lines_.clear();
 }
 
 void EditorElement::onMouse(Rml::Event& event)
@@ -782,7 +813,7 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
             const unsigned char c = static_cast<unsigned char>(text[i]);
             if (c == '\t') {
                 flush();
-                column = (column / tabSize + 1) * tabSize;
+                column = (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_);
                 runKind = -2;
                 continue;
             }

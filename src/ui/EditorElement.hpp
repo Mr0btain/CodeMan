@@ -85,6 +85,15 @@ public:
     void insertText(std::string_view text);
     void undo();
     void redo();
+    void selectAll();
+    void copy();
+    void cut();
+    void paste();
+
+    void setTabSize(int size);
+    void setInsertSpaces(bool spaces) { insertSpaces_ = spaces; }
+    /** Gives the editor keyboard focus */
+    void focusEditor() { Focus(true); }
 
     float scrollY() const { return scrollY_; }
     void scrollTo(float y);
@@ -168,7 +177,8 @@ private:
     float baseline_ = 13;
     float gutterWidth_ = 40;
     std::size_t gutterDigits_ = 0;
-    static constexpr int tabSize = 4;
+    int tabSize_ = 4;
+    bool insertSpaces_ = true;
 
     std::unordered_map<std::size_t, LineGeometry> lines_;
     std::unordered_map<std::size_t, LineGeometry> numbers_;
