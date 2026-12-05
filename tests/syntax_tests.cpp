@@ -96,3 +96,15 @@ TEST_CASE("background parsing catches up with edits made while it runs")
     CHECK(kindAt(*syntax, buffer, 5) == "comment");
     CHECK(kindAt(*syntax, buffer, buffer.lineStart(1)).rfind("type", 0) == 0);
 }
+
+TEST_CASE("predicates skip huge captures instead of running a regex over them")
+{
+    auto syntax = cm::Syntax::create(cm::cppLanguage());
+    REQUIRE(syntax);
+    // One identifier of 2 MB: C's query checks identifiers with #match? (constants are all caps)
+    const std::string name(2'000'000, 'A');
+    cm::TextBuffer buffer("int " + name + " = 1;\n");
+    syntax->parse(buffer);
+    CHECK_FALSE(syntax->highlights(buffer, 0, buffer.length()).empty());
+    CHECK(kindAt(*syntax, buffer, 0).rfind("type", 0) == 0);
+}

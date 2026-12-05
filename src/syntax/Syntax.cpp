@@ -59,6 +59,9 @@ TSInputEdit toTs(const SyntaxEdit& e)
             {e.startRow, e.startColumn}, {e.oldEndRow, e.oldEndColumn}, {e.newEndRow, e.newEndColumn}};
 }
 
+/** Longest capture a predicate (#match?, #eq?, #any-of?) looks at */
+constexpr std::size_t maxPredicateText = 256;
+
 /** One text predicate from the query (#eq?, #match?, #any-of? and their #not- forms) */
 struct Predicate {
     enum class Op { Eq, Match, AnyOf } op;
@@ -181,19 +184,34 @@ struct Syntax::Impl {
     bool matches(const TSQueryMatch& match, const TextBuffer& buffer) const
     {
         for (const Predicate& predicate : predicates[match.pattern_index]) {
+            // Predicates test names and short tokens. A longer capture counts as no match without being read: that
+            // keeps a huge node (a megabyte string in some file) away from std::regex, which recurses per character
+            // and would overflow the stack
+            bool tooLong = false;
             auto captureText = [&](std::uint32_t id) -> std::string {
                 for (std::uint16_t i = 0; i < match.capture_count; ++i)
                     if (match.captures[i].index == id) {
                         const TSNode node = match.captures[i].node;
-                        return buffer.text(ts_node_start_byte(node), ts_node_end_byte(node) - ts_node_start_byte(node));
+                        const std::size_t length = ts_node_end_byte(node) - ts_node_start_byte(node);
+                        if (length > maxPredicateText) {
+                            tooLong = true;
+                            return {};
+                        }
+                        return buffer.text(ts_node_start_byte(node), length);
                     }
                 return {};
             };
             const std::string text = captureText(predicate.capture);
+            const std::string other = predicate.otherIsCapture ? captureText(predicate.otherCapture) : std::string();
+            if (tooLong) {
+                if (!predicate.negate)
+                    return false;
+                continue;
+            }
             bool result = false;
             switch (predicate.op) {
             case Predicate::Op::Eq:
-                result = predicate.otherIsCapture ? text == captureText(predicate.otherCapture)
+                result = predicate.otherIsCapture ? text == other
                                                   : (!predicate.values.empty() && text == predicate.values[0]);
                 break;
             case Predicate::Op::Match:
