@@ -16,6 +16,8 @@
 #include "Builds.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
+#include "Tests.hpp"
+#include "TestsView.hpp"
 #include "HierarchyView.hpp"
 #include "Refactoring.hpp"
 #include "LanguageServers.hpp"
@@ -90,6 +92,8 @@ public:
     OutputView& buildView() { return *buildView_; }
     Runs& runs() { return *runs_; }
     OutputView& runView() { return *runView_; }
+    Tests& tests() { return *tests_; }
+    TestsView& testsView() { return *testsView_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
@@ -186,6 +190,15 @@ private:
     std::unique_ptr<OutputView> buildView_;
     std::unique_ptr<Runs> runs_;
     std::unique_ptr<OutputView> runView_;
+    std::unique_ptr<Tests> tests_;
+    std::unique_ptr<TestsView> testsView_;
+    bool testsRenderPending_ = false;
+    /** The configure the tests were last listed after */
+    int testsListedAfter_ = -1;
+    /** Redraws the Tests window after this frame's changes */
+    void showTests();
+    /** Saves the files and runs [names] (empty: all), showing the Tests window */
+    void startTests(const std::vector<std::string>& names);
     /** Opens a build's or a run's problem at its line */
     void openProblem(const BuildProblem& problem);
     /** Saves the files and runs the chosen configuration, showing the Run window */

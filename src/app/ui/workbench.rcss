@@ -658,3 +658,22 @@ cm-editor {
 /* Run Configurations */
 .cm-run-config-top { padding-bottom: 8dp; }
 .cm-run-config-fields { display: flex; flex-direction: column; gap: 10dp; }
+
+/* Tests: the tree, and the chosen test's output */
+#tests { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
+.cm-tests-tree { display: flex; flex-direction: column; width: 38%; min-width: 220dp; min-height: 0; border-right: 1dp var(--tm-hairline); }
+.cm-tests-summary { padding: 4dp 12dp; }
+.cm-tests-list { flex: 1 1 0; min-height: 0; padding: 0 4dp 4dp 4dp; focus: auto; }
+.cm-tests-output { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.cm-tests-empty { padding: 8dp; white-space: normal; }
+.cm-test-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; height: 24dp; padding: 0 8dp; border-radius: var(--tm-radius-chip); cursor: pointer; }
+.cm-test-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-test-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-test-indent { padding-left: 26dp; }
+.cm-test-group .cm-test-name { font-weight: 600; }
+.cm-test-name { flex: 1 1 auto; overflow: hidden; white-space: nowrap; }
+.cm-test-icon { width: 14dp; height: 14dp; flex: 0 0 auto; }
+.cm-test-passed { image-color: var(--tm-success); }
+.cm-test-failed { image-color: var(--tm-danger); }
+.cm-test-skipped, .cm-test-queued, .cm-test-notrun { image-color: var(--tm-text-faint); }
+.cm-test-running { image-color: var(--tm-accent); }

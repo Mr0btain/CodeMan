@@ -1,6 +1,6 @@
 # Phase 4: CMake projects, build and run
 
-Status: **in progress**. Parts 1 to 3 are done.
+Status: **in progress**. Parts 1 to 4 are done.
 
 - **Part 1: the project model.** Profiles from CMake presets, configuring in the background, targets from CMake's
   File API, and clangd pointed at the build's `compile_commands.json`.
@@ -8,6 +8,8 @@ Status: **in progress**. Parts 1 to 3 are done.
   goes to a Build window, where GCC, Clang, MSVC and linker errors are clickable.
 - **Part 3: running.** Run configurations (target, arguments, working folder, environment), Run from the top bar,
   and a Run window with the program's output and a line for its input.
+- **Part 4: tests.** CTest's tests in a Tests window, grouped by suite, with Run All, Rerun Failed, running one test
+  or a group, and each test's output.
 
 ## The project model (part 1)
 
@@ -127,7 +129,37 @@ Status: **in progress**. Parts 1 to 3 are done.
   **Remove** deletes one (one is always left), and names must be unique.
 - **Processes** can now be given environment variables (`ProcessOptions`), on POSIX and Windows.
 
-## Self-test (115 of 115 pass)
+## Tests (part 4)
+
+- **Listing.** `ctest --show-only=json-v1` in the build folder (`src/project/CTest.cpp`), after each configure and
+  each successful build, since `gtest_discover_tests`, `catch_discover_tests` and `doctest_discover_tests` list
+  tests at build time. A project without `enable_testing()` has no `CTestTestfile.cmake` and no tests. Only trusted
+  projects' tests are listed. A test keeps its last result while its name stays.
+- **Each test** has its name, command, working folder, labels, whether it's disabled, and where `add_test` (or the
+  discover call) is, from CTest's backtrace.
+- **Running.**
+  - **Run All Tests**, **Rerun Failed Tests** and **Refresh Tests** are in the Run menu; Run All and Rerun Failed
+    are in the Tests window's header too, with Stop.
+  - Double-clicking a test runs it; double-clicking a group runs its tests.
+  - Files are saved and the project is built first (all targets, since CodeMan can't tell which targets the tests
+    need). A failed build doesn't run them.
+  - Then `ctest -V --no-tests=error -j <cores> [-C <configuration>] [-R ^(name|name)$]` runs in the build folder.
+    Names are matched exactly: regex characters in them are escaped.
+  - Stop (Ctrl+F2) stops the tests, or the build they wait for. What didn't finish goes back to "not run".
+- **Reading results** as they come, from `ctest -V`: "Start 3: name" marks a test running, "3: …" lines are its
+  output, and "Test #3: name …… Passed 0.01 sec" its result. Passed, Failed (also exceptions, timeouts, and a
+  missing executable), and Skipped (`SKIP_RETURN_CODE`, or disabled).
+- **The Tests window** (in the Run menu and View menu), at the bottom:
+  - On the left, a summary ("3 tests: 2 passed, 1 failed") and the tree. Tests named `Suite.Test` (GoogleTest's
+    names) are grouped under their suite, with the group's status; others are listed alone. Each shows its status
+    (a check, an alert, a dash, a clock while queued, a spinner while running) and time.
+  - On the right, the chosen test's status, command and output, or all of ctest's output when none is chosen. Places
+    in a test's output (`file:line`, relative to its working folder) open on click, as in the Run window.
+  - It redraws at most once a frame, however many results arrive.
+- **The status bar** says "Running tests…", then "Tests: 2 passed, 1 failed". When tests fail and the window is
+  hidden, it opens; otherwise its button gets a dot.
+
+## Self-test (119 of 119 pass)
 
 The Phase 3 checks pass. These are new, and run when cmake is installed:
 
@@ -162,11 +194,20 @@ Part 3's:
 - Edit Configurations saves a changed argument, and the configuration becomes the user's.
 - The session keeps the configurations and the one chosen.
 
+Part 4's:
+
+- Adding `enable_testing()` and three tests to `CMakeLists.txt` reconfigures and lists them, with where each was
+  added, as three rows and a "Suite" group.
+- Run All Tests builds and runs them: one passes, one fails, one is skipped (`SKIP_RETURN_CODE`).
+- The failed test's output is shown, with its `main.cpp:3` clickable.
+- After fixing the code, Rerun Failed Tests runs only that test (`-R ^(Suite\.fails)$`), and it passes.
+
 The unit tests cover presets (inheritance across both files, macros, `$env{}`, conditions, broken files, this
 repository's own presets) and reading a File API reply. Part 2 adds the build output parser (GCC, Clang, MSVC,
 linkers, make's folders, color codes), the build command, and stopping a process tree. Part 3 adds splitting
 arguments, environment variables, keeping configurations in step with the targets, the working folder, places in a
-program's output, and passing an environment to a process.
+program's output, and passing an environment to a process. Part 4 adds CTest's JSON list, reading `ctest -V` (names
+with spaces, long names without dots, exceptions, skipped and disabled tests), the ctest commands, and suite names.
 
 ## Performance
 
@@ -187,3 +228,8 @@ read their output on their own threads, and the UI gets it a chunk at a time.
 4. **Program output names places loosely.** Compilers say `error:`; an assertion says `main.cpp:12: check failed`,
    GoogleTest `main.cpp(12): error`, doctest `main.cpp:12: ERROR:`. The Run window matches any `file.ext:line` at
    the start of a line, and only keeps it when the file exists, so a time like `12:30` or a URL isn't one.
+5. **ctest's result lines are hard to split.** A name can have spaces, and a long one gets no dots before its
+   result, so "fail One ....***Failed" can't be split at the first word after the name. The parser only accepts the
+   results ctest prints (Passed, Failed…, Skipped, Not Run…, Exception…, Timeout), so the name is what's before.
+6. **The self-test's clangd checks are timing-sensitive.** In one of five runs while writing part 4, the call
+   hierarchy checks (Phase 3, before any CMake code runs) failed; the other four passed all 119.

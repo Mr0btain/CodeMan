@@ -1082,6 +1082,70 @@ public:
             tools.hide("run");
             tools.hide("build");
             frames(1);
+
+            // Phase 4, part 4: tests through CTest
+            auto& tests = bench_.tests();
+            writeFile(project_ / "src/main.cpp",
+                      "#include <cstdio>\n#include <cstring>\n"
+                      "int main(int argc, char** argv) {\n"
+                      "    if (argc > 1 && !std::strcmp(argv[1], \"fail\")) { std::printf(\"%s:3: check failed\\n\", __FILE__); return 1; }\n"
+                      "    if (argc > 1 && !std::strcmp(argv[1], \"skip\")) return 77;\n"
+                      "    return 0;\n"
+                      "}\n");
+            const int listed = tests.discoveries();
+            const int configuredBefore = cmake.runs();
+            writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(demo CXX)\n"
+                                                   "add_executable(demo src/main.cpp)\n"
+                                                   "add_custom_target(slow COMMAND ${CMAKE_COMMAND} -E sleep 30)\n"
+                                                   "enable_testing()\n"
+                                                   "add_test(NAME passes COMMAND demo)\n"
+                                                   "add_test(NAME Suite.fails COMMAND demo fail)\n"
+                                                   "add_test(NAME Suite.skips COMMAND demo skip)\n"
+                                                   "set_tests_properties(Suite.skips PROPERTIES SKIP_RETURN_CODE 77)\n");
+            const bool listedTests = waitFor([&] {
+                return cmake.runs() > configuredBefore && !cmake.busy() && tests.discoveries() > listed && !tests.discovering() &&
+                       tests.items().size() == 3;
+            }, 60000);
+            frames(2);
+            const cm::Tests::Item* failing = tests.find("Suite.fails");
+            if (!listedTests || !failing || bench_.testsView().rowCount() != 4)
+                std::printf("       listed %d, %zu tests, file %s line %d, rows %zu\n", int(listedTests), tests.items().size(),
+                            failing ? failing->info.file.string().c_str() : "-", failing ? failing->info.line : 0,
+                            bench_.testsView().rowCount());
+            check("A configure lists the project's tests, grouped by suite",
+                  listedTests && failing && failing->info.file == project_ / "CMakeLists.txt" && failing->info.line == 7 &&
+                      bench_.testsView().rowCount() == 4);
+            int testRuns = tests.runs();
+            bench_.commands().run("test.runAll");
+            waitFor([&] { return tests.runs() > testRuns; }, 120000);
+            frames(2);
+            auto statusOf = [&](const char* name) {
+                const cm::Tests::Item* item = tests.find(name);
+                return item ? item->status : cm::TestStatus::NotRun;
+            };
+            check("Run All Tests builds and runs them: one passes, one fails, one is skipped",
+                  tools.visible("tests") && statusOf("passes") == cm::TestStatus::Passed &&
+                      statusOf("Suite.fails") == cm::TestStatus::Failed && statusOf("Suite.skips") == cm::TestStatus::Skipped);
+            if (statusOf("Suite.fails") != cm::TestStatus::Failed)
+                std::printf("       %s\n", tests.output().c_str());
+            bench_.testsView().select("Suite.fails");
+            frames(2);
+            Rml::ElementList testLinks;
+            document_->GetElementById("tests")->GetElementsByClassName(testLinks, "cm-output-link");
+            failing = tests.find("Suite.fails");
+            check("A failed test's output is shown, with its place clickable",
+                  failing && failing->output.size() == 1 && testLinks.size() == 1);
+            writeFile(project_ / "src/main.cpp", "int main() { return 0; }\n");
+            testRuns = tests.runs();
+            bench_.commands().run("test.rerunFailed");
+            waitFor([&] { return tests.runs() > testRuns; }, 120000);
+            check("Rerun Failed Tests runs only the failed one, and it passes now",
+                  statusOf("Suite.fails") == cm::TestStatus::Passed && tests.output().find("^(Suite\\.fails)$") != std::string::npos &&
+                      tests.output().find("Start 1: passes") == std::string::npos);
+            snap("tests.png");
+            tools.hide("tests");
+            tools.hide("build");
+            frames(1);
         }
 
         // Settings apply as they change

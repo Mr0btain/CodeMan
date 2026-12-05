@@ -56,7 +56,8 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "view.toggleBuild"}},
-    {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "view.toggleRun"}},
+    {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "test.runAll", "test.rerunFailed",
+             "test.refresh", "view.toggleRun", "view.toggleTests"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -168,12 +169,33 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
     runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
     runView_ = std::make_unique<OutputView>(document_->GetElementById("run"), true);
+    tests_ = std::make_unique<Tests>(app_, *cmake_, *builds_);
+    testsView_ = std::make_unique<TestsView>(document_->GetElementById("tests"));
+    tests_->onChange = [this] {
+        showTests();
+        showBuildTarget();
+    };
+    tests_->onMessage = [this](const std::string& text) { message(text); };
+    tests_->onFinished = [this](int passed, int failed) {
+        tools_->setBadge("tests", !tools_->visible("tests"));
+        status("Tests: " + std::to_string(passed) + " passed, " + std::to_string(failed) + " failed");
+        if (failed > 0 && !tools_->visible("tests"))
+            tools_->show("tests", false);
+    };
+    testsView_->onSelect = [this] { showTests(); };
+    testsView_->onRun = [this](const std::vector<std::string>&) { startTests(testsView_->selectedNames(*tests_)); };
+    testsView_->onOpen = [this](const BuildProblem& problem) { openProblem(problem); };
     cmake_->onChange = [this] {
         cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
         showCMakeProfiles();
         runs_->modelChanged();
         showBuildTarget();
         builds_->cmakeChanged();
+        // Each configure's tests
+        if (cmake_->state() == CMakeProjects::State::Ready && cmake_->runs() != testsListedAfter_) {
+            testsListedAfter_ = cmake_->runs();
+            tests_->discover();
+        }
     };
     builds_->onStart = [this] { buildView_->clear(); };
     builds_->onLine = [this](const std::string& text, int index) {
@@ -209,6 +231,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         if (!ok && !tools_->visible("build"))
             tools_->show("build", false);
         runs_->buildFinished(ok);
+        tests_->buildFinished(ok);
+        // A build can add tests (gtest_discover_tests lists them then)
+        if (ok)
+            tests_->discover();
     };
     buildView_->onOpen = [this](int index) {
         if (index >= 0 && std::size_t(index) < builds_->problems().size())
@@ -515,10 +541,23 @@ void Workbench::addCommands()
                    [this] {
                        if (runs_->busy())
                            runs_->stop();
+                       else if (tests_->busy())
+                           tests_->stop();
                        else
                            builds_->stop();
                    },
-                   [this] { return runs_->busy() || builds_->busy(); }, "codeman://icons/stop.svg"});
+                   [this] { return runs_->busy() || tests_->busy() || builds_->busy(); }, "codeman://icons/stop.svg"});
+    commands_.add({"test.runAll", "Run All Tests", "Run", [this] { startTests({}); }, canBuild, "codeman://icons/test.svg"});
+    commands_.add({"test.rerunFailed", "Rerun Failed Tests", "Run",
+                   [this] {
+                       saveQuietly();
+                       if (tests_->rerunFailed())
+                           tools_->show("tests", false);
+                   },
+                   [this] { return hasProject() && tests_->count(TestStatus::Failed) > 0; }});
+    commands_.add({"test.refresh", "Refresh Tests", "Run", [this] { tests_->discover(); }, canBuild});
+    commands_.add({"view.toggleTests", "Tests", "View", [this] { tools_->activate("tests"); }, canBuild,
+                   "codeman://icons/test.svg"});
     commands_.add({"run.editConfigurations", "Edit Configurations…", "Run", [this] { editRunConfigurations(); },
                    [this] { return hasProject() && cmake_->active() && !runs_->configurations().empty(); }});
     commands_.add({"view.toggleRun", "Run", "View", [this] { tools_->activate("run"); }, canBuild,
@@ -989,6 +1028,8 @@ bool Workbench::openProject(const fs::path& path)
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     builds_->reset();
     builds_->setTarget(session.buildTarget);
+    tests_->reset();
+    testsListedAfter_ = -1;
     runs_->reset();
     {
         std::vector<RunConfiguration> configs;
@@ -1067,6 +1108,7 @@ void Workbench::closeProject()
     completion_->hide();
     completion_->hideSignature();
     editors_->closeAll();
+    tests_->reset();
     runs_->reset();
     builds_->reset();
     cmake_->setRoot({}, {}, false);
@@ -1176,7 +1218,7 @@ void Workbench::showBuildTarget()
     if (!widget || !builds_ || !runs_)
         return;
     const bool show = hasProject() && cmake_->active();
-    const bool busy = builds_->busy() || runs_->busy();
+    const bool busy = builds_->busy() || runs_->busy() || (tests_ && tests_->busy());
     widget->SetClass("cm-hidden", !show);
     document_->GetElementById("build-button")->SetClass("cm-hidden", !show || builds_->busy());
     document_->GetElementById("run-button")->SetClass("cm-hidden", !show || !runs_->selected());
@@ -1262,6 +1304,31 @@ void Workbench::startRun()
     saveQuietly();
     if (runs_->run())
         tools_->show("run", false);
+    else if (cmake_->state() == CMakeProjects::State::Untrusted)
+        tools_->show("cmake", false);
+}
+
+void Workbench::showTests()
+{
+    if (testsRenderPending_)
+        return;
+    testsRenderPending_ = true;
+    // Once a frame, however many results came
+    app_.post([this, alive = std::weak_ptr<char>(alive_)] {
+        if (alive.expired())
+            return;
+        testsRenderPending_ = false;
+        testsView_->show(*tests_);
+    });
+}
+
+void Workbench::startTests(const std::vector<std::string>& names)
+{
+    if (!hasProject())
+        return;
+    saveQuietly();
+    if (tests_->run(names))
+        tools_->show("tests", false);
     else if (cmake_->state() == CMakeProjects::State::Untrusted)
         tools_->show("cmake", false);
 }
@@ -1740,6 +1807,7 @@ void Workbench::afterFrame()
                                  : cmake_->busy()            ? "Configuring CMake…"
                                  : builds_->busy()           ? builds_->title() + "…"
                                  : runs_->running()          ? "Running " + runs_->current() + "…"
+                                 : tests_->state() == Tests::State::Running ? "Running tests…"
                                                              : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;
@@ -2101,6 +2169,16 @@ void Workbench::addToolWindows()
                              {"codeman://icons/stop.svg", "Stop", [this] { runs_->stop(); }}},
                  // Its output isn't kept
                  .restore = false});
+    tools_->add({.id = "tests",
+                 .title = "Tests",
+                 .icon = "codeman://icons/test.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleTests",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"tests\"/>"); },
+                 .focus = [this] { testsView_->focus(); },
+                 .actions = {{"codeman://icons/run.svg", "Run All Tests", [this] { startTests({}); }},
+                             {"refresh-cw", "Rerun Failed Tests", [this] { commands_.run("test.rerunFailed"); }},
+                             {"codeman://icons/stop.svg", "Stop", [this] { tests_->stop(); }}}});
     tools_->add({.id = "hierarchy",
                  .title = "Hierarchy",
                  .icon = "codeman://icons/hierarchy.svg",
