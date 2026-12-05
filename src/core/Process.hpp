@@ -8,9 +8,23 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace cm {
+
+struct ProcessOptions {
+    std::string workingDir;
+    /** stderr into the same pipe as stdout */
+    bool mergeErrors = false;
+    /**
+     * It and what it starts in a group of their own (a process group, or a job object on Windows), so stopping it
+     * stops them all: for builds, whose compilers would otherwise outlive it and keep its output open
+     */
+    bool tree = false;
+    /** Variables set on top of ours */
+    std::vector<std::pair<std::string, std::string>> environment;
+};
 
 class Process {
 public:
@@ -22,6 +36,7 @@ public:
      */
     static std::unique_ptr<Process> start(const std::vector<std::string>& argv, const std::string& workingDir = {},
                                           bool mergeErrors = false, bool tree = false);
+    static std::unique_ptr<Process> start(const std::vector<std::string>& argv, const ProcessOptions& options);
     ~Process();
 
     Process(const Process&) = delete;

@@ -17,7 +17,8 @@ add_executable(codeman
     CMakeProjects.cpp
     CMakeView.cpp
     Builds.cpp
-    BuildView.cpp
+    Runs.cpp
+    OutputView.cpp
     ProcessRunner.cpp
     Tooltips.cpp
     ProjectView.cpp

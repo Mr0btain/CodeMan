@@ -24,10 +24,15 @@ void ProcessRunner::join()
     process_.reset();
 }
 
-bool ProcessRunner::start(const std::vector<std::string>& command, const std::filesystem::path& workingDir)
+bool ProcessRunner::start(const std::vector<std::string>& command, const std::filesystem::path& workingDir,
+                          const std::vector<std::pair<std::string, std::string>>& environment)
 {
     stop();
-    std::shared_ptr<Process> process(Process::start(command, workingDir.string(), true, true).release());
+    std::shared_ptr<Process> process(Process::start(command, ProcessOptions{.workingDir = workingDir.string(),
+                                                                            .mergeErrors = true,
+                                                                            .tree = true,
+                                                                            .environment = environment})
+                                         .release());
     if (!process)
         return false;
     process_ = process;
@@ -60,6 +65,12 @@ bool ProcessRunner::start(const std::vector<std::string>& command, const std::fi
         });
     });
     return true;
+}
+
+bool ProcessRunner::write(const std::string& text)
+{
+    // The UI thread writes while the worker reads: different pipes
+    return running_ && process_ && process_->write(text);
 }
 
 void ProcessRunner::stop()

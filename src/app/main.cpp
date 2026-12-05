@@ -908,17 +908,20 @@ public:
 
             // Phase 4, part 2: building
             Rml::Element* targetWidget = document_->GetElementById("build-target");
-            check("The top bar shows the build target", targetWidget && !targetWidget->IsClassSet("cm-hidden") &&
-                                                            document_->GetElementById("build-target-name")->GetInnerRML() == "All Targets");
+            check("The top bar shows the run configuration made for the executable",
+                  targetWidget && !targetWidget->IsClassSet("cm-hidden") &&
+                      document_->GetElementById("build-target-name")->GetInnerRML() == "demo" &&
+                      bench_.runs().selected() && bench_.runs().selected()->target == "demo" &&
+                      !document_->GetElementById("run-button")->IsClassSet("cm-hidden"));
             waitFor([&] { return !builds.busy(); }, 120000);
             const cm::CMakeTarget* demoTarget = cmake.model().target("demo");
             const fs::path artifact = demoTarget && !demoTarget->artifacts.empty() ? demoTarget->artifacts.front() : fs::path();
-            check("Build builds all targets once CMake is done",
+            check("Build builds the chosen configuration's target once CMake is done",
                   builds.state() == cm::Builds::State::Succeeded && !artifact.empty() && fs::exists(artifact) &&
-                      builds.output().find("Build all targets finished") != std::string::npos &&
+                      builds.output().find("Build demo finished") != std::string::npos &&
                       bench_.buildView().lineCount() > 2);
-            if (builds.state() != cm::Builds::State::Succeeded)
-                std::printf("       %s\n", builds.output().c_str());
+            if (builds.state() != cm::Builds::State::Succeeded || !fs::exists(artifact) || builds.output().find("Build demo finished") == std::string::npos)
+                std::printf("       state %d, artifact %s\n%s\n", int(builds.state()), artifact.string().c_str(), builds.output().c_str());
 
             // An error: a problem with its file and line, and clicking it opens the file there
             builds.setTarget("demo");
@@ -935,7 +938,7 @@ public:
                       error->file == project_ / "src/main.cpp" && error->line == 2 &&
                       builds.title() == "Build demo");
             Rml::ElementList links;
-            document_->GetElementsByClassName(links, "cm-build-link");
+            document_->GetElementsByClassName(links, "cm-output-link");
             Rml::Element* link = links.empty() ? nullptr : links.front();
             if (link) {
                 link->ScrollIntoView(false);
@@ -979,6 +982,104 @@ public:
                       std::chrono::steady_clock::now() - stopAt < std::chrono::seconds(5));
             builds.setTarget("demo");
             check("The session keeps the build target", bench_.currentSession().buildTarget == "demo");
+            tools.hide("build");
+            frames(1);
+
+            // Phase 4, part 3: running
+            auto& runner = bench_.runs();
+            writeFile(project_ / "src/main.cpp",
+                      "#include <cstdio>\n#include <cstdlib>\n#include <filesystem>\n#include <iostream>\n#include <string>\n"
+                      "int main(int argc, char** argv) {\n"
+                      "    for (int i = 1; i < argc; ++i) std::printf(\"arg[%s]\\n\", argv[i]);\n"
+                      "    const char* v = std::getenv(\"CM_RUN_VALUE\");\n"
+                      "    std::printf(\"env[%s]\\n\", v ? v : \"\");\n"
+                      "    std::printf(\"cwd[%s]\\n\", std::filesystem::current_path().string().c_str());\n"
+                      "    std::printf(\"%s:2: check failed\\n\", __FILE__);\n"
+                      "    std::fflush(stdout);\n"
+                      "    std::string line;\n"
+                      "    std::getline(std::cin, line);\n"
+                      "    std::printf(\"got[%s]\\n\", line.c_str());\n"
+                      "    return 3;\n"
+                      "}\n");
+            {
+                std::vector<cm::RunConfiguration> configs = runner.configurations();
+                if (!configs.empty()) {
+                    configs[0].arguments = "one \"two words\"";
+                    configs[0].environment = "CM_RUN_VALUE=hello";
+                    configs[0].workingDir = "src";
+                    configs[0].generated = false;
+                }
+                runner.setConfigurations(configs);
+                runner.select("demo");
+            }
+            int ran = runner.runs();
+            bench_.commands().run("run.run");
+            const bool started = waitFor([&] { return runner.running() && runner.output().find("cwd[") != std::string::npos; }, 120000);
+            check("Run builds the target, then runs it with its arguments, environment and folder",
+                  started && tools.visible("run") && runner.output().find("arg[one]\narg[two words]\n") != std::string::npos &&
+                      runner.output().find("env[hello]") != std::string::npos &&
+                      runner.output().find("cwd[" + (project_ / "src").string() + "]") != std::string::npos);
+            if (!started)
+                std::printf("       %s\n%s\n", runner.output().c_str(), builds.output().c_str());
+            if (runner.problems().size() != 1)
+                std::printf("       %zu problems\n%s\n", runner.problems().size(), runner.output().c_str());
+            check("file:line in its output is a problem",
+                  runner.problems().size() == 1 && runner.problems()[0].file == project_ / "src/main.cpp" &&
+                      runner.problems()[0].line == 2);
+            if (bench_.runView().onInput)
+                bench_.runView().onInput("ping");
+            waitFor([&] { return runner.runs() > ran; }, 10000);
+            check("A typed line goes to its input, and its exit code shows",
+                  runner.state() == cm::Runs::State::Exited && runner.exitCode() == 3 &&
+                      runner.output().find("got[ping]") != std::string::npos &&
+                      runner.output().find("Process finished with exit code 3") != std::string::npos);
+
+            snap("run.png");
+            // Stop ends it
+            ran = runner.runs();
+            bench_.commands().run("run.run");
+            waitFor([&] { return runner.running(); }, 60000);
+            bench_.commands().run("run.stop");
+            check("Stop ends a running program", runner.state() == cm::Runs::State::Stopped && runner.runs() > ran);
+
+            // A failed build doesn't run
+            writeFile(project_ / "src/main.cpp", "int main() { return nope; }\n");
+            ran = runner.runs();
+            bench_.commands().run("run.run");
+            waitFor([&] { return runner.runs() > ran; }, 120000);
+            check("A failed build doesn't run",
+                  runner.state() == cm::Runs::State::Failed && runner.output().find("didn't run") != std::string::npos &&
+                      tools.visible("build"));
+            writeFile(project_ / "src/main.cpp", "int main() { return 0; }\n");
+
+            // Edit Configurations: a change in the dialog is saved
+            bench_.commands().run("run.editConfigurations");
+            frames(2);
+            Rml::Element* argumentsInput = nullptr;
+            Rml::Element* saveButton = nullptr;
+            for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                Rml::ElementList found;
+                doc->GetElementsByClassName(found, "cm-run-config-fields");
+                if (!found.empty() && found.front()->GetNumChildren() > 2)
+                    argumentsInput = found.front()->GetChild(2);
+                if (Rml::Element* actions = doc->GetElementById("tm-dialog-actions"); actions && actions->GetNumChildren() > 0)
+                    saveButton = actions->GetChild(actions->GetNumChildren() - 1);
+            }
+            if (argumentsInput && saveButton) {
+                tmui::TextField(argumentsInput).setValue("--fast");
+                frames(1);
+                snap("run-configurations.png");
+                click(saveButton);
+            }
+            check("Edit Configurations saves a change",
+                  argumentsInput && saveButton && runner.selected() && runner.selected()->arguments == "--fast" &&
+                      !runner.selected()->generated);
+            const cm::Session runSession = bench_.currentSession();
+            check("The session keeps the run configurations and the one chosen",
+                  runSession.runConfiguration == "demo" && runSession.runConfigurations.size() == runner.configurations().size() &&
+                      runSession.runConfigurations[0].value("arguments", "") == "--fast");
+            tools.hide("run");
             tools.hide("build");
             frames(1);
         }

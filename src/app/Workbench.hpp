@@ -14,7 +14,8 @@
 #include "CMakeProjects.hpp"
 #include "CMakeView.hpp"
 #include "Builds.hpp"
-#include "BuildView.hpp"
+#include "OutputView.hpp"
+#include "Runs.hpp"
 #include "HierarchyView.hpp"
 #include "Refactoring.hpp"
 #include "LanguageServers.hpp"
@@ -86,7 +87,9 @@ public:
     Session currentSession() { return captureSession(); }
     CMakeView& cmakeView() { return *cmakeView_; }
     Builds& builds() { return *builds_; }
-    BuildView& buildView() { return *buildView_; }
+    OutputView& buildView() { return *buildView_; }
+    Runs& runs() { return *runs_; }
+    OutputView& runView() { return *runView_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
@@ -180,7 +183,14 @@ private:
     /** The CMake window's header: its profiles */
     void showCMakeProfiles();
     std::unique_ptr<Builds> builds_;
-    std::unique_ptr<BuildView> buildView_;
+    std::unique_ptr<OutputView> buildView_;
+    std::unique_ptr<Runs> runs_;
+    std::unique_ptr<OutputView> runView_;
+    /** Opens a build's or a run's problem at its line */
+    void openProblem(const BuildProblem& problem);
+    /** Saves the files and runs the chosen configuration, showing the Run window */
+    void startRun();
+    void editRunConfigurations();
     /** Saves the files and builds, showing the Build window */
     void startBuild(BuildAction action, std::optional<std::string> target = std::nullopt);
     void openBuildTargetMenu(Rml::Element* anchor);

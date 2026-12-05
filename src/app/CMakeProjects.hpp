@@ -51,6 +51,7 @@ public:
     /** Trusts the project and configures it */
     void trust();
     bool active() const { return !root_.empty(); }
+    const std::filesystem::path& root() const { return root_; }
 
     const std::vector<CMakeProfile>& profiles() const { return profiles_; }
     /** The chosen profile, or null without a CMake project */

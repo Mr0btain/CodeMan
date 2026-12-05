@@ -1,9 +1,10 @@
-#include "BuildView.hpp"
+#include "OutputView.hpp"
 
 #include "ui/Listen.hpp"
 
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
+#include <tmui/components/Inputs.hpp>
 #include <tmui/tmui.hpp>
 
 namespace cm {
@@ -14,9 +15,9 @@ constexpr std::size_t maxLines = 20000;
 
 } // namespace
 
-BuildView::BuildView(Rml::Element* content)
+OutputView::OutputView(Rml::Element* content, bool input)
 {
-    content->SetInnerRML("<div class=\"cm-build-log tm-scroll\" tabindex=\"0\"/>");
+    content->SetInnerRML("<div class=\"cm-output-log tm-scroll\" tabindex=\"0\"/>");
     log_ = content->GetChild(0);
     const std::weak_ptr<char> alive = alive_;
     listen(log_, Rml::EventId::Click, [this, alive](Rml::Event& event) {
@@ -29,18 +30,46 @@ BuildView::BuildView(Rml::Element* content)
                 return;
             }
     });
+    if (input) {
+        Rml::ElementPtr row = content->GetOwnerDocument()->CreateElement("div");
+        row->SetClassNames("cm-output-input-row");
+        Rml::Element* rowElement = content->AppendChild(std::move(row));
+        tmui::TextField field(rowElement, {.placeholder = "Input for the program: Enter sends a line",
+                                           .size = tmui::Size::Small, .leadingIcon = "chevron-right"});
+        input_ = field.element();
+        field.onSubmit([this, alive, field](const std::string& text) mutable {
+            if (alive.expired())
+                return;
+            field.setValue("");
+            if (onInput)
+                onInput(text);
+        });
+        setInputEnabled(false);
+    }
 }
 
-void BuildView::focus() { log_->Focus(); }
+void OutputView::focus() { log_->Focus(); }
 
-void BuildView::clear()
+void OutputView::focusInput()
+{
+    if (input_)
+        tmui::TextField(input_).focus();
+}
+
+void OutputView::setInputEnabled(bool enabled)
+{
+    if (input_)
+        tmui::TextField(input_).setDisabled(!enabled);
+}
+
+void OutputView::clear()
 {
     while (log_->GetNumChildren() > 0)
         log_->RemoveChild(log_->GetChild(0));
     lines_ = 0;
 }
 
-void BuildView::addLine(const std::string& text, int problem, const std::string& tone, bool clickable)
+void OutputView::addLine(const std::string& text, int problem, const std::string& tone, bool clickable)
 {
     // Follow the end, unless the user scrolled up to read
     const bool atEnd = log_->GetScrollTop() + log_->GetClientHeight() >= log_->GetScrollHeight() - 4.f;
@@ -49,11 +78,11 @@ void BuildView::addLine(const std::string& text, int problem, const std::string&
     else
         ++lines_;
     Rml::ElementPtr div = log_->GetOwnerDocument()->CreateElement("div");
-    std::string classes = "cm-build-line tm-body";
+    std::string classes = "cm-output-line tm-body";
     if (!tone.empty())
-        classes += " cm-build-" + tone;
+        classes += " cm-output-" + tone;
     if (clickable) {
-        classes += " cm-build-link";
+        classes += " cm-output-link";
         div->SetAttribute("data-problem", problem);
     }
     div->SetClassNames(classes);

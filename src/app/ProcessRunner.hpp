@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace tmui {
@@ -23,8 +24,14 @@ public:
     explicit ProcessRunner(tmui::App& app);
     ~ProcessRunner();
 
-    /** Starts [command] in [workingDir], stopping one that's running; false if it didn't start */
-    bool start(const std::vector<std::string>& command, const std::filesystem::path& workingDir);
+    /**
+     * Starts [command] in [workingDir] with [environment] set over ours, stopping one that's running; false if it
+     * didn't start
+     */
+    bool start(const std::vector<std::string>& command, const std::filesystem::path& workingDir,
+               const std::vector<std::pair<std::string, std::string>>& environment = {});
+    /** Sends [text] to its input; false if it isn't running or stopped reading */
+    bool write(const std::string& text);
     /** Ends the program; onExit isn't called */
     void stop();
     bool running() const { return running_; }

@@ -241,7 +241,9 @@ Keymap Keymap::defaults()
     keymap.bind("editor.expandAll", "Mod+Shift+=");
     // Build
     keymap.bind("build.build", "Mod+F9");
-    keymap.bind("build.stop", "Mod+F2");
+    keymap.bind("run.stop", "Mod+F2");
+    keymap.bind("run.run", "Shift+F10");
+    keymap.bind("view.toggleRun", "Alt+4");
     keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;

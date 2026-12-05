@@ -19,6 +19,7 @@ add_library(codeman-core STATIC
     lsp/WorkspaceEdit.cpp
     project/BuildOutput.cpp
     project/CMake.cpp
+    project/RunConfigs.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp
     project/GitIgnore.cpp

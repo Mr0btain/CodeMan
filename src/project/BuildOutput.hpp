@@ -30,6 +30,13 @@ struct BuildProblem {
     std::string code;
 };
 
+/**
+ * A program's line that starts with a place: "src/a.cpp:12: check failed", "a.cpp:3:7: ...", or "a.cpp(12): ...",
+ * as assertions and test frameworks print them. Relative to [folder]. It's an error if the message says it failed,
+ * an error or an assertion, otherwise a note. Whether the file exists is the caller's to check
+ */
+std::optional<BuildProblem> parseFileReference(std::string_view line, const std::filesystem::path& folder);
+
 /** The line with terminal color codes taken out */
 std::string stripAnsi(std::string_view line);
 
@@ -37,6 +44,7 @@ class BuildOutputParser {
 public:
     /** Relative paths are relative to [folder]: the build folder, where the build tool runs */
     explicit BuildOutputParser(std::filesystem::path folder);
+    const std::filesystem::path& folder() const { return folder_; }
 
     /** Reads one line (without its newline); the problem it reports, if any */
     std::optional<BuildProblem> line(std::string_view line);

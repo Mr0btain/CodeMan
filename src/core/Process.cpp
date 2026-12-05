@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <cwchar>
 #include <filesystem>
 #include <thread>
 
@@ -55,6 +57,38 @@ std::string findOnPath(std::string_view program)
     }
     return {};
 }
+
+std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
+                                       bool mergeErrors, bool tree)
+{
+    return start(argv, ProcessOptions{.workingDir = workingDir, .mergeErrors = mergeErrors, .tree = tree});
+}
+
+namespace {
+
+/** Our environment as NAME=value strings, with [changes] set over it */
+std::vector<std::string> environmentWith(const std::vector<std::pair<std::string, std::string>>& changes,
+                                         const std::vector<std::string>& ours)
+{
+    std::vector<std::string> out;
+    for (const std::string& entry : ours) {
+        const std::string name = entry.substr(0, entry.find('=', 1)); // Windows has "=C:=C:\" entries
+        bool replaced = false;
+        for (const auto& change : changes)
+#ifdef _WIN32
+            replaced = replaced || _stricmp(change.first.c_str(), name.c_str()) == 0;
+#else
+            replaced = replaced || change.first == name;
+#endif
+        if (!replaced)
+            out.push_back(entry);
+    }
+    for (const auto& [name, value] : changes)
+        out.push_back(name + "=" + value);
+    return out;
+}
+
+} // namespace
 
 #ifdef _WIN32
 
@@ -110,9 +144,11 @@ std::wstring widen(const std::string& text)
 
 } // namespace
 
-std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
-                                       bool mergeErrors, bool tree)
+std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const ProcessOptions& options)
 {
+    const std::string& workingDir = options.workingDir;
+    const bool mergeErrors = options.mergeErrors;
+    const bool tree = options.tree;
     if (argv.empty())
         return nullptr;
     const std::string exe = findOnPath(argv[0]);
@@ -152,8 +188,28 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
         if (impl->job)
             SetInformationJobObject(impl->job, JobObjectExtendedLimitInformation, &limits, sizeof limits);
     }
-    const DWORD flags = CREATE_NO_WINDOW | (impl->job ? CREATE_SUSPENDED : 0);
-    const BOOL ok = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, flags, nullptr,
+    // The environment block: NAME=value\0 ... \0
+    std::wstring block;
+    if (!options.environment.empty()) {
+        std::vector<std::string> ours;
+        if (wchar_t* strings = GetEnvironmentStringsW()) {
+            for (const wchar_t* p = strings; *p; p += wcslen(p) + 1) {
+                const int size = WideCharToMultiByte(CP_UTF8, 0, p, -1, nullptr, 0, nullptr, nullptr);
+                std::string entry(std::size_t(size > 0 ? size - 1 : 0), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, p, -1, entry.data(), size, nullptr, nullptr);
+                ours.push_back(std::move(entry));
+            }
+            FreeEnvironmentStringsW(strings);
+        }
+        for (const std::string& entry : environmentWith(options.environment, ours)) {
+            block += widen(entry);
+            block += L'\0';
+        }
+        block += L'\0';
+    }
+    const DWORD flags = CREATE_NO_WINDOW | (impl->job ? CREATE_SUSPENDED : 0) | (block.empty() ? 0 : CREATE_UNICODE_ENVIRONMENT);
+    const BOOL ok = CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr, TRUE, flags,
+                                   block.empty() ? nullptr : block.data(),
                                    dir.empty() ? nullptr : dir.c_str(), &startup, &impl->info);
     if (ok && impl->job) {
         AssignProcessToJobObject(impl->job, impl->info.hProcess);
@@ -246,9 +302,11 @@ struct Process::Impl {
     }
 };
 
-std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const std::string& workingDir,
-                                       bool mergeErrors, bool tree)
+std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, const ProcessOptions& options)
 {
+    const std::string& workingDir = options.workingDir;
+    const bool mergeErrors = options.mergeErrors;
+    const bool tree = options.tree;
     if (argv.empty())
         return nullptr;
     const std::string exe = findOnPath(argv[0]);
@@ -296,8 +354,20 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
         posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attributes, 0);
     }
+    std::vector<std::string> environment;
+    std::vector<char*> cenvironment;
+    if (!options.environment.empty()) {
+        std::vector<std::string> ours;
+        for (char** e = environ; *e; ++e)
+            ours.emplace_back(*e);
+        environment = environmentWith(options.environment, ours);
+        for (std::string& entry : environment)
+            cenvironment.push_back(entry.data());
+        cenvironment.push_back(nullptr);
+    }
     pid_t pid = -1;
-    const int error = posix_spawn(&pid, cargs[0], &actions, &attributes, cargs.data(), environ);
+    const int error = posix_spawn(&pid, cargs[0], &actions, &attributes, cargs.data(),
+                                  cenvironment.empty() ? environ : cenvironment.data());
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attributes);
     ::close(toChild[0]);

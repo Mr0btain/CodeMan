@@ -56,6 +56,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "view.toggleBuild"}},
+    {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "view.toggleRun"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -164,10 +165,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     cmake_->onCompileCommands = [this](const fs::path& dir) { servers_->setCompileCommandsDir(dir); };
     cmake_->onTrusted = [this] { saveSessionNow(); };
     builds_ = std::make_unique<Builds>(app_, *cmake_);
-    buildView_ = std::make_unique<BuildView>(document_->GetElementById("build"));
+    buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
+    runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
+    runView_ = std::make_unique<OutputView>(document_->GetElementById("run"), true);
     cmake_->onChange = [this] {
         cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
         showCMakeProfiles();
+        runs_->modelChanged();
         showBuildTarget();
         builds_->cmakeChanged();
     };
@@ -190,7 +194,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         buildView_->addLine(text, index, tone, clickable);
     };
     builds_->onMessage = [this](const std::string& text) { message(text); };
-    builds_->onChange = [this] { showBuildTarget(); };
+    builds_->onChange = [this] {
+        // Stop Build stops a run that waited for it
+        if (runs_->state() == Runs::State::Building && builds_->state() == Builds::State::Stopped)
+            runs_->stop();
+        showBuildTarget();
+    };
     builds_->onFinished = [this](bool ok) {
         tools_->setBadge("build", !tools_->visible("build"));
         status(builds_->title() + (ok ? " finished" : " failed") + ": " + std::to_string(builds_->errors()) +
@@ -199,15 +208,45 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         // A failed build shows its first error
         if (!ok && !tools_->visible("build"))
             tools_->show("build", false);
+        runs_->buildFinished(ok);
     };
     buildView_->onOpen = [this](int index) {
-        if (index < 0 || std::size_t(index) >= builds_->problems().size())
-            return;
-        const BuildProblem p = builds_->problems()[index];
-        app_.post([this, p, alive = std::weak_ptr<char>(alive_)] {
-            if (!alive.expired())
-                goTo(p.file, {std::max(p.line - 1, 0), std::max(p.column - 1, 0)}, true);
-        });
+        if (index >= 0 && std::size_t(index) < builds_->problems().size())
+            openProblem(builds_->problems()[index]);
+    };
+    runs_->onStart = [this] { runView_->clear(); };
+    runs_->onLine = [this](const std::string& text, int index) {
+        std::string tone;
+        if (index >= 0) {
+            const BuildProblem& p = runs_->problems()[index];
+            tone = p.severity == BuildProblem::Severity::Error     ? "error"
+                   : p.severity == BuildProblem::Severity::Warning ? "warning"
+                                                                   : "note";
+        } else if (index == -2) {
+            tone = "echo";
+        } else if (text.rfind("Process finished with exit code ", 0) == 0) {
+            tone = text == "Process finished with exit code 0" ? "note" : "error";
+        } else if (text.rfind("$ ", 0) == 0 || text == "Stopped.") {
+            tone = "note";
+        }
+        runView_->addLine(text, index, tone, index >= 0);
+    };
+    runs_->onMessage = [this](const std::string& text) { message(text); };
+    runs_->onChange = [this] {
+        runView_->setInputEnabled(runs_->running());
+        showBuildTarget();
+    };
+    runs_->onExited = [this](int code) {
+        tools_->setBadge("run", !tools_->visible("run"));
+        status(runs_->current() + " exited with code " + std::to_string(code));
+    };
+    runView_->onOpen = [this](int index) {
+        if (index >= 0 && std::size_t(index) < runs_->problems().size())
+            openProblem(runs_->problems()[index]);
+    };
+    runView_->onInput = [this](const std::string& line) {
+        if (!runs_->input(line))
+            status("The program isn't reading its input");
     };
     refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
         findInFiles_->showResults(title, root_, std::move(files));
@@ -291,10 +330,17 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     buildButton.onClick([this] { commands_.run("build.build"); });
     tooltips_->attach(buildButton.element(), [this] { return "Build   " + keymap_.shortcutText("build.build"); },
                       Tooltips::Side::Below);
-    tmui::IconButton stopButton(run, "codeman://icons/stop.svg", "Stop Build", small);
+    tmui::IconButton runButton(run, "codeman://icons/run.svg", "Run", small);
+    runButton.element()->SetId("run-button");
+    runButton.onClick([this] { commands_.run("run.run"); });
+    tooltips_->attach(runButton.element(), [this] {
+        const RunConfiguration* config = runs_->selected();
+        return (config ? "Run '" + config->name + "'" : std::string("Run")) + "   " + keymap_.shortcutText("run.run");
+    }, Tooltips::Side::Below);
+    tmui::IconButton stopButton(run, "codeman://icons/stop.svg", "Stop", small);
     stopButton.element()->SetId("build-stop-button");
-    stopButton.onClick([this] { builds_->stop(); });
-    tooltips_->attach(stopButton.element(), [this] { return "Stop Build   " + keymap_.shortcutText("build.stop"); },
+    stopButton.onClick([this] { commands_.run("run.stop"); });
+    tooltips_->attach(stopButton.element(), [this] { return "Stop   " + keymap_.shortcutText("run.stop"); },
                       Tooltips::Side::Below);
     showBuildTarget();
     listen(document_->GetElementById("open-folder"), Rml::EventId::Click, [this](Rml::Event&) { pickFolder(); });
@@ -463,6 +509,20 @@ void Workbench::addCommands()
                    [this] { return hasProject() && cmake_->active() && !cmake_->model().targets.empty(); }});
     commands_.add({"view.toggleBuild", "Build", "View", [this] { tools_->activate("build"); }, canBuild,
                    "codeman://icons/build.svg"});
+    commands_.add({"run.run", "Run", "Run", [this] { startRun(); },
+                   [this] { return hasProject() && cmake_->active() && runs_->selected(); }, "codeman://icons/run.svg"});
+    commands_.add({"run.stop", "Stop", "Run",
+                   [this] {
+                       if (runs_->busy())
+                           runs_->stop();
+                       else
+                           builds_->stop();
+                   },
+                   [this] { return runs_->busy() || builds_->busy(); }, "codeman://icons/stop.svg"});
+    commands_.add({"run.editConfigurations", "Edit Configurations…", "Run", [this] { editRunConfigurations(); },
+                   [this] { return hasProject() && cmake_->active() && !runs_->configurations().empty(); }});
+    commands_.add({"view.toggleRun", "Run", "View", [this] { tools_->activate("run"); }, canBuild,
+                   "codeman://icons/run.svg"});
     commands_.add({"view.toggleCMake", "CMake", "View", [this] { tools_->activate("cmake"); },
                    [this] { return hasProject() && cmake_->active(); }, "codeman://icons/file-cmake.svg"});
     commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
@@ -929,6 +989,19 @@ bool Workbench::openProject(const fs::path& path)
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     builds_->reset();
     builds_->setTarget(session.buildTarget);
+    runs_->reset();
+    {
+        std::vector<RunConfiguration> configs;
+        if (session.runConfigurations.is_array())
+            for (const nlohmann::json& c : session.runConfigurations)
+                if (RunConfiguration config = RunConfiguration::fromJson(c); !config.name.empty())
+                    configs.push_back(std::move(config));
+        runs_->setConfigurations(std::move(configs));
+        if (runs_->find(session.runConfiguration))
+            runs_->select(session.runConfiguration);
+        else if (session.buildTarget.empty() && !runs_->configurations().empty())
+            runs_->select(runs_->configurations().front().name);
+    }
     if (cmake_->active() && !cmake_->trusted())
         message("This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake Project, "
                 "or Trust and Configure in the CMake window.");
@@ -994,6 +1067,7 @@ void Workbench::closeProject()
     completion_->hide();
     completion_->hideSignature();
     editors_->closeAll();
+    runs_->reset();
     builds_->reset();
     cmake_->setRoot({}, {}, false);
     servers_->setRoot({});
@@ -1054,6 +1128,11 @@ Session Workbench::captureSession()
     if (const CMakeProfile* profile = cmake_->profile())
         session.cmakeProfile = profile->name;
     session.buildTarget = builds_->target();
+    session.runConfigurations = nlohmann::json::array();
+    for (const RunConfiguration& c : runs_->configurations())
+        session.runConfigurations.push_back(c.toJson());
+    if (const RunConfiguration* config = runs_->selected())
+        session.runConfiguration = config->name;
     return session;
 }
 
@@ -1094,17 +1173,30 @@ bool Workbench::isExcluded(const fs::path& path) const
 void Workbench::showBuildTarget()
 {
     Rml::Element* widget = document_->GetElementById("build-target");
-    if (!widget || !builds_)
+    if (!widget || !builds_ || !runs_)
         return;
     const bool show = hasProject() && cmake_->active();
+    const bool busy = builds_->busy() || runs_->busy();
     widget->SetClass("cm-hidden", !show);
     document_->GetElementById("build-button")->SetClass("cm-hidden", !show || builds_->busy());
-    document_->GetElementById("build-stop-button")->SetClass("cm-hidden", !show || !builds_->busy());
-    const std::string& target = builds_->target();
+    document_->GetElementById("run-button")->SetClass("cm-hidden", !show || !runs_->selected());
+    document_->GetElementById("build-stop-button")->SetClass("cm-hidden", !show || !busy);
+    // "demo | Debug": the run configuration, or the build target; and the profile, when there's a choice
+    std::string label;
+    if (const RunConfiguration* config = runs_->selected())
+        label = config->name;
+    else
+        label = builds_->target().empty() ? "All Targets" : builds_->target();
+    if (cmake_->profiles().size() > 1 && cmake_->profile())
+        label += " | " + cmake_->profile()->displayName;
     Rml::Element* name = document_->GetElementById("build-target-name");
-    const std::string text = escapeRml(target.empty() ? "All Targets" : target);
+    const std::string text = escapeRml(label);
     if (name->GetInnerRML() != text)
         name->SetInnerRML(text);
+    Rml::Element* icon = widget->GetChild(0);
+    const std::string source = runs_->selected() ? "codeman://icons/run.svg" : "codeman://icons/build.svg";
+    if (icon && icon->GetAttribute<Rml::String>("src", "") != source)
+        icon->SetAttribute("src", source);
 }
 
 void Workbench::openBuildTargetMenu(Rml::Element* anchor)
@@ -1112,20 +1204,43 @@ void Workbench::openBuildTargetMenu(Rml::Element* anchor)
     if (!anchor || !hasProject() || !cmake_->active())
         return;
     std::vector<tmui::MenuItem> items;
-    items.push_back({.text = "All Targets", .onClick = [this] { builds_->setTarget(""); saveSessionNow(); },
-                     .icon = "codeman://icons/build.svg", .selected = builds_->target().empty()});
+    // Run configurations: Run runs it, Build builds its target
+    const RunConfiguration* chosen = runs_->selected();
+    for (const RunConfiguration& c : runs_->configurations())
+        items.push_back({.text = c.name,
+                         .onClick = [this, name = c.name] { runs_->select(name); saveSessionNow(); },
+                         .icon = "codeman://icons/run.svg",
+                         .trailingText = c.target == c.name ? std::string() : c.target,
+                         .selected = chosen && chosen->name == c.name});
+    // Targets that only build
+    auto buildOnly = [this](const std::string& target) {
+        runs_->select("");
+        builds_->setTarget(target);
+        saveSessionNow();
+    };
+    items.push_back({.text = "All Targets", .onClick = [buildOnly] { buildOnly(""); },
+                     .icon = "codeman://icons/build.svg", .selected = !chosen && builds_->target().empty()});
     for (const CMakeTarget* t : builds_->targets())
-        items.push_back({.text = t->name,
-                         .onClick = [this, name = t->name] { builds_->setTarget(name); saveSessionNow(); },
-                         .icon = t->type == "EXECUTABLE" ? "codeman://icons/run.svg" : "codeman://icons/file-cmake.svg",
-                         .trailingText = describeTargetType(t->type),
-                         .selected = builds_->target() == t->name});
-    if (items.size() == 1)
+        if (t->type != "EXECUTABLE")
+            items.push_back({.text = t->name, .onClick = [buildOnly, name = t->name] { buildOnly(name); },
+                             .icon = "codeman://icons/build.svg",
+                             .trailingText = describeTargetType(t->type),
+                             .selected = !chosen && builds_->target() == t->name});
+    if (cmake_->model().targets.empty())
         items.push_back({.text = cmake_->busy() ? "Configuring…" : "No targets yet: reload the CMake project",
                          .enabled = false});
+    // Profiles, when there's a choice
+    if (cmake_->profiles().size() > 1)
+        for (const CMakeProfile& p : cmake_->profiles())
+            items.push_back({.text = "Profile: " + p.displayName,
+                             .onClick = [this, name = p.name] { cmake_->setProfile(name); saveSessionNow(); },
+                             .icon = "codeman://icons/file-cmake.svg",
+                             .selected = cmake_->profile() && cmake_->profile()->name == p.name});
+    items.push_back({.text = "Edit Configurations…", .onClick = [this] { editRunConfigurations(); },
+                     .icon = "edit-2", .enabled = !runs_->configurations().empty()});
     anchor->SetClass("cm-open", true);
     tmui::openMenu(anchor, std::move(items),
-                   {.offsetY = 2.f, .minWidth = 260.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+                   {.offsetY = 2.f, .minWidth = 280.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
 }
 
 void Workbench::startBuild(BuildAction action, std::optional<std::string> target)
@@ -1138,6 +1253,160 @@ void Workbench::startBuild(BuildAction action, std::optional<std::string> target
         tools_->show("build", false);
     else if (cmake_->state() == CMakeProjects::State::Untrusted)
         tools_->show("cmake", false);
+}
+
+void Workbench::startRun()
+{
+    if (!hasProject())
+        return;
+    saveQuietly();
+    if (runs_->run())
+        tools_->show("run", false);
+    else if (cmake_->state() == CMakeProjects::State::Untrusted)
+        tools_->show("cmake", false);
+}
+
+void Workbench::openProblem(const BuildProblem& problem)
+{
+    if (problem.file.empty())
+        return;
+    // After the click is done with, as for the Problems window
+    app_.post([this, problem, alive = std::weak_ptr<char>(alive_)] {
+        if (!alive.expired())
+            goTo(problem.file, {std::max(problem.line - 1, 0), std::max(problem.column - 1, 0)}, true);
+    });
+}
+
+void Workbench::editRunConfigurations()
+{
+    if (!hasProject() || runs_->configurations().empty())
+        return;
+    // A working copy; Save puts it back
+    struct Form {
+        std::vector<RunConfiguration> configs;
+        std::size_t index = 0;
+        tmui::Dropdown which, target;
+        tmui::TextField name, arguments, workingDir, environment;
+        tmui::Checkbox buildFirst;
+        Rml::Element* fields = nullptr;
+    };
+    auto form = std::make_shared<Form>();
+    form->configs = runs_->configurations();
+    if (const RunConfiguration* chosen = runs_->selected())
+        for (std::size_t i = 0; i < form->configs.size(); ++i)
+            if (form->configs[i].name == chosen->name)
+                form->index = i;
+
+    tmui::Dialog dialog = tmui::Dialog::open(app_.context(), {.title = "Run Configurations",
+                                                              .description = "What Run starts. Kept with the project's "
+                                                                             "session in CodeMan's data folder.",
+                                                              .maxWidth = 560.f,
+                                                              .dismissOnOutsideClick = false});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* top = addDiv(content, "cm-run-config-top");
+    form->fields = addDiv(content, "cm-run-config-fields");
+
+    std::vector<tmui::Option> executables;
+    for (const CMakeTarget& t : cmake_->model().targets)
+        if (t.type == "EXECUTABLE")
+            executables.push_back({.value = t.name, .label = t.name});
+
+    // Reads the fields into the configuration being edited
+    auto read = [form] {
+        if (form->index >= form->configs.size() || !form->name)
+            return;
+        RunConfiguration& c = form->configs[form->index];
+        RunConfiguration before = c;
+        c.name = form->name.value();
+        c.target = form->target.value();
+        c.arguments = form->arguments.value();
+        c.workingDir = form->workingDir.value();
+        c.environment = form->environment.value();
+        c.buildFirst = form->buildFirst.checked();
+        if (!(c == before))
+            c.generated = false; // edited: the user's now
+    };
+    auto names = [form] {
+        std::vector<tmui::Option> options;
+        for (const RunConfiguration& c : form->configs)
+            options.push_back({.value = c.name, .label = c.name});
+        return options;
+    };
+    // Shows the configuration being edited
+    auto fill = std::make_shared<std::function<void()>>();
+    *fill = [form, executables, names] {
+        while (form->fields->GetNumChildren() > 0)
+            form->fields->RemoveChild(form->fields->GetChild(0));
+        const RunConfiguration& c = form->configs[form->index];
+        form->name = tmui::TextField(form->fields, {.label = "Name", .value = c.name});
+        std::vector<tmui::Option> targets = executables;
+        if (std::none_of(targets.begin(), targets.end(), [&](const tmui::Option& o) { return o.value == c.target; }))
+            targets.push_back({.value = c.target, .label = c.target + " (not in the project)"});
+        form->target = tmui::Dropdown(form->fields, targets, c.target, {.label = "Target"});
+        form->arguments = tmui::TextField(form->fields, {.label = "Program arguments",
+                                                         .supportingText = "As a shell splits them: quotes group words",
+                                                         .value = c.arguments});
+        form->workingDir = tmui::TextField(form->fields, {.label = "Working directory",
+                                                          .placeholder = "The executable's folder",
+                                                          .supportingText = "A relative folder is relative to the project",
+                                                          .value = c.workingDir});
+        form->environment = tmui::TextField(form->fields, {.label = "Environment variables",
+                                                           .placeholder = "NAME=value",
+                                                           .supportingText = "One per line, or separated by ;",
+                                                           .value = c.environment,
+                                                           .lines = 3});
+        form->buildFirst = tmui::Checkbox(form->fields, "Build before running", c.buildFirst);
+        form->which.setOptions(names());
+        form->which.setValue(c.name);
+    };
+    form->which = tmui::Dropdown(top, names(), form->configs[form->index].name, {.label = "Configuration"});
+    form->which.onSelect([form, read, fill](const std::string& value) {
+        read();
+        for (std::size_t i = 0; i < form->configs.size(); ++i)
+            if (form->configs[i].name == value)
+                form->index = i;
+        (*fill)();
+    });
+    (*fill)();
+
+    dialog.addAction("Duplicate", {.variant = tmui::Variant::Ghost}, [form, read, fill] {
+        read();
+        RunConfiguration copy = form->configs[form->index];
+        copy.generated = false;
+        const std::string base = copy.name;
+        for (int n = 2; std::any_of(form->configs.begin(), form->configs.end(),
+                                    [&](const RunConfiguration& c) { return c.name == copy.name; });
+             ++n)
+            copy.name = base + " (" + std::to_string(n) + ")";
+        form->configs.push_back(std::move(copy));
+        form->index = form->configs.size() - 1;
+        (*fill)();
+    });
+    dialog.addAction("Remove", {.variant = tmui::Variant::Ghost}, [form, fill] {
+        if (form->configs.size() <= 1)
+            return;
+        form->configs.erase(form->configs.begin() + std::ptrdiff_t(form->index));
+        form->index = std::min(form->index, form->configs.size() - 1);
+        (*fill)();
+    });
+    dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog]() mutable { dialog.close(); });
+    dialog.addAction("Save", {.variant = tmui::Variant::Primary}, [this, form, read, dialog]() mutable {
+        read();
+        // Names are how configurations are chosen: no blanks, no repeats
+        std::set<std::string> seen;
+        for (const RunConfiguration& c : form->configs)
+            if (c.name.empty() || !seen.insert(c.name).second) {
+                form->name.setError(c.name.empty() ? "Give it a name" : "Another configuration has this name");
+                return;
+            }
+        const std::string chosen = form->configs[form->index].name;
+        dialog.close();
+        runs_->setConfigurations(form->configs);
+        runs_->select(chosen);
+        saveSessionNow();
+    });
 }
 
 void Workbench::showCMakeProfiles()
@@ -1470,6 +1739,7 @@ void Workbench::afterFrame()
                                  : findInFiles_->searching() ? "Searching…"
                                  : cmake_->busy()            ? "Configuring CMake…"
                                  : builds_->busy()           ? builds_->title() + "…"
+                                 : runs_->running()          ? "Running " + runs_->current() + "…"
                                                              : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;
@@ -1808,6 +2078,27 @@ void Workbench::addToolWindows()
                  .focus = [this] { buildView_->focus(); },
                  .actions = {{"codeman://icons/build.svg", "Build", [this] { startBuild(BuildAction::Build); }},
                              {"x", "Stop", [this] { builds_->stop(); }}},
+                 // Its output isn't kept
+                 .restore = false});
+    tools_->add({.id = "run",
+                 .title = "Run",
+                 .icon = "codeman://icons/run.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleRun",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"run\"/>"); },
+                 .focus = [this] {
+                     if (runs_->running())
+                         runView_->focusInput();
+                     else
+                         runView_->focus();
+                 },
+                 .actions = {{"refresh-cw", "Rerun", [this] {
+                                  if (!runs_->current().empty() && runs_->find(runs_->current())) {
+                                      saveQuietly();
+                                      runs_->run(runs_->current());
+                                  }
+                              }},
+                             {"codeman://icons/stop.svg", "Stop", [this] { runs_->stop(); }}},
                  // Its output isn't kept
                  .restore = false});
     tools_->add({.id = "hierarchy",

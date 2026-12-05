@@ -1,11 +1,13 @@
 # Phase 4: CMake projects, build and run
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1 to 3 are done.
 
 - **Part 1: the project model.** Profiles from CMake presets, configuring in the background, targets from CMake's
   File API, and clangd pointed at the build's `compile_commands.json`.
 - **Part 2: building.** Build, Rebuild and Clean, for one target or all, from the top bar and the Build menu. Output
   goes to a Build window, where GCC, Clang, MSVC and linker errors are clickable.
+- **Part 3: running.** Run configurations (target, arguments, working folder, environment), Run from the top bar,
+  and a Run window with the program's output and a line for its input.
 
 ## The project model (part 1)
 
@@ -64,7 +66,8 @@ Status: **in progress**. Parts 1 and 2 are done.
 - **Commands,** in the Build menu and Find Action:
   - **Build** (Ctrl+F9): the chosen target. **Build Project**: all of them.
   - **Rebuild**: the chosen target, cleaning first (`--clean-first`). **Clean**: the `clean` target.
-  - **Stop Build** (Ctrl+F2). **Select Build Target…**, and **Build** in the View menu for the window.
+  - **Stop Build**. **Select Build Target…**, and **Build** in the View menu for the window. (Part 3 moved Ctrl+F2
+    to **Stop**, which stops a run or a build.)
 - **What runs.** `cmake --build <build folder> [--config <configuration>] [--target <target>] [--clean-first]`,
   in the build folder. `--config` is passed only for multi-config generators (Visual Studio, Xcode, Ninja
   Multi-Config). The program is the same `cmake` as configuring uses.
@@ -89,7 +92,42 @@ Status: **in progress**. Parts 1 and 2 are done.
 - **The status bar** shows "Build demo…" while it runs, and the result after. When the Build window is hidden, its
   button gets a dot; a failed build shows the window.
 
-## Self-test (108 of 108 pass)
+## Running (part 3)
+
+- **Run configurations** (`src/project/RunConfigs.cpp`). Each has a name, a CMake executable target, program
+  arguments, a working folder, environment variables, and "Build before running" (on by default).
+  - CodeMan makes one for each executable target, named after it, as CLion does. They follow the targets: a new
+    executable gets one, and one whose target goes is dropped.
+  - Editing one makes it yours: it stays when its target goes, and keeps what you set.
+  - They're kept in the project's session, in CodeMan's data folder, with the one chosen. A project's files can't
+    add them, so opening a project never sets up something to run.
+  - Arguments are split as a POSIX shell would: spaces separate, quotes group, a backslash escapes. Nothing is
+    expanded.
+  - The working folder is the executable's when empty; a relative one is relative to the project.
+  - Environment variables are `NAME=value`, one per line or separated by `;`, set over CodeMan's own.
+- **The top bar.** The widget from part 2 now chooses a run configuration: its menu lists them, then **All Targets**
+  and the targets that only build, then the CMake profiles when there's more than one, then **Edit
+  Configurations…**. It reads "demo", or "demo | Release" with several profiles. Choosing a configuration makes Build
+  build its target. A new project chooses its first executable.
+- **Run** (Shift+F10, the ▷ button, and the new Run menu): saves the files, builds the target if the configuration
+  says to, and runs its executable. A failed build doesn't run, and says so. Running a project that isn't trusted is
+  refused, as building is. Run again stops the program and starts over.
+- **Stop** (Ctrl+F2, the ■ button): stops the program, or the build it waits for. The program runs in a process group
+  of its own, as builds do, so what it started stops too.
+- **The Run window** (Alt+4), at the bottom:
+  - The command, then the program's output (stdout and stderr together) as it comes.
+  - A line that starts with a place, like `src/main.cpp:12: check failed` or `t.cpp(40): ...` (assertions, GoogleTest,
+    doctest), is clickable when the file exists. It's red when it says it failed, an error or an assertion.
+  - A field under the output sends a typed line to the program's input; it's shown in the output in the accent color.
+    It's turned off when nothing runs.
+  - "Process finished with exit code 3" at the end, in red when it isn't 0. The status bar says it too.
+  - Rerun and Stop are in its header.
+- **Edit Configurations…** (Run menu, or the widget's menu): a dialog with the configuration to edit, its name,
+  target, arguments, working directory, environment and "Build before running". **Duplicate** copies one,
+  **Remove** deletes one (one is always left), and names must be unique.
+- **Processes** can now be given environment variables (`ProcessOptions`), on POSIX and Windows.
+
+## Self-test (115 of 115 pass)
 
 The Phase 3 checks pass. These are new, and run when cmake is installed:
 
@@ -105,7 +143,6 @@ The Phase 3 checks pass. These are new, and run when cmake is installed:
 Part 2's:
 
 - A build started while CMake configures waits for it, and the Build window opens.
-- The top bar shows the build target, "All Targets".
 - Once CMake is done, the build runs and the executable is there; the output ends with "finished".
 - A compile error fails the build, with the error's file and line, and clicking it in the Build window opens the
   file at that line.
@@ -113,14 +150,29 @@ Part 2's:
 - Stop Build ends a build of a target that sleeps for 30 seconds, at once.
 - The session keeps the build target.
 
+Part 3's:
+
+- The top bar shows the run configuration made for the `demo` executable, with Run.
+- Run builds the target, then runs it with its arguments (one with a space), an environment variable and a relative
+  working folder.
+- `main.cpp:2: check failed` in its output is a problem with that file and line.
+- A line sent to its input reaches it, and the exit code (3) shows.
+- Stop ends a program waiting for input.
+- A compile error stops Run before it runs, and the Build window shows.
+- Edit Configurations saves a changed argument, and the configuration becomes the user's.
+- The session keeps the configurations and the one chosen.
+
 The unit tests cover presets (inheritance across both files, macros, `$env{}`, conditions, broken files, this
 repository's own presets) and reading a File API reply. Part 2 adds the build output parser (GCC, Clang, MSVC,
-linkers, make's folders, color codes), the build command, and stopping a process tree.
+linkers, make's folders, color codes), the build command, and stopping a process tree. Part 3 adds splitting
+arguments, environment variables, keeping configurations in step with the targets, the working folder, places in a
+program's output, and passing an environment to a process.
 
 ## Performance
 
-Unchanged: 1.39 ms per scroll frame and 155 ms to the first frame on the 1,000,000-line benchmark. Configuring
-runs on its own thread, and the reply is read there too.
+After part 2: 0.89 ms per scroll frame and 136 ms to the first frame on the 1,000,000-line benchmark (part 1
+measured 1.39 ms and 155 ms; nothing in the editor changed, so that's the machine). Configuring, builds and runs
+read their output on their own threads, and the UI gets it a chunk at a time.
 
 ## Findings
 
@@ -132,3 +184,6 @@ runs on its own thread, and the reply is read there too.
 3. **Killing `cmake --build` didn't stop the build.** The first Stop Build test took 30 seconds: `cmake` died, but
    Ninja and its `sleep` kept the pipe open, so the reader waited for them. Starting the build as a process group
    (or job) and killing that fixed it, and configures get the same, for `execute_process`.
+4. **Program output names places loosely.** Compilers say `error:`; an assertion says `main.cpp:12: check failed`,
+   GoogleTest `main.cpp(12): error`, doctest `main.cpp:12: ERROR:`. The Run window matches any `file.ext:line` at
+   the start of a line, and only keeps it when the file exists, so a time like `12:30` or a URL isn't one.

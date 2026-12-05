@@ -132,3 +132,24 @@ TEST_CASE("terminating a process tree ends what it started, so its output closes
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(5));
 }
 #endif
+
+TEST_CASE("places in a program's output")
+{
+    auto p = cm::parseFileReference("/w/src/a.cpp:12: check failed", "/run");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/w/src/a.cpp"));
+    CHECK(p->line == 12);
+    CHECK(p->severity == Severity::Error);
+    p = cm::parseFileReference("tests/t.cpp(40): note: here", "/w");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/w/tests/t.cpp"));
+    CHECK(p->line == 40);
+    CHECK(p->severity == Severity::Note);
+    p = cm::parseFileReference("  x.h:3:9: WARNING something", "/w");
+    REQUIRE(p);
+    CHECK(p->column == 9);
+    CHECK(p->severity == Severity::Warning);
+    CHECK_FALSE(cm::parseFileReference("error: 3: bad", "/w"));
+    CHECK_FALSE(cm::parseFileReference("Took 12:30 minutes", "/w"));
+    CHECK_FALSE(cm::parseFileReference("http://example.com:80/x", "/w"));
+}

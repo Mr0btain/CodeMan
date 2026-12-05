@@ -1,0 +1,105 @@
+#pragma once
+
+// Running a CMake project's executables: the run configurations (RunConfigs.hpp), the one chosen, and the program
+// running from it.
+//
+// - Run builds the configuration's target first (if it says to), then starts its executable with its arguments,
+//   working folder and environment. A failed build doesn't run.
+// - One program runs at a time: Run again stops it and starts over.
+// - Its output (stdout and stderr together) streams a line at a time. "file:line: ..." in it, as assertions and test
+//   frameworks print, becomes a clickable problem, as in the Build window. The Run window sends typed lines to its
+//   input.
+// - The configurations and the chosen one are kept in the session.
+
+#include "project/BuildOutput.hpp"
+#include "project/RunConfigs.hpp"
+
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace tmui {
+class App;
+} // namespace tmui
+
+namespace cm {
+
+class Builds;
+class CMakeProjects;
+class ProcessRunner;
+
+class Runs {
+public:
+    enum class State { Idle, Building, Running, Exited, Failed, Stopped };
+
+    Runs(tmui::App& app, CMakeProjects& cmake, Builds& builds);
+    ~Runs();
+
+    const std::vector<RunConfiguration>& configurations() const { return configs_; }
+    /** Replaces them all (from the session, or the editor), keeping them in step with the targets */
+    void setConfigurations(std::vector<RunConfiguration> configs);
+    /** The chosen one, or null (a build-only target is chosen, or there are none) */
+    const RunConfiguration* selected() const;
+    const RunConfiguration* find(const std::string& name) const;
+    /** Chooses a configuration by name, and its target for Build; empty chooses none */
+    void select(const std::string& name);
+    /** The CMake model changed: makes configurations for new executables */
+    void modelChanged();
+
+    /** Runs the chosen configuration; false (and onMessage says why) if it can't */
+    bool run();
+    bool run(const std::string& name);
+    /** Stops the program, or the build it waits for */
+    void stop();
+    /** A build finished: starts the program that waited for it */
+    void buildFinished(bool ok);
+    /** Sends a line to the program's input */
+    bool input(const std::string& line);
+    /** The project closed or changed */
+    void reset();
+
+    State state() const { return state_; }
+    bool busy() const { return state_ == State::Building || state_ == State::Running; }
+    bool running() const { return state_ == State::Running; }
+    /** The configuration that runs or ran */
+    const std::string& current() const { return current_; }
+    int exitCode() const { return exitCode_; }
+    const std::vector<BuildProblem>& problems() const { return problems_; }
+    const std::string& output() const { return output_; }
+    /** How many runs have ended, for tests */
+    int runs() const { return runs_; }
+
+    std::function<void()> onStart;
+    std::function<void(const std::string& line, int problem)> onLine;
+    std::function<void()> onChange;
+    std::function<void(const std::string&)> onMessage;
+    /** The program ended by itself (not stopped) */
+    std::function<void(int exitCode)> onExited;
+
+private:
+    void launch();
+    void line(const std::string& text, bool parse = true);
+    void finish(int exitCode);
+    void changed();
+
+    tmui::App& app_;
+    CMakeProjects& cmake_;
+    Builds& builds_;
+    std::unique_ptr<ProcessRunner> runner_;
+    std::vector<RunConfiguration> configs_;
+    std::string selected_;
+    std::string current_;
+    State state_ = State::Idle;
+    int exitCode_ = 0;
+    int runs_ = 0;
+    std::unique_ptr<BuildOutputParser> parser_;
+    std::string partial_;
+    std::string output_;
+    std::vector<BuildProblem> problems_;
+    std::chrono::steady_clock::time_point started_;
+};
+
+} // namespace cm

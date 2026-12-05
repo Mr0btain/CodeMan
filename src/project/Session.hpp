@@ -59,6 +59,9 @@ struct Session {
     bool trusted = false;
     // The target Build builds; empty: all of them
     std::string buildTarget;
+    // Run configurations, and the one chosen
+    nlohmann::json runConfigurations;
+    std::string runConfiguration;
 
     nlohmann::json toJson() const;
     static Session fromJson(const nlohmann::json& json);

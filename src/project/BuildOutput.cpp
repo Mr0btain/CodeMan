@@ -1,5 +1,6 @@
 #include "BuildOutput.hpp"
 
+#include <cctype>
 #include <regex>
 
 namespace cm {
@@ -36,6 +37,34 @@ std::string stripAnsi(std::string_view line)
         out += line[i];
     }
     return out;
+}
+
+std::optional<BuildProblem> parseFileReference(std::string_view raw, const fs::path& folder)
+{
+    const std::string text = stripAnsi(raw);
+    // A file name with an extension, then the line: "path:12:" or "path(12):"
+    static const std::regex colon(R"(^\s*((?:[A-Za-z]:)?[^\s:()]*\.[A-Za-z0-9+]+):(\d+)(?::(\d+))?:?\s*(.*)$)");
+    static const std::regex parens(R"(^\s*((?:[A-Za-z]:)?[^\s:()]*\.[A-Za-z0-9+]+)\((\d+)(?:,(\d+))?\):?\s*(.*)$)");
+    std::smatch m;
+    if (!std::regex_match(text, m, colon) && !std::regex_match(text, m, parens))
+        return std::nullopt;
+    BuildProblem p;
+    fs::path file(m[1].str());
+    if (file.is_relative())
+        file = folder / file;
+    p.file = file.lexically_normal();
+    p.line = number(m[2]);
+    p.column = number(m[3]);
+    p.message = m[4].str();
+    std::string lower = p.message;
+    for (char& c : lower)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    const bool bad = lower.find("fail") != std::string::npos || lower.find("error") != std::string::npos ||
+                     lower.find("assert") != std::string::npos;
+    p.severity = bad ? BuildProblem::Severity::Error : BuildProblem::Severity::Note;
+    if (lower.find("warning") != std::string::npos && !bad)
+        p.severity = BuildProblem::Severity::Warning;
+    return p;
 }
 
 BuildOutputParser::BuildOutputParser(fs::path folder) : folder_(std::move(folder)) {}
