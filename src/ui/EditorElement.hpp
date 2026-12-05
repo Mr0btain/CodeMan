@@ -3,20 +3,22 @@
 // <cm-editor>: the code editor. A custom RmlUi element that lays out and draws its own text, because RmlUi's text
 // elements are made for forms and pages, not for million-line files with a color per token.
 //
-// - Draws only the lines on screen. Each line's glyph geometry is made once through RmlUi's font engine (so it uses
-//   the kit's fonts, DPI and texture atlas) and cached until the line, its colors or the font change. Scrolling
-//   reuses the cache and only moves it.
-// - Monospace layout: every character is one cell, a tab goes to the next tab stop. Columns and x positions are
-//   exact without measuring text.
-// - Keyboard, mouse, wheel and IME input go through the element's own listener, which stops them so the document
-//   doesn't also use Tab and the arrows to move focus.
+// - The text, carets and editing live in an EditModel; this element shows it and turns keys and the mouse into model
+//   calls. Shortcuts for editor commands come from the keymap through onShortcut, before the element's own keys.
+// - Draws only the rows on screen. Each line's glyph geometry is made once through RmlUi's font engine (so it uses
+//   the kit's fonts, DPI and texture atlas) and cached until the line, its colors or the font change.
+// - Monospace layout (TextLayout): columns and x positions are exact without measuring text. Soft wrap splits lines
+//   into rows; with it off, a row is a line.
+// - Layers, back to front: current line, indent guides, search matches, selections, bracket match, text,
+//   squiggles, carets, then the gutter and the scrollbars with their markers.
 //
 // RCSS: give it a size (flex: 1 or a height), a monospace font-family, font-size and line-height, plus focus: auto,
 // tab-index: auto and drag: drag.
 
-#include "core/TextBuffer.hpp"
+#include "editor/EditModel.hpp"
 #include "lsp/LspClient.hpp"
 #include "syntax/Syntax.hpp"
+#include "ui/TextLayout.hpp"
 
 #include <tmui/theme/Types.hpp>
 
@@ -28,6 +30,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -57,7 +60,9 @@ public:
     static void registerElement();
 
     void setText(std::string text);
-    const TextBuffer& buffer() const { return buffer_; }
+    const TextBuffer& buffer() const { return model_.buffer(); }
+    EditModel& model() { return model_; }
+    const EditModel& model() const { return model_; }
 
     void setColors(const tmui::Colors& colors);
     /** Highlighting; the editor keeps the tree up to date as text changes */
@@ -70,14 +75,23 @@ public:
     void setDiagnostics(std::vector<Diagnostic> diagnostics, bool utf8);
     const std::vector<Diagnostic>& diagnostics() const { return diagnostics_; }
 
+    /** Search matches to mark, sorted; [current] is drawn stronger (npos for none) */
+    void setSearchMatches(std::vector<std::pair<std::size_t, std::size_t>> matches, std::size_t current = std::size_t(-1));
+
     /** Runs after every change to the text */
     void onChange(std::function<void()> handler) { changeHandler_ = std::move(handler); }
+    /** Runs after the carets or selections move */
+    void onCaretMove(std::function<void()> handler) { caretHandler_ = std::move(handler); }
+    /** Gets each keydown first; true if it ran a command for it */
+    void onShortcut(std::function<bool(Rml::Event&)> handler) { shortcutHandler_ = std::move(handler); }
 
-    // Caret and selection, as byte offsets
-    std::size_t caret() const { return caret_; }
-    std::size_t anchor() const { return anchor_; }
+    // The primary caret, as byte offsets
+    std::size_t caret() const { return model_.primary().caret; }
+    std::size_t anchor() const { return model_.primary().anchor; }
     void setCaret(std::size_t offset, bool extend = false);
-    std::size_t caretLine() const { return buffer_.lineOf(caret_); }
+    /** Selects [from, to) and scrolls it into view, in the middle of the screen if it's far away */
+    void select(std::size_t from, std::size_t to);
+    std::size_t caretLine() const { return buffer().lineOf(caret()); }
     /** 1-based column in characters, for the status bar */
     std::size_t caretColumn() const;
 
@@ -89,19 +103,30 @@ public:
     void copy();
     void cut();
     void paste();
+    /** Runs a model command, then scrolls the caret into view */
+    void run(const std::function<void(EditModel&)>& command);
 
     void setTabSize(int size);
-    void setInsertSpaces(bool spaces) { insertSpaces_ = spaces; }
+    void setInsertSpaces(bool spaces) { model_.insertSpaces = spaces; }
     /** What Enter inserts: "\n", or "\r\n" for files that use it */
-    void setLineEnding(std::string newline) { newline_ = std::move(newline); }
+    void setLineEnding(std::string newline) { model_.newline = std::move(newline); }
+    void setLanguage(LanguageConfig config) { model_.language = std::move(config); }
+    void setReadOnly(bool readOnly) { model_.readOnly = readOnly; }
+    bool readOnly() const { return model_.readOnly; }
+    void setSoftWrap(bool wrap);
+    bool softWrap() const { return wrap_; }
     /** Gives the editor keyboard focus */
     void focusEditor() { Focus(true); }
 
     float scrollY() const { return scrollY_; }
     void scrollTo(float y);
     void scrollBy(float dy) { scrollTo(scrollY_ + dy); }
+    /** Scrolls so the caret is on screen; [center] puts it in the middle if it isn't already */
+    void revealCaret(bool center = false);
     float lineHeight() const { return lineHeight_; }
     float contentHeight() const;
+    /** Rows (lines, or wrapped rows) in the document */
+    std::size_t rowCount() const;
 
     /** The IME composition range in the caret's line (codepoints), for tests */
     std::pair<int, int> composition() const { return {compositionStart_, compositionEnd_}; }
@@ -119,56 +144,69 @@ private:
     struct LineGeometry {
         std::vector<std::pair<Rml::Geometry, Rml::Texture>> parts;
     };
-    struct EditRecord {
-        std::size_t offset;
-        std::string removed;
-        std::string inserted;
-        std::size_t caretBefore, anchorBefore;
+    /** A place on screen in the document: the row, and x in cells */
+    struct Visual {
+        std::size_t row;
+        float x;
     };
+    enum class Drag { None, Text, Words, Lines, Column, ScrollV, ScrollH };
 
     void ProcessEvent(Rml::Event& event) override;
     bool onKey(Rml::Event& event);
     void onMouse(Rml::Event& event);
 
-    /** Replaces [offset, offset + count) with [text]: the buffer, syntax, undo, diagnostics */
-    void replace(std::size_t offset, std::size_t count, std::string_view text, bool recordUndo = true);
-    void eraseSelection();
-    bool hasSelection() const { return caret_ != anchor_; }
-    std::string selectedText() const;
-    void moveVertically(int lines, bool extend);
-    void moveHorizontally(int direction, bool word, bool extend);
-    void ensureCaretVisible();
+    void changed(const TextChange& change);
     void caretMoved(bool moveInputArea = true);
+    void ensureCaretVisible();
+    /** Up and down by rows (wrapped rows when wrapping) */
+    void moveVertically(int rows, bool extend);
 
+    // Layout
     bool updateMetrics();
     float textLeft() const { return gutterWidth_; }
+    float textWidth() const;
+    float textHeight() const;
+    float scrollbarSize() const;
+    const LineWrap& wrapOf(std::size_t line) const;
+    void rewrap();
+    void rewrapLine(std::size_t line);
+    std::size_t rowOfLine(std::size_t line) const { return wrap_ ? rows_.rowOf(line) : line; }
+    std::size_t lineOfRow(std::size_t row) const;
+    Visual visualOf(std::size_t offset) const;
+    std::size_t offsetAtVisual(std::size_t row, float x) const;
+    /** x range of a row's text, in cells, and whether it's the last row of its line */
+    void rowExtent(std::size_t row, float& x0, float& x1, bool& lineEnd) const;
     /** Byte offset under a point in element coordinates */
     std::size_t offsetAt(Rml::Vector2f local) const;
-    /** x of a byte offset within its line, in cells */
-    std::size_t columnOf(std::size_t offset) const;
-    std::size_t offsetAtColumn(std::size_t line, float column) const;
+    Visual visualAt(Rml::Vector2f local) const;
+    float maxScrollY() const;
+    float maxScrollX() const;
 
     void buildLines(std::size_t first, std::size_t last);
     Paint colorOfKind(HighlightKind kind) const;
 
-    TextBuffer buffer_;
+    EditModel model_;
     std::unique_ptr<Syntax> syntax_;
+    SyntaxEdit syntaxEdit_{};
     std::vector<Paint> kindColors_;
     tmui::Colors colors_{};
 
-    std::size_t caret_ = 0;
-    std::size_t anchor_ = 0;
-    float preferredColumn_ = -1;
     float scrollY_ = 0;
     float scrollX_ = 0;
-    bool dragging_ = false;
-
-    std::vector<EditRecord> undo_;
-    std::vector<EditRecord> redo_;
-    std::chrono::steady_clock::time_point lastTyping_{};
+    Drag drag_ = Drag::None;
+    Rml::Vector2f dragLocal_{};
+    Visual dragStart_{};
+    std::size_t dragAnchorFrom_ = 0, dragAnchorTo_ = 0;
+    float dragGrab_ = 0;
+    std::chrono::steady_clock::time_point lastClick_{};
+    Rml::Vector2f lastClickAt_{};
+    int clickCount_ = 0;
+    int hoverArea_ = -1;
 
     std::vector<Diagnostic> diagnostics_;
     bool diagnosticsUtf8_ = true;
+    std::vector<std::pair<std::size_t, std::size_t>> matches_;
+    std::size_t currentMatch_ = std::size_t(-1);
 
     // Font and layout, in physical pixels
     Rml::FontFaceHandle font_ = 0;
@@ -179,10 +217,19 @@ private:
     float baseline_ = 13;
     float gutterWidth_ = 40;
     std::size_t gutterDigits_ = 0;
-    int tabSize_ = 4;
-    std::string newline_ = "\n";
     bool enterPending_ = false;
-    bool insertSpaces_ = true;
+    /** Widest line seen while drawing, in cells: sizes the horizontal scrollbar */
+    std::size_t widestSeen_ = 0;
+
+    bool wrap_ = false;
+    std::size_t wrapWidth_ = 0;
+    RowMap rows_;
+    mutable std::unordered_map<std::size_t, LineWrap> wrapCache_;
+
+    // Bracket match for the primary caret, cached by text version and caret
+    mutable std::uint64_t bracketVersion_ = std::uint64_t(-1);
+    mutable std::size_t bracketCaret_ = std::size_t(-1);
+    mutable std::optional<std::pair<std::size_t, std::size_t>> bracket_;
 
     std::unordered_map<std::size_t, LineGeometry> lines_;
     std::unordered_map<std::size_t, LineGeometry> numbers_;
@@ -193,6 +240,8 @@ private:
     bool focused_ = false;
 
     std::function<void()> changeHandler_;
+    std::function<void()> caretHandler_;
+    std::function<bool(Rml::Event&)> shortcutHandler_;
     EditorStats stats_;
 };
 

@@ -121,6 +121,9 @@ public:
     /** Where [offset] ends up after [edits] (sorted, applied together). [after] puts it after text inserted at it */
     static std::size_t mapOffset(std::size_t offset, const std::vector<TextEdit>& edits, bool after);
 
+    /** Changes the text without an undo step: IME composition text, which is gone again before its commit */
+    void replaceUntracked(std::size_t offset, std::size_t count, std::string_view text) { replaceRaw(offset, count, text); }
+
     // --- Typing ---
     /** Typing [text] at every caret: replaces selections, pairs brackets and quotes, types over closers */
     void type(std::string_view text);

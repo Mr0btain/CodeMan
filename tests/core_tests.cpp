@@ -128,6 +128,40 @@ TEST_CASE("text files keep their byte order mark and line ends")
     CHECK_FALSE(cm::readTextFile(crlf, 4).ok); // over the size limit
 }
 
+TEST_CASE("encodings: UTF-16 with and without a byte order mark, Windows-1252, and round trips")
+{
+    TempDir dir;
+    const auto le = dir.write("le.txt", std::string("\xFF\xFEh\0i\0\n\0\xE9\0", 10));
+    cm::TextFile a = cm::readTextFile(le);
+    REQUIRE(a.ok);
+    CHECK(a.encoding == cm::Encoding::Utf16LE);
+    CHECK(a.bom);
+    CHECK(a.text == "hi\n\xC3\xA9");
+    REQUIRE(cm::writeTextFile(le, a.text + "!", a.bom, a.encoding));
+    CHECK(readAll(le) == std::string("\xFF\xFEh\0i\0\n\0\xE9\0!\0", 12));
+
+    const auto be = dir.write("be.txt", std::string("\0a\0b\0c\0d", 8));
+    cm::TextFile b = cm::readTextFile(be);
+    CHECK(b.encoding == cm::Encoding::Utf16BE);
+    CHECK(b.text == "abcd");
+    CHECK_FALSE(b.binary);
+
+    const auto old = dir.write("old.txt", "caf\xE9 \x93quoted\x94 \x81");
+    cm::TextFile c = cm::readTextFile(old);
+    CHECK(c.encoding == cm::Encoding::Windows1252);
+    CHECK(c.text == "caf\xC3\xA9 \xE2\x80\x9Cquoted\xE2\x80\x9D \xC2\x81");
+    REQUIRE(cm::writeTextFile(old, c.text, false, c.encoding));
+    CHECK(readAll(old) == "caf\xE9 \x93quoted\x94 \x81");
+
+    std::string error;
+    CHECK_FALSE(cm::writeTextFile(old, "\xE2\x82\xAC \xE6\x97\xA5", false, cm::Encoding::Latin1, &error));
+    CHECK(!error.empty());
+    CHECK(cm::isValidUtf8("\xE6\x97\xA5"));
+    CHECK_FALSE(cm::isValidUtf8("\xE6\x97"));
+    CHECK_FALSE(cm::isValidUtf8("\xC0\x80")); // overlong
+    CHECK(cm::readTextFile(le, 1 << 20, cm::Encoding::Latin1).encoding == cm::Encoding::Latin1);
+}
+
 TEST_CASE("the file watcher reports changed folders")
 {
     TempDir dir;

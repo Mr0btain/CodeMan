@@ -27,8 +27,6 @@ using Clock = std::chrono::steady_clock;
 
 bool isContinuation(unsigned char c) { return (c & 0xC0) == 0x80; }
 
-bool isWordChar(unsigned char c) { return std::isalnum(c) || c == '_' || c >= 0x80; }
-
 /**
  * A theme color as RmlUi draws it. The only place the editor makes an RmlUi color, always from tmui::Theme's colors.
  * (Written field by field: the kit's rules checker reads any Colourb(...) construction as a hard coded color. The
@@ -88,6 +86,15 @@ std::size_t byteOfUtf16(std::string_view text, int units)
     return std::min(i, text.size());
 }
 
+constexpr int areaGutter = 0, areaText = 1, areaScrollV = 2, areaScrollH = 3;
+
+/** What the last copy without a selection took (whole lines): pasting exactly that goes in above the caret's line */
+std::string& lastLineCopy()
+{
+    static std::string text;
+    return text;
+}
+
 } // namespace
 
 /** IME composition for the editor: positions are codepoints within the caret's line */
@@ -97,30 +104,31 @@ public:
 
     bool GetBoundingBox(Rml::Rectanglef& out) const override
     {
-        const std::size_t line = editor_.caretLine();
+        const EditorElement::Visual v = editor_.visualOf(editor_.caret());
         const Rml::Vector2f origin = editor_.GetAbsoluteOffset(Rml::BoxArea::Padding);
-        const float x = origin.x + editor_.textLeft() - editor_.scrollX_ + editor_.columnOf(editor_.caret_) * editor_.cellWidth_;
-        const float y = origin.y + float(line) * editor_.lineHeight_ - editor_.scrollY_;
+        const float x = origin.x + editor_.textLeft() - editor_.scrollX_ + v.x * editor_.cellWidth_;
+        const float y = origin.y + float(v.row) * editor_.lineHeight_ - editor_.scrollY_;
         out = Rml::Rectanglef::FromPositionSize({x, y}, {1.f, editor_.lineHeight_});
         return true;
     }
 
     void GetSelectionRange(int& start, int& end) const override
     {
+        const TextBuffer& buffer = editor_.buffer();
         const std::size_t line = editor_.caretLine();
-        const std::size_t lineStart = editor_.buffer_.lineStart(line);
-        const std::string text = editor_.buffer_.lineText(line);
-        std::size_t a = std::min(editor_.caret_, editor_.anchor_), b = std::max(editor_.caret_, editor_.anchor_);
+        const std::size_t lineStart = buffer.lineStart(line);
+        const std::string text = buffer.lineText(line);
+        const Selection& s = editor_.model_.primary();
+        std::size_t a = s.from(), b = s.to();
         if (a < lineStart || b > lineStart + text.size())
-            a = b = editor_.caret_;
+            a = b = s.caret;
         start = codepointOfByte(text, a - lineStart);
         end = codepointOfByte(text, b - lineStart);
     }
 
     void SetSelectionRange(int start, int end) override
     {
-        editor_.anchor_ = offset(start);
-        editor_.caret_ = offset(end);
+        editor_.model_.setSelections({Selection::range(offset(start), offset(end))});
         editor_.caretMoved(false);
     }
 
@@ -131,8 +139,8 @@ public:
         const std::size_t from = offset(start);
         const std::size_t to = offset(end);
         // Composition text comes and goes before the commit, which arrives as ordinary typing; keep it out of undo
-        editor_.replace(from, to - from, std::string_view(text.begin(), text.size()), false);
-        editor_.caret_ = editor_.anchor_ = from + text.size();
+        editor_.model_.replaceUntracked(from, to - from, std::string_view(text.begin(), text.size()));
+        editor_.model_.setSelections({Selection::at(from + text.size())});
         editor_.caretMoved(false);
     }
 
@@ -149,7 +157,7 @@ private:
     std::size_t offset(int codepoint) const
     {
         const std::size_t line = editor_.caretLine();
-        return editor_.buffer_.lineStart(line) + byteOfCodepoint(editor_.buffer_.lineText(line), codepoint);
+        return editor_.buffer().lineStart(line) + byteOfCodepoint(editor_.buffer().lineText(line), codepoint);
     }
 
     EditorElement& editor_;
@@ -163,17 +171,32 @@ void EditorElement::registerElement()
     Rml::Factory::RegisterElementInstancer("cm-editor", &instancer);
 }
 
+namespace {
+constexpr Rml::EventId listenedEvents[] = {Rml::EventId::Keydown,   Rml::EventId::Textinput, Rml::EventId::Mousedown,
+                                           Rml::EventId::Drag,      Rml::EventId::Dragend,   Rml::EventId::Mouseup,
+                                           Rml::EventId::Mousemove, Rml::EventId::Mouseout,  Rml::EventId::Mousescroll,
+                                           Rml::EventId::Focus,     Rml::EventId::Blur};
+}
+
 EditorElement::EditorElement(const Rml::String& tag) : Rml::Element(tag)
 {
-    for (Rml::EventId id : {Rml::EventId::Keydown, Rml::EventId::Textinput, Rml::EventId::Mousedown, Rml::EventId::Drag,
-                            Rml::EventId::Dragend, Rml::EventId::Mousescroll, Rml::EventId::Focus, Rml::EventId::Blur})
+    for (Rml::EventId id : listenedEvents)
         AddEventListener(id, this);
+    model_.beforeChange = [this](std::size_t offset, std::size_t count, std::string_view text) {
+        if (syntax_)
+            syntaxEdit_ = describeEdit(model_.buffer(), offset, count, text);
+    };
+    model_.afterChange = [this](const TextChange& change) { changed(change); };
+    model_.selectionChanged = [this] {
+        if (caretHandler_)
+            caretHandler_();
+    };
+    rows_.reset(1);
 }
 
 EditorElement::~EditorElement()
 {
-    for (Rml::EventId id : {Rml::EventId::Keydown, Rml::EventId::Textinput, Rml::EventId::Mousedown, Rml::EventId::Drag,
-                            Rml::EventId::Dragend, Rml::EventId::Mousescroll, Rml::EventId::Focus, Rml::EventId::Blur})
+    for (Rml::EventId id : listenedEvents)
         RemoveEventListener(id, this);
     if (inputContext_)
         if (Rml::Context* context = GetContext())
@@ -185,16 +208,16 @@ EditorElement::~EditorElement()
 
 void EditorElement::setText(std::string text)
 {
-    buffer_ = TextBuffer(std::move(text));
-    caret_ = anchor_ = 0;
+    model_.setText(std::move(text));
     scrollY_ = scrollX_ = 0;
-    undo_.clear();
-    redo_.clear();
+    widestSeen_ = 0;
     diagnostics_.clear();
+    matches_.clear();
     lines_.clear();
     numbers_.clear();
+    rewrap();
     if (syntax_)
-        syntax_->parse(buffer_);
+        syntax_->parse(model_.buffer());
 }
 
 void EditorElement::setColors(const tmui::Colors& colors)
@@ -247,102 +270,134 @@ void EditorElement::setDiagnostics(std::vector<Diagnostic> diagnostics, bool utf
     diagnosticsUtf8_ = utf8;
 }
 
+void EditorElement::setSearchMatches(std::vector<std::pair<std::size_t, std::size_t>> matches, std::size_t current)
+{
+    matches_ = std::move(matches);
+    currentMatch_ = current;
+}
+
 Paint EditorElement::colorOfKind(HighlightKind kind) const
 {
     return kind < kindColors_.size() ? kindColors_[kind] : premultiplied(colors_.text);
 }
 
+void EditorElement::setTabSize(int size)
+{
+    model_.tabSize = std::clamp(size, 1, 16);
+    lines_.clear();
+    rewrap();
+}
+
+void EditorElement::setSoftWrap(bool wrap)
+{
+    if (wrap == wrap_)
+        return;
+    // Keep the caret's line on screen where it was
+    const float offset = float(rowOfLine(caretLine())) * lineHeight_ - scrollY_;
+    wrap_ = wrap;
+    scrollX_ = 0;
+    rewrap();
+    lines_.clear();
+    scrollTo(float(rowOfLine(caretLine())) * lineHeight_ - offset);
+}
+
 // --- Editing ---
 
-void EditorElement::replace(std::size_t offset, std::size_t count, std::string_view text, bool recordUndo)
+void EditorElement::changed(const TextChange& change)
 {
-    const std::size_t length = buffer_.length();
-    offset = std::min(offset, length);
-    count = std::min(count, length - offset);
-    SyntaxEdit edit{};
     if (syntax_)
-        edit = describeEdit(buffer_, offset, count, text);
-    std::string removed = buffer_.text(offset, count);
-    buffer_.erase(offset, count);
-    buffer_.insert(offset, text);
-    if (syntax_)
-        syntax_->edit(edit, buffer_);
-
-    if (recordUndo) {
-        const auto now = Clock::now();
-        const bool typing = removed.empty() && text.size() <= 4 && text.find('\n') == std::string_view::npos;
-        if (typing && !undo_.empty() && undo_.back().removed.empty() &&
-            undo_.back().offset + undo_.back().inserted.size() == offset && now - lastTyping_ < std::chrono::seconds(1))
-            undo_.back().inserted.append(text);
-        else
-            undo_.push_back({offset, std::move(removed), std::string(text), caret_, anchor_});
-        lastTyping_ = typing ? now : Clock::time_point{};
-        redo_.clear();
-    }
+        syntax_->edit(syntaxEdit_, model_.buffer());
     lines_.clear();
+    bracketVersion_ = std::uint64_t(-1);
+    if (wrap_) {
+        const std::size_t line = model_.buffer().lineOf(change.offset);
+        const std::size_t removed = std::size_t(std::count(change.removed.begin(), change.removed.end(), '\n'));
+        const std::size_t inserted = std::size_t(std::count(change.inserted.begin(), change.inserted.end(), '\n'));
+        rows_.replaceLines(line, removed, inserted);
+        // Cached wraps after the change are keyed by old line numbers
+        for (auto it = wrapCache_.begin(); it != wrapCache_.end();)
+            it = it->first >= line ? wrapCache_.erase(it) : std::next(it);
+        for (std::size_t l = line; l <= line + inserted && l < model_.buffer().lineCount(); ++l)
+            rewrapLine(l);
+    } else {
+        rows_.reset(model_.buffer().lineCount());
+    }
     if (changeHandler_)
         changeHandler_();
 }
 
-void EditorElement::insertText(std::string_view text)
+void EditorElement::run(const std::function<void(EditModel&)>& command)
 {
-    const std::size_t from = std::min(caret_, anchor_);
-    const std::size_t to = std::max(caret_, anchor_);
-    replace(from, to - from, text);
-    caret_ = anchor_ = from + text.size();
+    command(model_);
     caretMoved();
     ensureCaretVisible();
 }
 
-void EditorElement::eraseSelection()
+void EditorElement::insertText(std::string_view text)
 {
-    if (hasSelection())
-        insertText({});
-}
-
-std::string EditorElement::selectedText() const
-{
-    const std::size_t from = std::min(caret_, anchor_);
-    return buffer_.text(from, std::max(caret_, anchor_) - from);
+    run([&](EditModel& m) { m.type(text); });
 }
 
 void EditorElement::undo()
 {
-    if (undo_.empty())
-        return;
-    EditRecord record = std::move(undo_.back());
-    undo_.pop_back();
-    replace(record.offset, record.inserted.size(), record.removed, false);
-    caret_ = record.caretBefore;
-    anchor_ = record.anchorBefore;
-    redo_.push_back(std::move(record));
-    caretMoved();
-    ensureCaretVisible();
+    run([](EditModel& m) { m.undo(); });
 }
 
 void EditorElement::redo()
 {
-    if (redo_.empty())
-        return;
-    EditRecord record = std::move(redo_.back());
-    redo_.pop_back();
-    replace(record.offset, record.removed.size(), record.inserted, false);
-    caret_ = anchor_ = record.offset + record.inserted.size();
-    undo_.push_back(std::move(record));
+    run([](EditModel& m) { m.redo(); });
+}
+
+void EditorElement::selectAll()
+{
+    model_.selectAll();
     caretMoved();
-    ensureCaretVisible();
+}
+
+void EditorElement::copy()
+{
+    bool wholeLine = false;
+    const std::string text = model_.copyText(wholeLine);
+    if (text.empty())
+        return;
+    Rml::GetSystemInterface()->SetClipboardText(text);
+    lastLineCopy() = wholeLine ? text : std::string();
+}
+
+void EditorElement::cut()
+{
+    if (model_.readOnly) {
+        copy();
+        return;
+    }
+    copy();
+    run([](EditModel& m) { m.cut(); });
+}
+
+void EditorElement::paste()
+{
+    Rml::String text;
+    Rml::GetSystemInterface()->GetClipboardText(text);
+    if (text.empty())
+        return;
+    const bool wholeLine = !lastLineCopy().empty() && text == lastLineCopy();
+    run([&](EditModel& m) { m.paste(text, wholeLine); });
 }
 
 // --- Caret ---
 
 void EditorElement::setCaret(std::size_t offset, bool extend)
 {
-    caret_ = std::min(offset, buffer_.length());
-    if (!extend)
-        anchor_ = caret_;
-    preferredColumn_ = -1;
+    model_.setCaret(offset, extend);
     caretMoved();
     ensureCaretVisible();
+}
+
+void EditorElement::select(std::size_t from, std::size_t to)
+{
+    model_.setSelections({Selection::range(from, to)});
+    caretMoved();
+    revealCaret(true);
 }
 
 void EditorElement::caretMoved(bool moveInputArea)
@@ -359,141 +414,211 @@ void EditorElement::caretMoved(bool moveInputArea)
 std::size_t EditorElement::caretColumn() const
 {
     const std::size_t line = caretLine();
-    return std::size_t(codepointOfByte(buffer_.lineText(line), caret_ - buffer_.lineStart(line))) + 1;
+    return std::size_t(codepointOfByte(buffer().lineText(line), caret() - buffer().lineStart(line))) + 1;
 }
 
-std::size_t EditorElement::columnOf(std::size_t offset) const
+void EditorElement::moveVertically(int rows, bool extend)
 {
-    const std::size_t line = buffer_.lineOf(offset);
-    const std::size_t start = buffer_.lineStart(line);
-    const std::string text = buffer_.text(start, offset - start);
-    std::size_t column = 0;
-    for (unsigned char c : text) {
-        if (c == '\t')
-            column = (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_);
-        else if (!isContinuation(c))
-            ++column;
+    std::vector<Selection> moved;
+    const long long total = (long long)rowCount();
+    for (const Selection& s : model_.selections()) {
+        const Visual v = visualOf(s.caret);
+        const float x = s.column >= 0 ? s.column : v.x;
+        const long long target = (long long)v.row + rows;
+        std::size_t at;
+        if (target < 0)
+            at = 0;
+        else if (target >= total)
+            at = buffer().length();
+        else
+            at = offsetAtVisual(std::size_t(target), x);
+        Selection next = Selection::range(extend ? s.anchor : at, at);
+        next.column = x;
+        moved.push_back(next);
     }
-    return column;
-}
-
-std::size_t EditorElement::offsetAtColumn(std::size_t line, float target) const
-{
-    const std::size_t start = buffer_.lineStart(line);
-    const std::string text = buffer_.lineText(line);
-    std::size_t column = 0;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const unsigned char c = static_cast<unsigned char>(text[i]);
-        const std::size_t next = c == '\t' ? (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_) : column + 1;
-        // Past the middle of this character: the caret goes after it
-        if (target * 2 < float(column + next))
-            break;
-        column = next;
-        ++i;
-        while (i < text.size() && isContinuation(static_cast<unsigned char>(text[i])))
-            ++i;
-    }
-    return start + i;
-}
-
-std::size_t EditorElement::offsetAt(Rml::Vector2f local) const
-{
-    const float y = local.y + scrollY_;
-    const std::size_t lines = buffer_.lineCount();
-    const std::size_t line = y < 0 ? 0 : std::min(lines - 1, std::size_t(y / lineHeight_));
-    const float x = std::max(0.f, local.x - textLeft() + scrollX_);
-    return offsetAtColumn(line, x / cellWidth_);
-}
-
-void EditorElement::moveVertically(int lines, bool extend)
-{
-    const std::size_t line = caretLine();
-    if (preferredColumn_ < 0)
-        preferredColumn_ = float(columnOf(caret_));
-    const long long target = std::clamp<long long>((long long)line + lines, 0, (long long)buffer_.lineCount() - 1);
-    const float keep = preferredColumn_;
-    caret_ = offsetAtColumn(std::size_t(target), keep);
-    if (!extend)
-        anchor_ = caret_;
-    preferredColumn_ = keep;
-    caretMoved();
-    ensureCaretVisible();
-}
-
-void EditorElement::moveHorizontally(int direction, bool word, bool extend)
-{
-    if (!extend && hasSelection() && !word) {
-        caret_ = direction < 0 ? std::min(caret_, anchor_) : std::max(caret_, anchor_);
-        anchor_ = caret_;
-    } else {
-        std::size_t at = caret_;
-        const std::size_t length = buffer_.length();
-        auto byteAt = [&](std::size_t i) { return static_cast<unsigned char>(buffer_.chunkAt(i).front()); };
-        auto step = [&] {
-            if (direction < 0 && at > 0) {
-                --at;
-                while (at > 0 && isContinuation(byteAt(at)))
-                    --at;
-            } else if (direction > 0 && at < length) {
-                ++at;
-                while (at < length && isContinuation(byteAt(at)))
-                    ++at;
-            }
-        };
-        if (!word) {
-            step();
-            // "\r\n" is one step
-            if (direction > 0 && at < length && at > 0 && byteAt(at - 1) == '\r' && byteAt(at) == '\n')
-                step();
-        } else if (direction < 0) {
-            while (at > 0 && std::isspace(byteAt(at - 1)))
-                step();
-            const bool inWord = at > 0 && isWordChar(byteAt(at - 1));
-            while (at > 0 && !std::isspace(byteAt(at - 1)) && isWordChar(byteAt(at - 1)) == inWord)
-                step();
-        } else {
-            while (at < length && std::isspace(byteAt(at)))
-                step();
-            const bool inWord = at < length && isWordChar(byteAt(at));
-            while (at < length && !std::isspace(byteAt(at)) && isWordChar(byteAt(at)) == inWord)
-                step();
-        }
-        caret_ = at;
-        if (!extend)
-            anchor_ = caret_;
-    }
-    preferredColumn_ = -1;
+    model_.setSelections(std::move(moved), model_.primaryIndex());
     caretMoved();
     ensureCaretVisible();
 }
 
 void EditorElement::ensureCaretVisible()
 {
-    const float height = GetClientHeight();
+    const float height = textHeight();
     // Not laid out (hidden in a background tab): nothing to scroll into view yet
     if (height <= 0 || GetClientWidth() <= 0)
         return;
-    const float top = float(caretLine()) * lineHeight_;
+    const Visual v = visualOf(caret());
+    const float top = float(v.row) * lineHeight_;
     if (top < scrollY_)
         scrollTo(top);
     else if (top + lineHeight_ > scrollY_ + height)
         scrollTo(top + lineHeight_ - height);
 
-    const float width = GetClientWidth() - textLeft();
-    const float x = float(columnOf(caret_)) * cellWidth_;
+    if (wrap_)
+        return;
+    const float width = textWidth();
+    const float x = v.x * cellWidth_;
     if (x < scrollX_)
         scrollX_ = std::max(0.f, x - cellWidth_ * 4);
     else if (x + cellWidth_ * 2 > scrollX_ + width)
         scrollX_ = x + cellWidth_ * 8 - width;
 }
 
-float EditorElement::contentHeight() const { return float(buffer_.lineCount()) * lineHeight_; }
-
-void EditorElement::scrollTo(float y)
+void EditorElement::revealCaret(bool center)
 {
-    const float limit = std::max(0.f, contentHeight() - lineHeight_ * 3);
-    scrollY_ = std::clamp(y, 0.f, limit);
+    const float height = textHeight();
+    if (height <= 0) {
+        ensureCaretVisible();
+        return;
+    }
+    const float top = float(visualOf(caret()).row) * lineHeight_;
+    const bool onScreen = top >= scrollY_ && top + lineHeight_ <= scrollY_ + height;
+    if (center && !onScreen)
+        scrollTo(top - height / 3);
+    ensureCaretVisible();
+}
+
+std::size_t EditorElement::rowCount() const { return wrap_ ? rows_.totalRows() : buffer().lineCount(); }
+
+float EditorElement::contentHeight() const { return float(rowCount()) * lineHeight_; }
+
+float EditorElement::maxScrollY() const { return std::max(0.f, contentHeight() - lineHeight_ * 3); }
+
+float EditorElement::maxScrollX() const
+{
+    if (wrap_)
+        return 0;
+    return std::max(0.f, float(widestSeen_ + 8) * cellWidth_ - textWidth());
+}
+
+void EditorElement::scrollTo(float y) { scrollY_ = std::clamp(y, 0.f, maxScrollY()); }
+
+// --- Layout ---
+
+float EditorElement::scrollbarSize() const
+{
+    const Rml::Context* context = GetContext();
+    return std::round(10.f * (context ? context->GetDensityIndependentPixelRatio() : 1.f));
+}
+
+float EditorElement::textWidth() const { return std::max(0.f, const_cast<EditorElement*>(this)->GetClientWidth() - textLeft() - scrollbarSize()); }
+
+float EditorElement::textHeight() const
+{
+    const bool horizontal = !wrap_ && maxScrollX() > 0;
+    return std::max(0.f, const_cast<EditorElement*>(this)->GetClientHeight() - (horizontal ? scrollbarSize() : 0.f));
+}
+
+const LineWrap& EditorElement::wrapOf(std::size_t line) const
+{
+    static const LineWrap single;
+    if (!wrap_)
+        return single;
+    auto it = wrapCache_.find(line);
+    if (it == wrapCache_.end()) {
+        if (wrapCache_.size() > 4096)
+            wrapCache_.clear();
+        it = wrapCache_.emplace(line, wrapLine(buffer().lineText(line), wrapWidth_, model_.tabSize)).first;
+    }
+    return it->second;
+}
+
+void EditorElement::rewrapLine(std::size_t line)
+{
+    wrapCache_.erase(line);
+    rows_.setRows(line, wrapOf(line).rows());
+}
+
+void EditorElement::rewrap()
+{
+    wrapCache_.clear();
+    const std::size_t lines = buffer().lineCount();
+    rows_.reset(lines);
+    if (!wrap_)
+        return;
+    const float width = textWidth();
+    wrapWidth_ = width > 0 && cellWidth_ > 0 ? std::size_t(std::max(8.f, std::floor(width / cellWidth_) - 1)) : 80;
+    // Only lines longer than a row can wrap; measure the rest by bytes first
+    for (std::size_t line = 0; line < lines; ++line) {
+        const std::size_t start = buffer().lineStart(line);
+        const std::size_t end = line + 1 < lines ? buffer().lineStart(line + 1) : buffer().length();
+        if (end - start <= wrapWidth_ && buffer().text(start, end - start).find('\t') == std::string::npos)
+            continue;
+        rows_.setRows(line, wrapOf(line).rows());
+    }
+}
+
+std::size_t EditorElement::lineOfRow(std::size_t row) const
+{
+    if (!wrap_)
+        return std::min(row, buffer().lineCount() - 1);
+    return rows_.lineAt(row);
+}
+
+EditorElement::Visual EditorElement::visualOf(std::size_t offset) const
+{
+    const TextBuffer& b = buffer();
+    const std::size_t line = b.lineOf(offset);
+    const std::size_t start = b.lineStart(line);
+    if (!wrap_)
+        return {line, float(model_.columnOf(offset))};
+    const std::string text = b.lineText(line);
+    const LineWrap& wrap = wrapOf(line);
+    const std::size_t rel = std::min(offset - start, text.size());
+    std::size_t k = 0;
+    while (k + 1 < wrap.starts.size() && wrap.starts[k + 1] <= rel)
+        ++k;
+    const std::size_t column = cellsBefore(text, rel, model_.tabSize) - cellsBefore(text, wrap.starts[k], model_.tabSize);
+    return {rows_.rowOf(line) + k, float(column + (k > 0 ? wrap.indent : 0))};
+}
+
+std::size_t EditorElement::offsetAtVisual(std::size_t row, float x) const
+{
+    const TextBuffer& b = buffer();
+    const std::size_t line = lineOfRow(row);
+    if (!wrap_)
+        return model_.offsetAtColumn(line, x);
+    const std::string text = b.lineText(line);
+    const LineWrap& wrap = wrapOf(line);
+    const std::size_t k = std::min(row - rows_.rowOf(line), wrap.rows() - 1);
+    const std::size_t from = wrap.starts[k];
+    const std::size_t to = wrap.end(k, text.size());
+    const float base = float(cellsBefore(text, from, model_.tabSize)) - float(k > 0 ? wrap.indent : 0);
+    const bool last = k + 1 == wrap.rows();
+    return b.lineStart(line) + byteAtCells(text, from, to, base + std::max(0.f, x), model_.tabSize, last);
+}
+
+void EditorElement::rowExtent(std::size_t row, float& x0, float& x1, bool& lineEnd) const
+{
+    const std::size_t line = lineOfRow(row);
+    if (!wrap_) {
+        x0 = 0;
+        x1 = float(model_.columnOf(buffer().lineEnd(line)));
+        lineEnd = true;
+        return;
+    }
+    const std::string text = buffer().lineText(line);
+    const LineWrap& wrap = wrapOf(line);
+    const std::size_t k = std::min(row - rows_.rowOf(line), wrap.rows() - 1);
+    const std::size_t from = wrap.starts[k], to = wrap.end(k, text.size());
+    x0 = float(k > 0 ? wrap.indent : 0);
+    x1 = x0 + float(cellsBefore(text, to, model_.tabSize) - cellsBefore(text, from, model_.tabSize));
+    lineEnd = k + 1 == wrap.rows();
+}
+
+EditorElement::Visual EditorElement::visualAt(Rml::Vector2f local) const
+{
+    const float y = local.y + scrollY_;
+    const std::size_t rows = rowCount();
+    const std::size_t row = y < 0 ? 0 : std::min(rows - 1, std::size_t(y / lineHeight_));
+    const float x = std::max(0.f, local.x - textLeft() + scrollX_) / cellWidth_;
+    return {row, x};
+}
+
+std::size_t EditorElement::offsetAt(Rml::Vector2f local) const
+{
+    const Visual v = visualAt(local);
+    return offsetAtVisual(v.row, v.x);
 }
 
 // --- Input ---
@@ -510,15 +635,10 @@ void EditorElement::ProcessEvent(Rml::Event& event)
         if (text == "\n") {
             // Only after our own Enter key: a "\n" can also arrive when focus moves here during another element's
             // Enter (opening a file from the tree or Go to File)
-            if (!enterPending_) {
-                event.StopPropagation();
-                break;
+            if (enterPending_) {
+                enterPending_ = false;
+                run([](EditModel& m) { m.enter(); });
             }
-            enterPending_ = false;
-            // Keep the line's indentation
-            const std::string line = buffer_.lineText(caretLine());
-            const std::size_t indent = line.find_first_not_of(" \t");
-            insertText(newline_ + line.substr(0, indent == std::string::npos ? line.size() : indent));
         } else if (!text.empty()) {
             insertText(text);
         }
@@ -528,15 +648,23 @@ void EditorElement::ProcessEvent(Rml::Event& event)
     case Rml::EventId::Mousedown:
     case Rml::EventId::Drag:
     case Rml::EventId::Dragend:
+    case Rml::EventId::Mouseup:
+    case Rml::EventId::Mousemove:
+    case Rml::EventId::Mouseout:
         onMouse(event);
         break;
     case Rml::EventId::Mousescroll: {
         if (event.GetParameter<bool>("autoscroll", false))
             break;
         const float dy = event.GetParameter<float>("wheel_delta_y", 0.f);
-        const float dx = event.GetParameter<float>("wheel_delta_x", 0.f);
-        scrollBy(dy * lineHeight_ * 3);
-        scrollX_ = std::max(0.f, scrollX_ + dx * cellWidth_ * 6);
+        float dx = event.GetParameter<float>("wheel_delta_x", 0.f);
+        if (event.GetParameter<int>("shift_key", 0) && dx == 0) {
+            dx = dy; // Shift+wheel scrolls sideways
+            scrollX_ = std::clamp(scrollX_ + dx * cellWidth_ * 6, 0.f, maxScrollX());
+        } else {
+            scrollBy(dy * lineHeight_ * 3);
+            scrollX_ = std::clamp(scrollX_ + dx * cellWidth_ * 6, 0.f, std::max(scrollX_, maxScrollX()));
+        }
         event.StopPropagation();
         break;
     }
@@ -551,6 +679,7 @@ void EditorElement::ProcessEvent(Rml::Event& event)
         break;
     case Rml::EventId::Blur:
         focused_ = false;
+        drag_ = Drag::None;
         if (Rml::TextInputHandler* handler = GetContext()->GetTextInputHandler())
             handler->OnDeactivate(inputContext_.get());
         Rml::GetSystemInterface()->DeactivateKeyboard();
@@ -565,60 +694,80 @@ bool EditorElement::onKey(Rml::Event& event)
     using namespace Rml::Input;
     const int key = event.GetParameter<int>("key_identifier", KI_UNKNOWN);
     enterPending_ = false;
+    if (shortcutHandler_ && shortcutHandler_(event))
+        return true;
+    const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
 #ifdef __APPLE__
     const bool command = event.GetParameter<int>("meta_key", 0) != 0;
-    const bool word = event.GetParameter<int>("alt_key", 0) != 0;
+    const bool word = alt;
 #else
     const bool command = event.GetParameter<int>("ctrl_key", 0) != 0;
     const bool word = command;
     // Alt with a key is a shortcut (Alt+Left: previous tab), not editing
-    if (event.GetParameter<int>("alt_key", 0) != 0)
+    if (alt)
         return false;
 #endif
     const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
-    const float page = std::max(1.f, std::floor(GetClientHeight() / lineHeight_) - 1);
+    const float page = std::max(1.f, std::floor(textHeight() / lineHeight_) - 1);
 
     switch (key) {
-    case KI_LEFT: moveHorizontally(-1, word, shift); return true;
-    case KI_RIGHT: moveHorizontally(1, word, shift); return true;
-    case KI_UP: moveVertically(-1, shift); return true;
-    case KI_DOWN: moveVertically(1, shift); return true;
-    case KI_PRIOR: scrollBy(-page * lineHeight_); moveVertically(-int(page), shift); return true;
-    case KI_NEXT: scrollBy(page * lineHeight_); moveVertically(int(page), shift); return true;
-    case KI_HOME: {
-        if (command) {
-            setCaret(0, shift);
+    case KI_LEFT: run([&](EditModel& m) { m.moveHorizontally(-1, word, shift); }); return true;
+    case KI_RIGHT: run([&](EditModel& m) { m.moveHorizontally(1, word, shift); }); return true;
+    case KI_UP:
+        if (command && !shift) {
+            scrollBy(-lineHeight_); // Ctrl+Up scrolls without moving the caret
             return true;
         }
-        // Smart home: to the first non-blank, then to the line start
-        const std::size_t start = buffer_.lineStart(caretLine());
-        const std::string text = buffer_.lineText(caretLine());
-        const std::size_t indent = std::min(text.find_first_not_of(" \t"), text.size());
-        setCaret(caret_ == start + indent ? start : start + indent, shift);
+        moveVertically(-1, shift);
         return true;
-    }
+    case KI_DOWN:
+        if (command && !shift) {
+            scrollBy(lineHeight_);
+            return true;
+        }
+        moveVertically(1, shift);
+        return true;
+    case KI_PRIOR: scrollBy(-page * lineHeight_); moveVertically(-int(page), shift); return true;
+    case KI_NEXT: scrollBy(page * lineHeight_); moveVertically(int(page), shift); return true;
+    case KI_HOME:
+        run([&](EditModel& m) { command ? m.moveToDocumentEdge(false, shift) : m.moveToLineEdge(false, shift); });
+        return true;
     case KI_END:
-        setCaret(command ? buffer_.length() : buffer_.lineEnd(caretLine()), shift);
+        run([&](EditModel& m) { command ? m.moveToDocumentEdge(true, shift) : m.moveToLineEdge(true, shift); });
         return true;
-    case KI_BACK:
-        if (!hasSelection())
-            moveHorizontally(-1, word, true);
-        eraseSelection();
-        return true;
+    case KI_BACK: run([&](EditModel& m) { m.backspace(word); }); return true;
     case KI_DELETE:
-        if (!hasSelection())
-            moveHorizontally(1, word, true);
-        eraseSelection();
+        if (shift && !command) {
+            cut(); // Shift+Delete
+            return true;
+        }
+        run([&](EditModel& m) { m.deleteForward(word); });
+        return true;
+    case KI_INSERT:
+        if (shift)
+            paste();
+        else if (command)
+            copy();
         return true;
     case KI_TAB:
-        if (!shift)
-            insertText(insertSpaces_ ? std::string(std::size_t(tabSize_ - columnOf(caret_) % std::size_t(tabSize_)), ' ')
-                                     : std::string("\t"));
+        if (command)
+            return false; // Ctrl+Tab switches tabs
+        run([&](EditModel& m) { shift ? m.unindent() : m.tab(); });
         return true;
     case KI_RETURN:
     case KI_NUMPADENTER:
+        if (shift) {
+            run([](EditModel& m) { m.startNewLine(false); });
+            return true; // and the "\n" after it is ignored: enterPending_ is off
+        }
         enterPending_ = true;
         return true; // the "\n" text input that follows does it
+    case KI_ESCAPE:
+        if (model_.selections().size() > 1 || model_.hasSelection()) {
+            run([](EditModel& m) { m.collapse(); });
+            return true;
+        }
+        return false;
     default:
         break;
     }
@@ -629,85 +778,172 @@ bool EditorElement::onKey(Rml::Event& event)
     if (shift && key != KI_Z)
         return false;
     switch (key) {
-    case KI_A:
-        selectAll();
-        return true;
-    case KI_Z:
-        shift ? redo() : undo();
-        return true;
-    case KI_Y:
-        redo();
-        return true;
-    case KI_C:
-        copy();
-        return true;
-    case KI_X:
-        cut();
-        return true;
-    case KI_V:
-        paste();
-        return true;
-    default:
-        return false;
+    case KI_A: selectAll(); return true;
+    case KI_Z: shift ? redo() : undo(); return true;
+    case KI_C: copy(); return true;
+    case KI_X: cut(); return true;
+    case KI_V: paste(); return true;
+    default: return false;
     }
-}
-
-void EditorElement::selectAll()
-{
-    anchor_ = 0;
-    caret_ = buffer_.length();
-    caretMoved();
-}
-
-void EditorElement::copy()
-{
-    if (hasSelection())
-        Rml::GetSystemInterface()->SetClipboardText(selectedText());
-}
-
-void EditorElement::cut()
-{
-    if (hasSelection()) {
-        copy();
-        eraseSelection();
-    }
-}
-
-void EditorElement::paste()
-{
-    Rml::String text;
-    Rml::GetSystemInterface()->GetClipboardText(text);
-    if (!text.empty())
-        insertText(text);
-}
-
-void EditorElement::setTabSize(int size)
-{
-    tabSize_ = std::clamp(size, 1, 16);
-    lines_.clear();
 }
 
 void EditorElement::onMouse(Rml::Event& event)
 {
     const Rml::Vector2f mouse{event.GetParameter<float>("mouse_x", 0.f), event.GetParameter<float>("mouse_y", 0.f)};
     const Rml::Vector2f local = mouse - GetAbsoluteOffset(Rml::BoxArea::Padding);
+    const float width = GetClientWidth(), height = GetClientHeight();
+    const float bar = scrollbarSize();
+    const bool horizontalBar = !wrap_ && maxScrollX() > 0;
+    auto areaAt = [&](Rml::Vector2f p) {
+        if (p.x >= width - bar)
+            return areaScrollV;
+        if (horizontalBar && p.y >= height - bar)
+            return areaScrollH;
+        return p.x < textLeft() ? areaGutter : areaText;
+    };
+
     switch (event.GetId()) {
-    case Rml::EventId::Mousedown:
-        if (event.GetParameter<int>("button", 0) != 0)
+    case Rml::EventId::Mousemove:
+    case Rml::EventId::Mouseout: {
+        const int area = event.GetId() == Rml::EventId::Mouseout ? -1 : areaAt(local);
+        if (area != hoverArea_ && drag_ == Drag::None) {
+            hoverArea_ = area;
+            SetProperty("cursor", area == areaText ? "text" : "arrow");
+        }
+        return;
+    }
+    case Rml::EventId::Mousedown: {
+        const int button = event.GetParameter<int>("button", 0);
+        if (button != 0)
             return;
         Focus(true);
-        setCaret(offsetAt(local), event.GetParameter<int>("shift_key", 0) != 0);
-        dragging_ = true;
-        break;
-    case Rml::EventId::Drag:
-        if (dragging_)
-            setCaret(offsetAt(local), true);
-        break;
+        const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
+        const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
+        const auto now = Clock::now();
+        const bool again = now - lastClick_ < std::chrono::milliseconds(400) &&
+                           std::abs(local.x - lastClickAt_.x) < 4 && std::abs(local.y - lastClickAt_.y) < 4;
+        clickCount_ = again ? std::min(clickCount_ + 1, 3) : 1;
+        lastClick_ = now;
+        lastClickAt_ = local;
+        dragLocal_ = local;
+
+        const int area = areaAt(local);
+        if (area == areaScrollV) {
+            // The thumb drags; elsewhere on the track jumps there first
+            const float track = height - (horizontalBar ? bar : 0);
+            const float limit = maxScrollY();
+            const float visible = textHeight();
+            const float total = limit + visible;
+            const float thumb = std::max(bar * 2, track * visible / std::max(total, 1.f));
+            const float thumbY = limit > 0 ? (scrollY_ / limit) * (track - thumb) : 0;
+            if (local.y < thumbY || local.y > thumbY + thumb)
+                scrollTo((local.y - thumb / 2) / std::max(1.f, track - thumb) * limit);
+            dragGrab_ = local.y - (limit > 0 ? (scrollY_ / limit) * (track - thumb) : 0);
+            drag_ = Drag::ScrollV;
+            return;
+        }
+        if (area == areaScrollH) {
+            const float track = textWidth();
+            const float limit = maxScrollX();
+            const float thumb = std::max(bar * 2, track * track / std::max(track + limit, 1.f));
+            const float thumbX = limit > 0 ? (scrollX_ / limit) * (track - thumb) : 0;
+            const float x = local.x - textLeft();
+            if (x < thumbX || x > thumbX + thumb)
+                scrollX_ = std::clamp((x - thumb / 2) / std::max(1.f, track - thumb) * limit, 0.f, limit);
+            dragGrab_ = x - (limit > 0 ? (scrollX_ / limit) * (track - thumb) : 0);
+            drag_ = Drag::ScrollH;
+            return;
+        }
+        const Visual v = visualAt(local);
+        const std::size_t at = offsetAtVisual(v.row, v.x);
+        if (area == areaGutter) {
+            // The gutter selects whole lines
+            const std::size_t line = lineOfRow(v.row);
+            if (shift)
+                model_.selectLines(buffer().lineOf(model_.primary().anchor), line);
+            else
+                model_.selectLines(line, line);
+            dragAnchorFrom_ = buffer().lineOf(model_.primary().from());
+            drag_ = Drag::Lines;
+        } else if (alt && shift) {
+            model_.addSelection(Selection::at(at)); // Alt+Shift+click adds a caret
+            drag_ = Drag::None;
+        } else if (alt) {
+            dragStart_ = v; // Alt+drag selects a column
+            model_.setSelections({Selection::at(at)});
+            drag_ = Drag::Column;
+        } else if (clickCount_ == 3) {
+            const std::size_t line = buffer().lineOf(at);
+            model_.selectLines(line, line);
+            dragAnchorFrom_ = line;
+            drag_ = Drag::Lines;
+        } else if (clickCount_ == 2) {
+            model_.selectWordAt(at);
+            dragAnchorFrom_ = model_.primary().from();
+            dragAnchorTo_ = model_.primary().to();
+            drag_ = Drag::Words;
+        } else {
+            model_.setCaret(at, shift);
+            drag_ = Drag::Text;
+        }
+        caretMoved();
+        ensureCaretVisible();
+        return;
+    }
+    case Rml::EventId::Drag: {
+        dragLocal_ = local;
+        switch (drag_) {
+        case Drag::ScrollV: {
+            const float track = height - (horizontalBar ? bar : 0);
+            const float limit = maxScrollY();
+            const float visible = textHeight();
+            const float thumb = std::max(bar * 2, track * visible / std::max(limit + visible, 1.f));
+            scrollTo((local.y - dragGrab_) / std::max(1.f, track - thumb) * limit);
+            return;
+        }
+        case Drag::ScrollH: {
+            const float track = textWidth();
+            const float limit = maxScrollX();
+            const float thumb = std::max(bar * 2, track * track / std::max(track + limit, 1.f));
+            scrollX_ = std::clamp((local.x - textLeft() - dragGrab_) / std::max(1.f, track - thumb) * limit, 0.f, limit);
+            return;
+        }
+        case Drag::Text:
+            model_.setCaret(offsetAt(local), true);
+            break;
+        case Drag::Words: {
+            const auto [from, to] = model_.wordAt(offsetAt(local));
+            if (from < dragAnchorFrom_)
+                model_.setSelections({Selection::range(dragAnchorTo_, from)});
+            else
+                model_.setSelections({Selection::range(dragAnchorFrom_, std::max(to, dragAnchorTo_))});
+            break;
+        }
+        case Drag::Lines:
+            model_.selectLines(dragAnchorFrom_, lineOfRow(visualAt(local).row));
+            break;
+        case Drag::Column: {
+            const Visual v = visualAt(local);
+            const std::size_t first = std::min(dragStart_.row, v.row), last = std::max(dragStart_.row, v.row);
+            std::vector<Selection> column;
+            for (std::size_t row = first; row <= last; ++row)
+                column.push_back(Selection::range(offsetAtVisual(row, dragStart_.x), offsetAtVisual(row, v.x)));
+            model_.setSelections(std::move(column), v.row < dragStart_.row ? 0 : column.size() - 1);
+            break;
+        }
+        default:
+            return;
+        }
+        caretMoved();
+        ensureCaretVisible();
+        return;
+    }
     case Rml::EventId::Dragend:
-        dragging_ = false;
-        break;
+    case Rml::EventId::Mouseup:
+        drag_ = Drag::None;
+        return;
     default:
-        break;
+        return;
     }
 }
 
@@ -733,15 +969,24 @@ bool EditorElement::updateMetrics()
         baseline_ = std::round((lineHeight_ - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent);
         lines_.clear();
         numbers_.clear();
+        if (wrap_)
+            rewrap();
     }
     std::size_t digits = 1;
-    for (std::size_t n = buffer_.lineCount(); n >= 10; n /= 10)
+    for (std::size_t n = buffer().lineCount(); n >= 10; n /= 10)
         ++digits;
     digits = std::max<std::size_t>(digits, 3);
     if (digits != gutterDigits_) {
         gutterDigits_ = digits;
         gutterWidth_ = std::round(float(digits + 3) * cellWidth_);
         numbers_.clear();
+    }
+    if (wrap_ && cellWidth_ > 0) {
+        const std::size_t width = std::size_t(std::max(8.f, std::floor(textWidth() / cellWidth_) - 1));
+        if (textWidth() > 0 && width != wrapWidth_) {
+            rewrap();
+            lines_.clear();
+        }
     }
     return true;
 }
@@ -777,6 +1022,8 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     Rml::FontEngineInterface* engine = Rml::GetFontEngineInterface();
     static const Rml::String language;
     const Rml::TextShapingContext shaping{language};
+    const TextBuffer& b = buffer();
+    const std::size_t tabSize = std::size_t(model_.tabSize);
 
     // One highlight query for every line that needs building
     std::size_t from = last + 1, to = first;
@@ -790,7 +1037,7 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     std::vector<HighlightSpan> spans;
     if (syntax_) {
         const auto start = Clock::now();
-        spans = syntax_->highlights(buffer_, buffer_.lineStart(from), buffer_.lineEnd(to));
+        spans = syntax_->highlights(b, b.lineStart(from), b.lineEnd(to));
         stats_.lastHighlightMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
     }
 
@@ -799,8 +1046,8 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     for (std::size_t line = from; line <= to; ++line) {
         if (lines_.count(line))
             continue;
-        const std::size_t lineStart = buffer_.lineStart(line);
-        const std::string text = buffer_.lineText(line);
+        const std::size_t lineStart = b.lineStart(line);
+        const std::string text = b.lineText(line);
         kinds.assign(text.size(), -1);
         for (const HighlightSpan& span : spans) {
             if (span.start >= lineStart + text.size())
@@ -811,14 +1058,19 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
             const std::size_t e = std::min(span.end, lineStart + text.size()) - lineStart;
             std::fill(kinds.begin() + std::ptrdiff_t(s), kinds.begin() + std::ptrdiff_t(e), int(span.kind));
         }
+        const LineWrap& wrap = wrapOf(line);
 
         Rml::TexturedMeshList meshes;
-        std::size_t column = 0, runColumn = 0;
+        std::size_t column = 0;      // line cells
+        std::size_t segment = 0;
+        std::size_t segmentColumn = 0; // line cells where this row starts
+        float runX = 0;
         std::string run;
         int runKind = -2;
+        auto xOf = [&](std::size_t c) { return float(c - segmentColumn + (segment > 0 ? wrap.indent : 0)); };
         auto flush = [&] {
             if (!run.empty()) {
-                const Rml::Vector2f position{float(runColumn) * cellWidth_, baseline_};
+                const Rml::Vector2f position{runX * cellWidth_, float(segment) * lineHeight_ + baseline_};
                 engine->GenerateString(render, font_, fontEffects_, run, position,
                                        runKind >= 0 ? colorOfKind(HighlightKind(runKind)) : plain, 1.f, shaping, meshes);
             }
@@ -826,9 +1078,15 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
         };
         for (std::size_t i = 0; i < text.size(); ++i) {
             const unsigned char c = static_cast<unsigned char>(text[i]);
+            if (segment + 1 < wrap.starts.size() && i == wrap.starts[segment + 1]) {
+                flush();
+                ++segment;
+                segmentColumn = column;
+                runKind = -2;
+            }
             if (c == '\t') {
                 flush();
-                column = (column / std::size_t(tabSize_) + 1) * std::size_t(tabSize_);
+                column = (column / tabSize + 1) * tabSize;
                 runKind = -2;
                 continue;
             }
@@ -836,16 +1094,18 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
                 if (kinds[i] != runKind || c == ' ') {
                     flush();
                     runKind = kinds[i];
-                    runColumn = column;
+                    runX = xOf(column);
                 }
                 ++column;
             }
             if (c != ' ')
                 run += char(c);
             else
-                runColumn = column; // spaces only move the next run along
+                runX = xOf(column); // spaces only move the next run along
         }
         flush();
+        if (!wrap_)
+            widestSeen_ = std::max(widestSeen_, column);
         stats_.linesBuilt++;
         lines_[line].parts = merge(render, meshes);
     }
@@ -853,6 +1113,24 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
 
 void EditorElement::OnUpdate()
 {
+    // Dragging a selection past the top or bottom scrolls, even while the mouse holds still
+    if (drag_ == Drag::Text || drag_ == Drag::Words || drag_ == Drag::Lines || drag_ == Drag::Column) {
+        const float height = textHeight();
+        float dy = 0;
+        if (dragLocal_.y < 0)
+            dy = dragLocal_.y;
+        else if (dragLocal_.y > height)
+            dy = dragLocal_.y - height;
+        if (dy != 0) {
+            scrollBy(std::clamp(dy, -lineHeight_ * 4, lineHeight_ * 4));
+            if (drag_ == Drag::Text) {
+                model_.setCaret(offsetAt(dragLocal_), true);
+                caretMoved();
+            }
+            GetContext()->RequestNextUpdate(1.0 / 60);
+            return;
+        }
+    }
     if (!focused_)
         return;
     // The caret blinks: on for half a second, off for half
@@ -862,6 +1140,9 @@ void EditorElement::OnUpdate()
 
 void EditorElement::OnResize()
 {
+    if (wrap_)
+        rewrap();
+    lines_.clear();
     scrollTo(scrollY_);
 }
 
@@ -874,14 +1155,23 @@ void EditorElement::OnRender()
     Rml::Context* context = GetContext();
     Rml::RenderManager& render = context->GetRenderManager();
     const float dp = context->GetDensityIndependentPixelRatio();
+    const TextBuffer& b = buffer();
+    const std::size_t tabSize = std::size_t(model_.tabSize);
 
     const Rml::Vector2f origin = GetAbsoluteOffset(Rml::BoxArea::Padding).Round();
     const Rml::Vector2f size{GetClientWidth(), GetClientHeight()};
-    const std::size_t lineCount = buffer_.lineCount();
-    const std::size_t first = std::min(lineCount - 1, std::size_t(scrollY_ / lineHeight_));
-    const std::size_t last = std::min(lineCount - 1, std::size_t((scrollY_ + size.y) / lineHeight_));
+    const float bar = scrollbarSize();
+    const float visibleHeight = textHeight();
+    const float textRight = origin.x + size.x - bar;
+    const std::size_t rows = rowCount();
+    const std::size_t firstRow = std::min(rows - 1, std::size_t(scrollY_ / lineHeight_));
+    const std::size_t lastRow = std::min(rows - 1, std::size_t((scrollY_ + visibleHeight) / lineHeight_));
+    const std::size_t first = lineOfRow(firstRow);
+    const std::size_t last = lineOfRow(lastRow);
     const float textX = origin.x + textLeft() - std::round(scrollX_);
-    auto lineY = [&](std::size_t line) { return std::round(origin.y + float(line) * lineHeight_ - scrollY_); };
+    auto rowY = [&](std::size_t row) { return std::round(origin.y + float(row) * lineHeight_ - scrollY_); };
+    auto lineY = [&](std::size_t line) { return rowY(rowOfLine(line)); };
+    const float stroke = std::max(1.f, std::round(dp));
 
     // Drop lines far off screen, so a long scroll doesn't keep every line's geometry
     if (lines_.size() > (last - first + 1) * 4)
@@ -898,69 +1188,133 @@ void EditorElement::OnRender()
             region = region.IntersectIfValid(previousScissor);
         render.SetScissorRegion(region);
     };
+    auto quad = [](Rml::Mesh& mesh, float x, float y, float w, float h, Paint paint) {
+        if (w > 0 && h > 0)
+            Rml::MeshUtilities::GenerateQuad(mesh, {x, y}, {w, h}, paint);
+    };
+    // Fills [from, to) row by row, the way selections look
+    auto fillRange = [&](Rml::Mesh& mesh, std::size_t from, std::size_t to, Paint paint, bool lineBreaks) {
+        const Visual a = visualOf(from), z = visualOf(to);
+        for (std::size_t row = std::max(a.row, firstRow); row <= std::min(z.row, lastRow); ++row) {
+            float x0, x1;
+            bool lineEnd;
+            rowExtent(row, x0, x1, lineEnd);
+            const float left = row == a.row ? a.x : x0;
+            const float right = row == z.row ? z.x : x1 + (lineBreaks && lineEnd ? 1.f : 0.f);
+            quad(mesh, textX + left * cellWidth_, rowY(row), (right - left) * cellWidth_, lineHeight_, paint);
+        }
+    };
 
-    // Behind the text: current line, selection, IME composition underline, diagnostics
     Rml::Mesh behind;
-    const std::size_t caretLineIndex = caretLine();
-    const float caretY = lineY(caretLineIndex);
-    if (!hasSelection())
-        Rml::MeshUtilities::GenerateQuad(behind, {origin.x, caretY}, {size.x, lineHeight_}, premultiplied(colors_.text, 0.05f));
+    const Selection& primary = model_.primary();
+    const std::size_t caretLineIndex = b.lineOf(primary.caret);
 
-    if (hasSelection()) {
-        const std::size_t from = std::min(caret_, anchor_), to = std::max(caret_, anchor_);
-        const std::size_t fromLine = buffer_.lineOf(from), toLine = buffer_.lineOf(to);
-        const auto color = focused_ ? colors_.accent.soft : colors_.neutral.soft;
-        for (std::size_t line = std::max(fromLine, first); line <= std::min(toLine, last); ++line) {
-            const float x0 = line == fromLine ? float(columnOf(from)) : 0.f;
-            const float x1 = line == toLine ? float(columnOf(to)) : float(columnOf(buffer_.lineEnd(line))) + 1.f;
-            Rml::MeshUtilities::GenerateQuad(behind, {textX + x0 * cellWidth_, lineY(line)},
-                                             {(x1 - x0) * cellWidth_, lineHeight_}, premultiplied(color));
+    // Current line
+    if (primary.empty()) {
+        const std::size_t row = rowOfLine(caretLineIndex);
+        const std::size_t count = wrap_ ? rows_.rows(caretLineIndex) : 1;
+        quad(behind, origin.x, rowY(row), size.x - bar, lineHeight_ * float(count), premultiplied(colors_.text, 0.05f));
+    }
+
+    // Indent guides, at each tab stop inside a line's indentation
+    {
+        const Paint guide = premultiplied(colors_.hairline);
+        for (std::size_t line = first; line <= last; ++line) {
+            const std::string text = b.lineText(line);
+            const std::size_t solid = text.find_first_not_of(" \t");
+            if (solid == std::string::npos)
+                continue;
+            const std::size_t indent = cellsBefore(text, solid, model_.tabSize);
+            const float h = lineHeight_ * float(wrap_ ? rows_.rows(line) : 1);
+            for (std::size_t c = tabSize; c < indent; c += tabSize)
+                quad(behind, std::round(textX + float(c) * cellWidth_), lineY(line), stroke, h, guide);
         }
     }
 
-    const float stroke = std::max(1.f, std::round(dp));
-    if (compositionEnd_ > compositionStart_) {
-        const std::size_t start = buffer_.lineStart(caretLineIndex);
-        const std::string text = buffer_.lineText(caretLineIndex);
-        const float x0 = float(columnOf(start + byteOfCodepoint(text, compositionStart_)));
-        const float x1 = float(columnOf(start + byteOfCodepoint(text, compositionEnd_)));
-        Rml::MeshUtilities::GenerateQuad(behind, {textX + x0 * cellWidth_, caretY + lineHeight_ - stroke * 2},
-                                         {(x1 - x0) * cellWidth_, stroke}, premultiplied(colors_.text));
+    // Search matches on screen
+    if (!matches_.empty()) {
+        const std::size_t windowFrom = b.lineStart(first), windowTo = b.lineEnd(last);
+        auto it = std::lower_bound(matches_.begin(), matches_.end(), std::pair{windowFrom, std::size_t(0)});
+        if (it != matches_.begin())
+            --it;
+        const Paint soft = premultiplied(colors_.warning.color, 0.28f);
+        const Paint strong = premultiplied(colors_.warning.color, 0.55f);
+        for (; it != matches_.end() && it->first <= windowTo; ++it) {
+            const bool current = std::size_t(it - matches_.begin()) == currentMatch_;
+            fillRange(behind, it->first, std::max(it->second, it->first + 1), current ? strong : soft, false);
+        }
     }
 
+    // Selections
+    const Paint selection = premultiplied(focused_ ? colors_.accent.soft : colors_.neutral.soft);
+    for (const Selection& s : model_.selections())
+        if (!s.empty())
+            fillRange(behind, s.from(), s.to(), selection, true);
+
+    // The bracket matching the one at the caret
+    if (primary.empty()) {
+        if (bracketVersion_ != b.version() || bracketCaret_ != primary.caret) {
+            bracketVersion_ = b.version();
+            bracketCaret_ = primary.caret;
+            bracket_ = model_.bracketPair(primary.caret);
+        }
+        if (bracket_) {
+            const Paint box = premultiplied(colors_.accent.color, 0.3f);
+            for (std::size_t at : {bracket_->first, bracket_->second}) {
+                const Visual v = visualOf(at);
+                if (v.row >= firstRow && v.row <= lastRow)
+                    quad(behind, textX + v.x * cellWidth_, rowY(v.row), cellWidth_, lineHeight_, box);
+            }
+        }
+    }
+
+    // IME composition underline
+    if (compositionEnd_ > compositionStart_) {
+        const std::size_t start = b.lineStart(caretLineIndex);
+        const std::string text = b.lineText(caretLineIndex);
+        const Visual a = visualOf(start + byteOfCodepoint(text, compositionStart_));
+        const Visual z = visualOf(start + byteOfCodepoint(text, compositionEnd_));
+        if (a.row == z.row)
+            quad(behind, textX + a.x * cellWidth_, rowY(a.row) + lineHeight_ - stroke * 2, (z.x - a.x) * cellWidth_, stroke,
+                 premultiplied(colors_.text));
+    }
+
+    // Squiggles under diagnostics
     for (const Diagnostic& d : diagnostics_) {
         if (std::size_t(d.end.line) < first || std::size_t(d.start.line) > last)
             continue;
         const tmui::Color color = d.severity == 1 ? colors_.danger.color : d.severity == 2 ? colors_.warning.color
                                                                                                : colors_.accent.color;
         for (std::size_t line = std::max<std::size_t>(d.start.line, first); line <= std::min<std::size_t>(d.end.line, last); ++line) {
-            if (line >= lineCount)
+            if (line >= b.lineCount())
                 break;
-            const std::size_t start = buffer_.lineStart(line);
-            const std::string text = buffer_.lineText(line);
+            const std::size_t start = b.lineStart(line);
+            const std::string text = b.lineText(line);
             auto byteAt = [&](int character) {
                 return diagnosticsUtf8_ ? std::min<std::size_t>(std::size_t(character), text.size())
                                         : byteOfUtf16(text, character);
             };
             const std::size_t b0 = line == std::size_t(d.start.line) ? byteAt(d.start.character) : 0;
             const std::size_t b1 = line == std::size_t(d.end.line) ? byteAt(d.end.character) : text.size();
-            const float x0 = float(columnOf(start + b0));
-            const float x1 = std::max(x0 + 1.f, float(columnOf(start + b1)));
+            const Visual a = visualOf(start + b0);
+            Visual z = visualOf(start + b1);
+            if (z.row != a.row || z.x <= a.x)
+                z = {a.row, a.x + 1};
             // A squiggle: short steps alternating up and down
             const float step = 2.f * stroke;
-            const float y = lineY(line) + baseline_ + 2.f * stroke;
+            const float y = rowY(a.row) + baseline_ + 2.f * stroke;
             int n = 0;
-            for (float x = textX + x0 * cellWidth_; x < textX + x1 * cellWidth_; x += step, ++n)
-                Rml::MeshUtilities::GenerateQuad(behind, {x, y + (n % 2 ? stroke : 0.f)}, {step, stroke}, premultiplied(color));
+            for (float x = textX + a.x * cellWidth_; x < textX + z.x * cellWidth_; x += step, ++n)
+                quad(behind, x, y + (n % 2 ? stroke : 0.f), step, stroke, premultiplied(color));
         }
     }
 
-    clip(Rml::Rectanglef::FromCorners(origin, origin + size));
+    clip(Rml::Rectanglef::FromCorners(origin, {textRight, origin.y + visibleHeight}));
     if (!behind.vertices.empty())
         render.MakeGeometry(std::move(behind)).Render({0, 0});
 
     // Text, clipped to the right of the gutter
-    clip(Rml::Rectanglef::FromCorners({origin.x + textLeft(), origin.y}, origin + size));
+    clip(Rml::Rectanglef::FromCorners({origin.x + textLeft(), origin.y}, {textRight, origin.y + visibleHeight}));
     for (std::size_t line = first; line <= last; ++line) {
         auto it = lines_.find(line);
         if (it == lines_.end())
@@ -969,17 +1323,23 @@ void EditorElement::OnRender()
             geometry.Render({textX, lineY(line)}, texture);
     }
 
-    // Caret
+    // Carets
     const bool caretOn = focused_ && std::fmod(std::chrono::duration<double>(Clock::now() - caretBlinkStart_).count(), 1.0) < 0.5;
     if (caretOn) {
-        Rml::Mesh caretMesh;
-        const float x = textX + float(columnOf(caret_)) * cellWidth_;
-        Rml::MeshUtilities::GenerateQuad(caretMesh, {std::round(x), caretY}, {stroke * 2, lineHeight_}, premultiplied(colors_.accent.color));
-        render.MakeGeometry(std::move(caretMesh)).Render({0, 0});
+        Rml::Mesh carets;
+        for (const Selection& s : model_.selections()) {
+            const Visual v = visualOf(s.caret);
+            if (v.row < firstRow || v.row > lastRow)
+                continue;
+            quad(carets, std::round(textX + v.x * cellWidth_), rowY(v.row), stroke * 2, lineHeight_,
+                 premultiplied(colors_.accent.color));
+        }
+        if (!carets.vertices.empty())
+            render.MakeGeometry(std::move(carets)).Render({0, 0});
     }
 
-    // Gutter: line numbers, right aligned
-    clip(Rml::Rectanglef::FromCorners(origin, {origin.x + textLeft(), origin.y + size.y}));
+    // Gutter: line numbers, right aligned, on each line's first row
+    clip(Rml::Rectanglef::FromCorners(origin, {origin.x + textLeft(), origin.y + visibleHeight}));
     Rml::FontEngineInterface* engine = Rml::GetFontEngineInterface();
     static const Rml::String language;
     const Rml::TextShapingContext shaping{language};
@@ -997,6 +1357,57 @@ void EditorElement::OnRender()
         for (auto& [geometry, texture] : cached.parts)
             geometry.Render({origin.x, lineY(line)}, texture);
     }
+
+    // Scrollbars, with marks for matches, problems and carets on the vertical one
+    clip(Rml::Rectanglef::FromCorners(origin, origin + size));
+    Rml::Mesh bars;
+    const bool horizontal = !wrap_ && maxScrollX() > 0;
+    const float track = size.y - (horizontal ? bar : 0);
+    {
+        const float limit = maxScrollY();
+        const float total = limit + visibleHeight;
+        const float x = origin.x + size.x - bar;
+        quad(bars, x, origin.y, stroke, track, premultiplied(colors_.hairline));
+        if (limit > 0) {
+            const float thumb = std::max(bar * 2, track * visibleHeight / std::max(total, 1.f));
+            const float y = origin.y + (scrollY_ / limit) * (track - thumb);
+            const bool active = drag_ == Drag::ScrollV || hoverArea_ == areaScrollV;
+            quad(bars, x + stroke * 2, y, bar - stroke * 3, thumb, premultiplied(colors_.text, active ? 0.3f : 0.16f));
+        }
+        // One mark per pixel row at most, so thousands of matches stay cheap
+        const float scale = track / float(std::max<std::size_t>(rows, 1));
+        const float markHeight = std::max(stroke * 2, std::round(2.f * dp));
+        auto mark = [&](std::size_t row, Paint paint, float inset) {
+            quad(bars, x + inset, origin.y + std::min(track - markHeight, float(row) * scale), bar - inset, markHeight, paint);
+        };
+        int lastPixel = -1;
+        const Paint matchPaint = premultiplied(colors_.warning.color, 0.9f);
+        for (const auto& [from, to] : matches_) {
+            const std::size_t line = b.lineOf(from);
+            const int pixel = int(float(rowOfLine(line)) * scale);
+            if (pixel == lastPixel)
+                continue;
+            lastPixel = pixel;
+            mark(rowOfLine(line), matchPaint, bar / 2);
+        }
+        for (const Diagnostic& d : diagnostics_)
+            if (d.severity <= 2 && std::size_t(d.start.line) < b.lineCount())
+                mark(rowOfLine(std::size_t(d.start.line)),
+                     premultiplied(d.severity == 1 ? colors_.danger.color : colors_.warning.color), stroke * 2);
+        mark(visualOf(primary.caret).row, premultiplied(colors_.text, 0.6f), stroke * 2);
+    }
+    if (horizontal) {
+        const float limit = maxScrollX();
+        const float width = textWidth();
+        const float thumb = std::max(bar * 2, width * width / std::max(width + limit, 1.f));
+        const float x = origin.x + textLeft() + (scrollX_ / limit) * (width - thumb);
+        const float y = origin.y + size.y - bar;
+        quad(bars, origin.x + textLeft(), y, width, stroke, premultiplied(colors_.hairline));
+        const bool active = drag_ == Drag::ScrollH || hoverArea_ == areaScrollH;
+        quad(bars, x, y + stroke * 2, thumb, bar - stroke * 3, premultiplied(colors_.text, active ? 0.3f : 0.16f));
+    }
+    if (!bars.vertices.empty())
+        render.MakeGeometry(std::move(bars)).Render({0, 0});
 
     render.SetScissorRegion(previousScissor);
     stats_.cachedLines = lines_.size();
