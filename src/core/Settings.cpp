@@ -15,6 +15,12 @@ namespace {
 const char* const defaults = R"({
     // Colors: "bench", "copper" or "mono", dark or light
     "theme": { "palette": "bench", "dark": true },
+    "workbench": {
+        // Panels sit edge to edge, without the gaps and rounded corners
+        "compact": false,
+        // The main menu: "menuBar", "button" (one ☰ button) or "auto" (the button, but a menu bar on macOS)
+        "mainMenu": "auto"
+    },
     "editor": {
         // Spaces a tab stands for, and what the Tab key inserts
         "tabSize": 4,

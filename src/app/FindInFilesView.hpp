@@ -52,6 +52,8 @@ public:
     std::size_t fileCount() const { return results_.size(); }
     /** Moves the popup's results into the tool window */
     void openInToolWindow();
+    /** Puts the keyboard focus in the tool window's list */
+    void focusToolWindow();
     /** Rows in the tool window (files and matches) */
     std::size_t toolRows() const { return toolRows_.size(); }
     void openToolRow(std::size_t row);

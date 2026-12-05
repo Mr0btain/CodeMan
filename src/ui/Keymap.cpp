@@ -214,6 +214,7 @@ Keymap Keymap::defaults()
     // View
     keymap.bind("view.toggleProject", "Alt+1");
     keymap.bind("view.toggleFind", "Alt+3");
+    keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;
 }

@@ -1,7 +1,7 @@
 #pragma once
 
-// CodeMan's main window: the welcome screen with recent projects, or a project with its tree, editors, menus and
-// status bar. Everything the user can do is a command in commands(), reached from the menus, the keymap and
+// CodeMan's main window: the welcome screen with recent projects, or a project: the editors and tool windows as
+// rounded panels, the tool-window bars down both sides, a top bar and a status bar. Everything the user can do is a command in commands(), reached from the menus, the keymap and
 // Find Action alike.
 
 #include "EditorArea.hpp"
@@ -9,6 +9,8 @@
 #include "Timers.hpp"
 #include "ProjectView.hpp"
 #include "QuickOpen.hpp"
+#include "ToolWindows.hpp"
+#include "Tooltips.hpp"
 
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
@@ -16,6 +18,8 @@
 #include "project/FileTree.hpp"
 #include "project/Session.hpp"
 #include "ui/Keymap.hpp"
+
+#include <RmlUi/Core/ObserverPtr.h>
 
 #include <atomic>
 #include <filesystem>
@@ -56,13 +60,16 @@ public:
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
     FindInFilesView& findInFiles() { return *findInFiles_; }
-    bool findWindowVisible() const { return findWindowVisible_; }
+    bool findWindowVisible() const { return tools_->visible("find"); }
+    ToolWindows& toolWindows() { return *tools_; }
+    /** Notifications, newest first: (time, text) */
+    const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
     CommandRegistry& commands() { return commands_; }
     Settings& settings() { return settings_; }
     const Keymap& keymap() const { return keymap_; }
     const FileIndex& index() const { return index_; }
     bool indexing() const { return scanning_; }
-    bool projectVisible() const { return projectVisible_; }
+    bool projectVisible() const { return tools_->visible("project"); }
     std::string statusText() const { return statusText_; }
 
 private:
@@ -96,9 +103,16 @@ private:
     std::vector<QuickItem> fileItems(const std::string& query, std::size_t count);
     std::vector<QuickItem> actionItems(const std::string& query, std::size_t count);
 
+    void addToolWindows();
     void setProjectVisible(bool visible);
-    void setProjectWidth(float width);
-    void toggleProject();
+    void setProjectView(const std::string& view);
+    void renderOpenFiles();
+    void renderNotifications();
+    void renderBreadcrumb();
+    void updateIslandFocus();
+    void applyLayoutSettings();
+    void openMainMenu(Rml::Element* anchor);
+    void openProjectMenu(Rml::Element* anchor);
     void revealActive();
     void onDiskChange(const std::set<std::filesystem::path>& folders);
     bool isExcluded(const std::filesystem::path& path) const;
@@ -120,9 +134,16 @@ private:
     std::unique_ptr<ProjectView> project_;
     QuickOpen quick_;
     std::unique_ptr<Timers> timers_;
+    std::unique_ptr<Tooltips> tooltips_;
+    std::unique_ptr<ToolWindows> tools_;
     std::unique_ptr<FindInFilesView> findInFiles_;
-    bool findWindowVisible_ = false;
-    float bottomHeight_ = 240.f;
+    // Notifications, newest first, and whether the window has seen the newest
+    std::vector<std::pair<std::string, std::string>> notes_;
+    std::string projectView_ = "Project";
+    std::string shownOpenFiles_;
+    std::string shownCrumbs_;
+    std::string shownProgress_;
+    Rml::ObserverPtr<Rml::Element> focusedIsland_;
     bool windowFocused_ = true;
     std::chrono::steady_clock::time_point autosavedEdit_{};
     int autosaveTimer_ = 0;
@@ -132,8 +153,6 @@ private:
     std::vector<std::string> recentFiles_;
     std::unique_ptr<FileWatcher> watcher_;
     FileIndex index_;
-    bool projectVisible_ = true;
-    float projectWidth_ = 280.f;
     std::vector<std::string> excludePatterns_;
 
     std::thread scanThread_;

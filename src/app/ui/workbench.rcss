@@ -1,5 +1,6 @@
-/* CodeMan's window: a top bar of menus, the project tool window and the editors, a status bar. Colors, type and
-   radii all come from the kit's tokens and classes */
+/* CodeMan's window: a top bar, the tool-window bars down both edges, the tool windows and editors as rounded panels
+   ("islands") on the window background, and a status bar. Colors, type and radii all come from the kit's tokens and
+   classes */
 
 body {
     display: flex;
@@ -9,36 +10,63 @@ body {
 }
 .cm-spacer { flex: 1 1 0; }
 /* Hiding has to beat the display of id and class rules, so it's spelled out for each */
-.cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, #project-panel.cm-hidden, #project-splitter.cm-hidden,
-.cm-editor-empty.cm-hidden, cm-editor.cm-hidden, #bottom-panel.cm-hidden, #bottom-splitter.cm-hidden,
-.cm-find.cm-hidden, .cm-find-row.cm-hidden { display: none; }
+.cm-hidden, #welcome.cm-hidden, #workspace.cm-hidden, .cm-editor-empty.cm-hidden, cm-editor.cm-hidden,
+.cm-find.cm-hidden, .cm-find-row.cm-hidden, .cm-tooltip.cm-hidden { display: none; }
 .tm-muted { color: var(--tm-text-muted); }
 .tm-faint { color: var(--tm-text-faint); }
 
-/* --- Top bar --- */
+/* --- Top bar: on the window background, like the status bar --- */
 #topbar {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 4dp;
-    height: 36dp;
+    height: 40dp;
     padding: 0 8dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
-    border-bottom: 1dp var(--tm-hairline);
 }
 #menus { display: flex; flex-direction: row; gap: 2dp; }
+#main-menu-button.cm-hidden, #menus.cm-hidden, #project-widget.cm-hidden { display: none; }
 .cm-menu {
     padding: 4dp 10dp;
     border-radius: var(--tm-radius-control);
     cursor: pointer;
 }
 .cm-menu:hover, .cm-menu.cm-open { background-color: var(--tm-neutral-soft); }
-#project-name { margin-left: 16dp; color: var(--tm-text-muted); }
+.cm-topbar-widget {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8dp;
+    height: 30dp;
+    padding: 0 8dp 0 4dp;
+    margin-left: 8dp;
+    border-radius: var(--tm-radius-control);
+    cursor: pointer;
+}
+.cm-topbar-widget:hover, .cm-topbar-widget.cm-open { background-color: var(--tm-neutral-soft); }
+.cm-widget-chevron { width: 14dp; height: 14dp; image-color: var(--tm-text-muted); }
+.cm-topbar-slot { display: flex; flex-direction: row; align-items: center; gap: 4dp; }
+/* The project's initials in a tinted square; the tone comes from its name */
+#project-badge {
+    display: block;
+    width: 22dp;
+    height: 22dp;
+    line-height: 22dp;
+    text-align: center;
+    border-radius: var(--tm-radius-chip);
+    font-weight: bold;
+}
+#project-badge.cm-tone-0 { background-color: var(--tm-accent-soft); color: var(--tm-accent); }
+#project-badge.cm-tone-1 { background-color: var(--tm-success-soft); color: var(--tm-success); }
+#project-badge.cm-tone-2 { background-color: var(--tm-warning-soft); color: var(--tm-warning); }
+#project-badge.cm-tone-3 { background-color: var(--tm-danger-soft); color: var(--tm-danger); }
+#project-badge.cm-tone-4 { background-color: var(--tm-neutral-soft); color: var(--tm-text); }
 
 /* --- Main area --- */
 #main { display: flex; flex: 1 1 0; min-height: 0; flex-direction: row; }
-#workspace { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; }
+#workspace { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
+#workspace-center { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; }
 #workspace-top { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
 
 #welcome {
@@ -61,31 +89,140 @@ body {
 #recent-list { display: flex; flex-direction: column; gap: 2dp; max-height: 360dp; }
 .cm-recent-empty { padding: 8dp 0; }
 
-/* --- Project tool window --- */
-#project-panel {
+/* --- Islands: rounded panels on the window background, with gaps between them that are the splitters --- */
+.cm-island {
+    background-color: var(--tm-surface);
+    border-radius: var(--tm-radius-panel);
+    border: 1dp transparent;
+    overflow: hidden;
+}
+/* The panel the keys go to */
+.cm-island.cm-island-focus { border-color: var(--tm-accent-line); }
+.cm-split-v {
+    width: 6dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+}
+.cm-split-h {
+    height: 6dp;
+    flex: 0 0 auto;
+    drag: drag;
+    cursor: resize;
+}
+.cm-split-v:hover, .cm-split-v:active, .cm-split-h:hover, .cm-split-h:active { background-color: var(--tm-accent-soft); }
+#bottom-splitter { margin-top: 0; }
+
+/* Compact (workbench.compact): no gaps or corners, hairlines between the parts */
+body.cm-compact .cm-island { border-radius: 0; border-width: 0; }
+body.cm-compact .cm-split-v { width: 1dp; background-color: var(--tm-hairline); }
+body.cm-compact .cm-split-h { height: 1dp; background-color: var(--tm-hairline); }
+body.cm-compact .cm-split-v:hover, body.cm-compact .cm-split-h:hover { background-color: var(--tm-accent-line); }
+body.cm-compact #workspace-center { padding: 0; }
+body.cm-compact .cm-stripe { padding: 4dp 0; }
+
+/* --- Tool-window bars: icon buttons down both edges --- */
+.cm-stripe {
     display: flex;
     flex-direction: column;
-    width: 280dp;
-    min-width: 0;
+    align-items: center;
+    width: 40dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
+    padding: 0 0 4dp 0;
 }
-#project-header {
+.cm-stripe-group {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4dp;
+    min-height: 32dp;
+    padding: 2dp;
+    border-radius: var(--tm-radius-control);
+    border: 1dp transparent;
+}
+.cm-stripe-group.cm-drop { border-color: var(--tm-accent-line); background-color: var(--tm-accent-soft); }
+.cm-stripe-button {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 30dp;
+    height: 30dp;
+    border-radius: var(--tm-radius-control);
+    cursor: pointer;
+    drag: drag;
+}
+.cm-stripe-button.cm-hidden { display: none; }
+.cm-stripe-button:hover { background-color: var(--tm-neutral-soft); }
+.cm-stripe-button.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-stripe-icon { width: 18dp; height: 18dp; image-color: var(--tm-text-muted); }
+.cm-stripe-button:hover .cm-stripe-icon { image-color: var(--tm-text); }
+.cm-stripe-button.cm-selected .cm-stripe-icon { image-color: var(--tm-accent); }
+.cm-stripe-dot {
+    display: none;
+    position: absolute;
+    top: 4dp;
+    right: 4dp;
+    width: 7dp;
+    height: 7dp;
+    border-radius: var(--tm-radius-pill);
+    background-color: var(--tm-accent);
+}
+.cm-stripe-button.cm-badge .cm-stripe-dot { display: block; }
+
+/* Tooltips: one label, placed beside what's hovered */
+.cm-tooltip {
+    position: absolute;
+    z-index: 100;
+    padding: 4dp 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+    pointer-events: none;
+}
+
+/* --- Tool windows --- */
+.cm-tool-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 0 0 auto; }
+#left-panel.cm-hidden, #right-panel.cm-hidden, #bottom-panel.cm-hidden, #left-splitter.cm-hidden,
+#right-splitter.cm-hidden, #bottom-splitter.cm-hidden, .cm-tool-content.cm-hidden { display: none; }
+#left-panel { width: 280dp; }
+#right-panel { width: 320dp; }
+#bottom-panel { height: 240dp; }
+.cm-tool-header {
     display: flex;
     flex-direction: row;
     align-items: center;
-    gap: 8dp;
-    height: 32dp;
-    padding: 0 12dp;
+    gap: 2dp;
+    height: 34dp;
+    padding: 0 6dp 0 12dp;
     flex: 0 0 auto;
 }
+.cm-tool-title {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 4dp;
+    padding: 2dp 6dp;
+    margin-left: -6dp;
+    border-radius: var(--tm-radius-chip);
+}
+.cm-tool-title.cm-has-views { cursor: pointer; }
+.cm-tool-title.cm-has-views:hover { background-color: var(--tm-neutral-soft); }
+.cm-tool-title-chevron { width: 14dp; height: 14dp; image-color: var(--tm-text-muted); }
+.cm-tool-body { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-tool-content { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+
+/* --- Project tool window --- */
 #project-tree {
     flex: 1 1 0;
     min-height: 0;
     focus: auto;
     tab-index: auto;
-    padding: 0 4dp;
+    padding: 0 6dp;
 }
+#project-tree.cm-hidden, #open-files.cm-hidden { display: none; }
 #project-tree .tm-lazy-row { border-radius: var(--tm-radius-chip); }
 #project-tree .tm-lazy-row.cm-selected { background-color: var(--tm-neutral-soft); }
 #project-tree:focus .tm-lazy-row.cm-selected { background-color: var(--tm-accent-soft); }
@@ -110,57 +247,93 @@ body {
     flex: 0 0 auto;
     image-color: var(--tm-text-muted);
 }
-.cm-tree-icon.cm-folder { image-color: var(--tm-accent); }
 .cm-tree-name { white-space: nowrap; }
-
-#project-splitter {
-    width: 4dp;
-    flex: 0 0 auto;
-    drag: drag;
-    cursor: resize;
-    background-color: var(--tm-hairline);
-    border-left: 1dp var(--tm-surface-sunken);
-    border-right: 1dp var(--tm-background);
+#open-files { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-open-file {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
 }
-#project-splitter:hover, #project-splitter:active, .cm-group-splitter:hover, .cm-group-splitter:active {
-    background-color: var(--tm-accent-line);
-}
+.cm-open-file:hover { background-color: var(--tm-neutral-soft); }
+.cm-open-file.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-open-files-empty { padding: 8dp; }
 
-/* --- Editors --- */
+/* File types: the icon's tint, from the theme */
+.cm-ft-folder { image-color: var(--tm-accent); }
+.cm-ft-source { image-color: var(--tm-accent); }
+.cm-ft-header { image-color: var(--tm-success); }
+.cm-ft-cmake { image-color: var(--tm-warning); }
+.cm-ft-json { image-color: var(--tm-warning); }
+.cm-ft-git { image-color: var(--tm-danger); }
+.cm-ft-markdown, .cm-ft-plain { image-color: var(--tm-text-muted); }
+
+/* --- Notifications tool window --- */
+#notifications {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 0 8dp 8dp 8dp;
+    gap: 6dp;
+    focus: auto;
+    tab-index: auto;
+}
+.cm-note {
+    display: flex;
+    flex-direction: column;
+    gap: 2dp;
+    padding: 8dp 10dp;
+    border-radius: var(--tm-radius-control);
+    background-color: var(--tm-surface-raised);
+}
+.cm-notes-empty { padding: 8dp 4dp; }
+
+/* --- Editors: each group is an island, its tabs inside it --- */
 #editors { display: flex; flex-direction: row; flex: 1 1 0; min-width: 0; }
 .cm-group { display: flex; flex-direction: column; min-width: 0; }
 .cm-group-splitter {
-    width: 4dp;
+    width: 6dp;
     flex: 0 0 auto;
     drag: drag;
     cursor: resize;
-    background-color: var(--tm-hairline);
 }
+.cm-group-splitter:hover, .cm-group-splitter:active { background-color: var(--tm-accent-soft); }
+body.cm-compact .cm-group-splitter { width: 1dp; background-color: var(--tm-hairline); }
 .cm-tab-strip {
     display: flex;
     flex-direction: row;
-    height: 34dp;
+    align-items: center;
+    gap: 2dp;
+    height: 36dp;
+    padding: 0 6dp;
     flex: 0 0 auto;
     overflow: hidden;
-    background-color: var(--tm-surface-sunken);
-    border-bottom: 1dp var(--tm-hairline);
 }
 .cm-tab {
     display: flex;
     flex-direction: row;
     align-items: center;
     gap: 6dp;
-    padding: 0 6dp 0 12dp;
+    height: 26dp;
+    padding: 0 4dp 0 8dp;
     flex: 0 0 auto;
     white-space: nowrap;
     cursor: pointer;
-    border-bottom: 2dp transparent;
+    border-radius: var(--tm-radius-control);
 }
 .cm-tab:hover { background-color: var(--tm-neutral-soft); }
-.cm-tab.cm-active { background-color: var(--tm-background); }
+/* The selected tab is a pill; in the group with focus it takes the accent */
+.cm-tab.cm-active { background-color: var(--tm-neutral-soft); }
 .cm-tab.cm-active .cm-tab-name { color: var(--tm-text); }
-.cm-tab.cm-focused-group { border-bottom-color: var(--tm-accent); }
+.cm-tab.cm-focused-group { background-color: var(--tm-accent-soft); }
 .cm-tab-name { color: var(--tm-text-muted); }
+.cm-tab-icon { width: 14dp; height: 14dp; flex: 0 0 auto; }
 .cm-tab-close {
     width: 14dp;
     height: 14dp;
@@ -181,7 +354,7 @@ body {
     flex-direction: column;
     flex: 1 1 0;
     min-height: 0;
-    padding-top: 4dp;
+    padding-bottom: 4dp;
 }
 cm-editor {
     display: block;
@@ -213,8 +386,9 @@ cm-editor {
     gap: 4dp;
     padding: 6dp 8dp;
     flex: 0 0 auto;
+    margin: 0 6dp 4dp 6dp;
+    border-radius: var(--tm-radius-control);
     background-color: var(--tm-surface-sunken);
-    border-bottom: 1dp var(--tm-hairline);
 }
 .cm-find-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
 .cm-find-field { width: 320dp; flex: 0 1 auto; }
@@ -222,32 +396,7 @@ cm-editor {
 .cm-find-count { min-width: 80dp; padding: 0 4dp; }
 .cm-find-count.cm-find-none { color: var(--tm-danger); }
 
-/* --- Bottom tool window --- */
-#bottom-splitter {
-    height: 4dp;
-    flex: 0 0 auto;
-    drag: drag;
-    cursor: resize;
-    background-color: var(--tm-hairline);
-}
-#bottom-splitter:hover, #bottom-splitter:active { background-color: var(--tm-accent-line); }
-#bottom-panel {
-    display: flex;
-    flex-direction: column;
-    height: 240dp;
-    flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
-}
-#bottom-header {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 8dp;
-    height: 30dp;
-    padding: 0 8dp 0 12dp;
-    flex: 0 0 auto;
-}
-#find-window-content { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+/* --- Find tool window --- */
 .cm-tool-subtitle { padding: 0 12dp 4dp 12dp; flex: 0 0 auto; }
 .cm-tool-list-host { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .cm-tool-list { flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
@@ -282,12 +431,18 @@ cm-editor {
     flex-direction: row;
     align-items: center;
     gap: 16dp;
-    height: 26dp;
+    height: 28dp;
     padding: 0 12dp;
     flex: 0 0 auto;
-    background-color: var(--tm-surface-sunken);
-    border-top: 1dp var(--tm-hairline);
 }
+#status-breadcrumb { display: flex; flex-direction: row; align-items: center; gap: 2dp; white-space: nowrap; }
+.cm-crumb { padding: 2dp 4dp; border-radius: var(--tm-radius-chip); cursor: pointer; color: var(--tm-text-muted); }
+.cm-crumb:hover { background-color: var(--tm-neutral-soft); color: var(--tm-text); }
+.cm-crumb.cm-last { color: var(--tm-text); }
+.cm-crumb-sep { width: 12dp; height: 12dp; image-color: var(--tm-text-faint); }
+#status-progress { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
+#status-progress.cm-hidden { display: none; }
+.cm-progress-spinner { width: 14dp; height: 14dp; image-color: var(--tm-accent); }
 
 /* --- Quick open (an overlay; these styles reach it because it opens from this document) --- */
 .cm-quick-layer {

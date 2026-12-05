@@ -17,11 +17,14 @@
 #include <RmlUi/Core/ElementDocument.h>
 #include <SDL3/SDL.h>
 
+#include "FileIcons.hpp"
 #include "core/TextFile.hpp"
 
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <cctype>
+#include <ctime>
 #include <system_error>
 
 namespace cm {
@@ -41,8 +44,9 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleFind", "view.softWrap", "view.splitRight", "view.unsplit",
-              "view.toggleDark"}},
+    {"view", {"view.toggleProject", "view.toggleFind", "view.toggleNotifications", "view.hideToolWindows",
+              "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
+              "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
                   "navigate.recentFiles", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
@@ -69,8 +73,11 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     : app_(app), document_(document), dataDir_(std::move(dataDir)), recent_(dataDir_ / "recent-projects.json"), quick_(app)
 {
     timers_ = std::make_unique<Timers>(app_);
+    tooltips_ = std::make_unique<Tooltips>(*timers_, document_);
+    tools_ = std::make_unique<ToolWindows>(app_, *tooltips_, document_);
     editors_ = std::make_unique<EditorArea>(app_, document_->GetElementById("editors"));
-    findInFiles_ = std::make_unique<FindInFilesView>(app_, *timers_, document_->GetElementById("find-window-content"));
+    addToolWindows();
+    findInFiles_ = std::make_unique<FindInFilesView>(app_, *timers_, tools_->content("find"));
     findInFiles_->baseOptions = [this] { return findOptions(); };
     findInFiles_->onOpenMatch = [this](const fs::path& path, std::size_t offset, std::size_t length) { openAt(path, offset, length); };
     findInFiles_->onReplaceAll = [this](const std::vector<FileMatches>& files, const Matcher& matcher, const std::string& with) {
@@ -80,7 +87,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     findInFiles_->onMessage = [this](const std::string& text) { message(text); };
     editors_->onShortcut = [this](Rml::Event& event) { return runEditorShortcut(event); };
     editors_->onConflict = [this](EditorTab& tab) { showConflict(tab); };
-    project_ = std::make_unique<ProjectView>(app_, document_->GetElementById("project-panel"));
+    project_ = std::make_unique<ProjectView>(app_, tools_->content("project"));
 
     editors_->onMessage = [this](const std::string& text) { message(text); };
     editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
@@ -126,29 +133,32 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
                 openMenu(name, title);
         });
     }
-    listen(document_->GetElementById("search-button"), Rml::EventId::Click, [this](Rml::Event&) { searchEverywhere(); });
-    listen(document_->GetElementById("settings-button"), Rml::EventId::Click, [this](Rml::Event&) { showSettings(); });
+    Rml::Element* search = document_->GetElementById("search-button");
+    Rml::Element* gear = document_->GetElementById("settings-button");
+    Rml::Element* mainMenu = document_->GetElementById("main-menu-button");
+    Rml::Element* projectWidget = document_->GetElementById("project-widget");
+    listen(search, Rml::EventId::Click, [this](Rml::Event&) { searchEverywhere(); });
+    listen(gear, Rml::EventId::Click, [this](Rml::Event&) { showSettings(); });
+    listen(mainMenu, Rml::EventId::Click, [this, mainMenu](Rml::Event&) { openMainMenu(mainMenu); });
+    listen(projectWidget, Rml::EventId::Click, [this, projectWidget](Rml::Event&) { openProjectMenu(projectWidget); });
+    tooltips_->attach(search, [] { return std::string("Search Everywhere   Double Shift"); }, Tooltips::Side::Below);
+    tooltips_->attach(gear, [this] { return "Settings   " + keymap_.shortcutText("app.settings"); }, Tooltips::Side::Below);
+    tooltips_->attach(mainMenu, [] { return std::string("Main Menu"); }, Tooltips::Side::Below);
+    tooltips_->attach(projectWidget, [] { return std::string("Recent Projects"); }, Tooltips::Side::Below);
     listen(document_->GetElementById("open-folder"), Rml::EventId::Click, [this](Rml::Event&) { pickFolder(); });
-
-    listen(document_->GetElementById("bottom-close"), Rml::EventId::Click, [this](Rml::Event&) { setFindWindowVisible(false); });
-    listen(document_->GetElementById("bottom-splitter"), Rml::EventId::Drag, [this](Rml::Event& event) {
-        Rml::Element* workspace = document_->GetElementById("workspace");
-        const float bottom = workspace->GetAbsoluteOffset(Rml::BoxArea::Border).y + workspace->GetBox().GetSize(Rml::BoxArea::Border).y;
-        const float height = (bottom - event.GetParameter<float>("mouse_y", 0.f)) / app_.window().dpRatio();
-        bottomHeight_ = std::clamp(height, 80.f, 900.f);
-        document_->GetElementById("bottom-panel")->SetProperty("height", std::to_string(int(bottomHeight_)) + "dp");
+    listen(document_->GetElementById("status-breadcrumb"), Rml::EventId::Click, [this](Rml::Event& event) {
+        for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
+            if (const Rml::Variant* path = e->GetAttribute("data-path")) {
+                setProjectVisible(true);
+                if (project_->reveal(fs::path(path->Get<Rml::String>())))
+                    project_->focus();
+                return;
+            }
     });
     for (const char* id : {"status-ending", "status-encoding", "status-caret", "status-readonly"})
         listen(document_->GetElementById(id), Rml::EventId::Click, [this, id](Rml::Event& event) {
             statusMenu(id, event.GetCurrentElement());
         });
-
-    Rml::Element* splitter = document_->GetElementById("project-splitter");
-    listen(splitter, Rml::EventId::Drag, [this](Rml::Event& event) {
-        Rml::Element* panel = document_->GetElementById("project-panel");
-        const float x = event.GetParameter<float>("mouse_x", 0.f) - panel->GetAbsoluteOffset(Rml::BoxArea::Border).x;
-        setProjectWidth(x / app_.window().dpRatio());
-    });
 
     showWelcome();
 }
@@ -171,7 +181,11 @@ void Workbench::addCommands()
 
     commands_.add({"file.openFolder", "Open Folder…", "File", [this] { pickFolder(); }, {}, "folder"});
     commands_.add({"file.openRecent", "Open Recent…", "File",
-                   [this] { openRecentMenu(document_->GetElementById("menus")->GetChild(0)); },
+                   [this] {
+                       Rml::Element* menus = document_->GetElementById("menus");
+                       openRecentMenu(menus->IsClassSet("cm-hidden") ? document_->GetElementById("main-menu-button")
+                                                                     : menus->GetChild(0));
+                   },
                    [this] { return !recent_.all().empty(); }, "clock"});
     commands_.add({"file.newFile", "New File…", "File", [this] { project_->newFile(); }, haveProject, "file-text"});
     commands_.add({"file.newFolder", "New Folder…", "File", [this] { project_->newFolder(); }, haveProject});
@@ -305,7 +319,29 @@ void Workbench::addCommands()
                    },
                    writable});
 
-    commands_.add({"view.toggleProject", "Project", "View", [this] { toggleProject(); }, haveProject, "sidebar"});
+    // Tool windows: their shortcuts show, focus and hide them as in IntelliJ
+    commands_.add({"view.toggleProject", "Project", "View", [this] { tools_->activate("project"); }, haveProject, "folder"});
+    commands_.add({"view.toggleNotifications", "Notifications", "View", [this] { tools_->activate("notifications"); },
+                   haveProject, "bell"});
+    commands_.add({"view.hideToolWindows", "Hide All Tool Windows", "View",
+                   [this] {
+                       tools_->hideAll();
+                       editors_->focusActive();
+                   },
+                   haveProject});
+    commands_.add({"view.restoreToolButtons", "Restore Tool Window Buttons", "View", [this] { tools_->restoreButtons(); },
+                   [this] {
+                       for (const std::string& id : tools_->ids())
+                           if (!tools_->onBar(id))
+                               return true;
+                       return false;
+                   }});
+    commands_.add({"view.compact", "Compact Layout", "View",
+                   [this] { settings_.set("workbench.compact", !settings_.get("workbench.compact", false)); }});
+    commands_.add({"view.mainMenuBar", "Main Menu as a Menu Bar", "View", [this] {
+                       const bool bar = !document_->GetElementById("menus")->IsClassSet("cm-hidden");
+                       settings_.set("workbench.mainMenu", std::string(bar ? "button" : "menuBar"));
+                   }});
     commands_.add({"view.splitRight", "Split Right", "View", [this] { editors_->splitRight(); }, haveEditor});
     commands_.add({"view.unsplit", "Unsplit", "View", [this] { editors_->unsplit(); },
                    [this] { return editors_->groupCount() > 1; }});
@@ -319,7 +355,7 @@ void Workbench::addCommands()
                            editors_->focusActive();
                    },
                    haveEditor});
-    commands_.add({"view.toggleFind", "Find Window", "View", [this] { setFindWindowVisible(!findWindowVisible_); }, haveProject});
+    commands_.add({"view.toggleFind", "Find", "View", [this] { tools_->activate("find"); }, haveProject, "search"});
     commands_.add({"view.softWrap", "Soft-Wrap", "View",
                    [this] {
                        if (EditorTab* tab = editors_->active())
@@ -338,6 +374,13 @@ void Workbench::addCommands()
                    [this] { return hasProject() && editors_->active(); }});
 
     commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
+    // One for each tool window that later phases or extensions add without a command of their own
+    for (const std::string& id : tools_->ids()) {
+        const ToolWindowSpec* spec = tools_->spec(id);
+        if (!spec->command.empty() && commands_.find(spec->command))
+            continue;
+        commands_.add({"view.tool." + id, spec->title, "View", [this, id] { tools_->activate(id); }, haveProject, spec->icon});
+    }
 }
 
 void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
@@ -356,11 +399,17 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
         item.enabled = commands_.isEnabled(id);
         item.trailingText = id == "navigate.searchEverywhere" ? "Double Shift" : keymap_.shortcutText(id);
         if (id == "view.toggleProject")
-            item.selected = hasProject() && projectVisible_;
+            item.selected = hasProject() && tools_->visible("project");
+        if (id == "view.toggleNotifications")
+            item.selected = hasProject() && tools_->visible("notifications");
+        if (id == "view.compact")
+            item.selected = settings_.get("workbench.compact", false);
+        if (id == "view.mainMenuBar")
+            item.selected = !document_->GetElementById("menus")->IsClassSet("cm-hidden");
         if (id == "view.toggleDark")
             item.selected = settings_.get("theme.dark", true);
         if (id == "view.toggleFind")
-            item.selected = findWindowVisible_;
+            item.selected = tools_->visible("find");
         if (id == "view.softWrap")
             item.selected = editors_->active() && editors_->active()->editor->softWrap();
         if (id == "file.toggleReadOnly")
@@ -427,6 +476,7 @@ void Workbench::applySettings()
         app_.applyTheme();
         editors_->setColors(app_.theme().colors());
     }
+    applyLayoutSettings();
     keymap_ = Keymap::defaults();
     keymap_.applyOverrides(settings_.value("keybindings"));
     editors_->emptyHints = {{"Search Everywhere", "Double Shift"},
@@ -515,8 +565,9 @@ void Workbench::showAbout()
 {
     tmui::Dialog dialog = tmui::Dialog::open(
         app_.context(), {.title = "CodeMan",
-                         .description = "An IDE for C and C++, with Kotlin and Java to come. Version 0.2, Phase 2: the "
-                                        "editor core. Built on Tm-UI-Kit-Cpp, RmlUi, SDL and tree-sitter."});
+                         .description = "An IDE for C and C++, with Kotlin and Java to come. Version 0.2.5, Phase 2.5: the "
+                                        "workbench look and tool-window bars. Built on Tm-UI-Kit-Cpp, RmlUi, SDL and "
+                                        "tree-sitter."});
     dialog.addAction("OK", {.variant = tmui::Variant::Primary}, [] {});
 }
 
@@ -526,7 +577,28 @@ void Workbench::showWelcome()
 {
     document_->GetElementById("welcome")->SetClass("cm-hidden", hasProject());
     document_->GetElementById("workspace")->SetClass("cm-hidden", !hasProject());
-    setText(document_->GetElementById("project-name"), hasProject() ? root_.filename().string() : "");
+    const std::string name = hasProject() ? root_.filename().string() : "";
+    setText(document_->GetElementById("project-name"), name);
+    document_->GetElementById("project-widget")->SetClass("cm-hidden", !hasProject());
+    // The badge: the name's first letters (two words, or a camel-case pair), tinted by a hash of the name
+    std::string initials;
+    for (std::size_t i = 0; i < name.size() && initials.size() < 2; ++i) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        const bool wordStart = i == 0 || name[i - 1] == '-' || name[i - 1] == '_' || name[i - 1] == ' ' || name[i - 1] == '.' ||
+                               (std::isupper(c) && std::islower(static_cast<unsigned char>(name[i - 1])));
+        if (std::isalnum(c) && wordStart)
+            initials += char(std::toupper(c));
+    }
+    if (initials.size() < 2 && name.size() > 1 && std::isalnum(static_cast<unsigned char>(name[1])))
+        initials = std::string(1, char(std::toupper(static_cast<unsigned char>(name[0])))) +
+                   char(std::toupper(static_cast<unsigned char>(name[1])));
+    Rml::Element* badge = document_->GetElementById("project-badge");
+    setText(badge, initials);
+    std::size_t hash = 0;
+    for (char c : name)
+        hash = hash * 31 + static_cast<unsigned char>(c);
+    for (int tone = 0; tone < 5; ++tone)
+        badge->SetClass("cm-tone-" + std::to_string(tone), std::size_t(tone) == hash % 5);
     if (!hasProject())
         renderRecent();
 }
@@ -588,8 +660,16 @@ bool Workbench::openProject(const fs::path& path)
     project_->setRoot(root_, excludes());
     project_->tree()->expandPaths(session.expandedFolders);
     project_->refresh({});
-    setProjectWidth(session.projectWidth);
-    setProjectVisible(session.projectVisible);
+    setProjectView("Project");
+    if (session.toolWindows.is_object()) {
+        tools_->load(session.toolWindows);
+    } else {
+        // A session from before the tool-window bars
+        tools_->load(nullptr);
+        tools_->setSize(Dock::Left, session.projectWidth);
+        if (session.projectVisible)
+            tools_->show("project", false);
+    }
     showWelcome();
 
     // The files that were open, in their groups
@@ -632,8 +712,8 @@ void Workbench::closeProject()
         return;
     quick_.close();
     findInFiles_->close();
-    setFindWindowVisible(false);
     saveSessionNow();
+    tools_->hideAll();
     editors_->closeAll();
     watcher_.reset();
     project_->clear();
@@ -643,6 +723,7 @@ void Workbench::closeProject()
     recentFiles_.clear();
     pendingScroll_.clear();
     settings_.loadProject({});
+    status("");
     showWelcome();
 }
 
@@ -681,9 +762,10 @@ Session Workbench::captureSession()
     if (FileTree* tree = project_->tree())
         session.expandedFolders = tree->expandedPaths();
     session.recentFiles = recentFiles_;
-    session.projectWidth = projectWidth_;
+    session.projectWidth = tools_->size(tools_->dock("project"));
     session.splitRatio = editors_->splitRatio();
-    session.projectVisible = projectVisible_;
+    session.projectVisible = tools_->visible("project");
+    session.toolWindows = tools_->save();
     return session;
 }
 
@@ -697,9 +779,7 @@ void Workbench::saveSessionNow()
 
 void Workbench::openFile(const fs::path& path)
 {
-    EditorTab* tab = editors_->open(path);
-    if (tab && hasProject())
-        status(relative(tab->path));
+    editors_->open(path);
 }
 
 void Workbench::noteRecentFile(const fs::path& path)
@@ -892,29 +972,10 @@ void Workbench::recentFiles()
 
 void Workbench::setProjectVisible(bool visible)
 {
-    projectVisible_ = visible;
-    document_->GetElementById("project-panel")->SetClass("cm-hidden", !visible);
-    document_->GetElementById("project-splitter")->SetClass("cm-hidden", !visible);
-}
-
-void Workbench::setProjectWidth(float width)
-{
-    projectWidth_ = std::clamp(width, 160.f, 900.f);
-    document_->GetElementById("project-panel")->SetProperty("width", std::to_string(int(projectWidth_)) + "dp");
-}
-
-void Workbench::toggleProject()
-{
-    // Like IntelliJ's Alt+1: show and focus the tree; from the tree, hide it and go back to the editor
-    Rml::Element* tree = document_->GetElementById("project-tree");
-    const bool focused = tree->IsPseudoClassSet("focus");
-    if (projectVisible_ && focused) {
-        setProjectVisible(false);
-        editors_->focusActive();
-    } else {
-        setProjectVisible(true);
-        project_->focus();
-    }
+    if (visible)
+        tools_->show("project", false);
+    else
+        tools_->hide("project");
 }
 
 void Workbench::revealActive()
@@ -922,6 +983,7 @@ void Workbench::revealActive()
     EditorTab* tab = editors_->active();
     if (!tab)
         return;
+    setProjectView("Project");
     setProjectVisible(true);
     if (project_->reveal(tab->path))
         project_->focus();
@@ -933,6 +995,17 @@ void Workbench::message(const std::string& text)
 {
     tmui::showSnackbar(app_.context(), text);
     status(text);
+    // Kept in the Notifications window too
+    const std::time_t now = std::time(nullptr);
+    char time[16] = "";
+    if (const std::tm* local = std::localtime(&now))
+        std::strftime(time, sizeof time, "%H:%M", local);
+    notes_.insert(notes_.begin(), {time, text});
+    if (notes_.size() > 200)
+        notes_.resize(200);
+    renderNotifications();
+    if (!tools_->visible("notifications"))
+        tools_->setBadge("notifications", true);
 }
 
 void Workbench::status(const std::string& text) { statusText_ = text; }
@@ -982,6 +1055,19 @@ void Workbench::afterFrame()
             show(id, "");
     }
 
+    renderBreadcrumb();
+    updateIslandFocus();
+    if (projectView_ == "Open Files" && tools_->visible("project"))
+        renderOpenFiles();
+    if (tools_->visible("notifications"))
+        tools_->setBadge("notifications", false);
+    const std::string progress = !hasProject() ? "" : scanning_ ? "Indexing files…" : findInFiles_->searching() ? "Searching…" : "";
+    if (progress != shownProgress_) {
+        shownProgress_ = progress;
+        document_->GetElementById("status-progress")->SetClass("cm-hidden", progress.empty());
+        setText(document_->GetElementById("status-progress-text"), progress);
+    }
+
     std::string title = "CodeMan";
     if (hasProject()) {
         title = root_.filename().string();
@@ -1005,8 +1091,6 @@ void Workbench::openAt(const fs::path& path, std::size_t offset, std::size_t len
     tab->editor->select(std::min(offset, size), std::min(offset + length, size));
     tab->editor->revealCaret(true);
     tab->editor->focusEditor();
-    if (hasProject())
-        status(relative(tab->path));
 }
 
 void Workbench::gotoLine()
@@ -1061,11 +1145,12 @@ void Workbench::showConflict(EditorTab& tab)
 
 void Workbench::setFindWindowVisible(bool visible)
 {
-    findWindowVisible_ = visible;
-    document_->GetElementById("bottom-panel")->SetClass("cm-hidden", !visible);
-    document_->GetElementById("bottom-splitter")->SetClass("cm-hidden", !visible);
-    if (!visible)
+    if (visible) {
+        tools_->show("find", true);
+    } else {
+        tools_->hide("find");
         editors_->focusActive();
+    }
 }
 
 void Workbench::statusMenu(const std::string& which, Rml::Element* anchor)
@@ -1225,6 +1310,240 @@ void Workbench::tick()
                 saveQuietly();
         });
     }
+}
+
+// --- Phase 2.5: tool windows, the top bar and the status bar ---
+
+void Workbench::addToolWindows()
+{
+    tools_->shortcutText = [this](const std::string& command) { return keymap_.shortcutText(command); };
+    tools_->onFocusEditor = [this] { editors_->focusActive(); };
+
+    tools_->add({.id = "project",
+                 .title = "Project",
+                 .icon = "folder",
+                 .dock = Dock::Left,
+                 .command = "view.toggleProject",
+                 .create =
+                     [](Rml::Element* content) {
+                         content->SetInnerRML("<tm-lazy-column id=\"project-tree\"/>"
+                                              "<div id=\"open-files\" class=\"tm-scroll cm-hidden\"/>");
+                     },
+                 .focus =
+                     [this] {
+                         if (projectView_ == "Open Files")
+                             document_->GetElementById("open-files")->Focus();
+                         else
+                             project_->focus();
+                     },
+                 .actions = {{"codeman://icons/crosshair.svg", "Select Opened File", [this] { revealActive(); }},
+                             {"codeman://icons/collapse-all.svg", "Collapse All", [this] { project_->collapseAll(); }}},
+                 .views = {"Project", "Open Files"},
+                 .view = [this] { return projectView_; },
+                 .setView = [this](const std::string& view) { setProjectView(view); }});
+    tools_->add({.id = "find",
+                 .title = "Find",
+                 .icon = "search",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleFind",
+                 .focus = [this] { findInFiles_->focusToolWindow(); },
+                 // Its results aren't kept, so an empty window doesn't come back with the project
+                 .restore = false});
+    tools_->add({.id = "notifications",
+                 .title = "Notifications",
+                 .icon = "bell",
+                 .dock = Dock::Right,
+                 .command = "view.toggleNotifications",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"notifications\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("notifications")->Focus(); },
+                 .actions = {{"trash-2", "Clear All", [this] {
+                                  notes_.clear();
+                                  renderNotifications();
+                              }}}});
+    tools_->load(nullptr);
+    renderNotifications();
+
+    listen(document_->GetElementById("open-files"), Rml::EventId::Click, [this](Rml::Event& event) {
+        for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
+            if (const Rml::Variant* path = e->GetAttribute("data-path")) {
+                const fs::path file = path->Get<Rml::String>();
+                app_.post([this, file, alive = std::weak_ptr<char>(alive_)] {
+                    if (!alive.expired())
+                        openFile(file);
+                });
+                return;
+            }
+    });
+}
+
+void Workbench::setProjectView(const std::string& view)
+{
+    projectView_ = view == "Open Files" ? view : "Project";
+    const bool files = projectView_ == "Open Files";
+    document_->GetElementById("project-tree")->SetClass("cm-hidden", files);
+    document_->GetElementById("open-files")->SetClass("cm-hidden", !files);
+    shownOpenFiles_.clear();
+    if (files)
+        renderOpenFiles();
+    if (tools_->visible("project"))
+        tools_->show("project", true); // the header shows the view's name
+}
+
+void Workbench::renderOpenFiles()
+{
+    std::vector<EditorTab*> tabs;
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            if (std::find_if(tabs.begin(), tabs.end(), [&](EditorTab* t) { return t->path == tab->path; }) == tabs.end())
+                tabs.push_back(tab);
+    const EditorTab* active = editors_->active();
+    std::string key = active ? active->path.string() : "";
+    for (const EditorTab* tab : tabs)
+        key += '\n' + tab->path.string();
+    if (key == shownOpenFiles_)
+        return;
+    shownOpenFiles_ = key;
+
+    std::string rml;
+    for (const EditorTab* tab : tabs) {
+        const FileIcon icon = fileIcon(tab->path);
+        const std::string where = relative(tab->path.parent_path());
+        rml += "<div class=\"cm-open-file" + std::string(tab == active ? " cm-selected" : "") + "\" data-path=\"" +
+               escapeRml(tab->path.string()) + "\">";
+        rml += "<svg class=\"cm-tree-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
+        rml += "<span class=\"tm-body\">" + escapeRml(tab->path.filename().string()) + "</span>";
+        if (!where.empty() && where != ".")
+            rml += "<span class=\"tm-caption tm-faint\">" + escapeRml(where) + "</span>";
+        rml += "</div>";
+    }
+    if (tabs.empty())
+        rml = "<div class=\"cm-open-files-empty tm-body tm-muted\">No open files</div>";
+    document_->GetElementById("open-files")->SetInnerRML(rml);
+}
+
+void Workbench::renderNotifications()
+{
+    Rml::Element* list = document_->GetElementById("notifications");
+    if (!list)
+        return;
+    std::string rml;
+    for (const auto& [time, text] : notes_)
+        rml += "<div class=\"cm-note\"><span class=\"tm-caption tm-faint\">" + escapeRml(time) +
+               "</span><span class=\"tm-body\">" + escapeRml(text) + "</span></div>";
+    if (notes_.empty())
+        rml = "<div class=\"cm-notes-empty tm-body tm-muted\">No notifications</div>";
+    list->SetInnerRML(rml);
+}
+
+void Workbench::renderBreadcrumb()
+{
+    const EditorTab* tab = editors_->active();
+    const std::string key = !hasProject() ? "" : root_.string() + "\n" + (tab ? tab->path.string() : "");
+    if (key == shownCrumbs_)
+        return;
+    shownCrumbs_ = key;
+    Rml::Element* crumbs = document_->GetElementById("status-breadcrumb");
+    if (!hasProject()) {
+        crumbs->SetInnerRML("");
+        return;
+    }
+    // project › folder › file; the parts inside the project reveal themselves in the tree when clicked
+    std::vector<std::pair<std::string, fs::path>> parts;
+    parts.push_back({root_.filename().string(), root_});
+    if (tab) {
+        const fs::path rel = tab->path.lexically_relative(root_);
+        if (rel.empty() || *rel.begin() == "..") {
+            parts.clear();
+            parts.push_back({tab->path.parent_path().filename().string(), {}});
+            parts.push_back({tab->path.filename().string(), {}});
+        } else {
+            fs::path at = root_;
+            for (const fs::path& part : rel) {
+                at /= part;
+                parts.push_back({part.string(), at});
+            }
+        }
+    }
+    std::string rml;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0)
+            rml += "<svg class=\"cm-crumb-sep\" src=\"tm://icons/chevron-right.svg\"/>";
+        rml += "<span class=\"cm-crumb tm-caption" + std::string(i + 1 == parts.size() ? " cm-last" : "") + "\"";
+        if (!parts[i].second.empty())
+            rml += " data-path=\"" + escapeRml(parts[i].second.string()) + "\"";
+        rml += ">" + escapeRml(parts[i].first) + "</span>";
+    }
+    crumbs->SetInnerRML(rml);
+}
+
+void Workbench::updateIslandFocus()
+{
+    // The panel holding the keyboard focus gets an outline
+    Rml::Element* island = nullptr;
+    for (Rml::Element* e = app_.context()->GetFocusElement(); e; e = e->GetParentNode())
+        if (e->IsClassSet("cm-island")) {
+            island = e;
+            break;
+        }
+    if (island == focusedIsland_.get())
+        return;
+    if (Rml::Element* old = focusedIsland_.get())
+        old->SetClass("cm-island-focus", false);
+    focusedIsland_ = island ? island->GetObserverPtr() : Rml::ObserverPtr<Rml::Element>();
+    if (island)
+        island->SetClass("cm-island-focus", true);
+}
+
+void Workbench::applyLayoutSettings()
+{
+    document_->SetClass("cm-compact", settings_.get("workbench.compact", false));
+    // The main menu: a menu bar, or one button. "auto" is the button on Windows and Linux, as in the new IntelliJ UI
+    std::string mode = settings_.get("workbench.mainMenu", std::string("auto"));
+    if (mode == "auto") {
+#ifdef __APPLE__
+        mode = "menuBar";
+#else
+        mode = "button";
+#endif
+    }
+    const bool bar = mode == "menuBar";
+    document_->GetElementById("menus")->SetClass("cm-hidden", !bar);
+    document_->GetElementById("main-menu-button")->SetClass("cm-hidden", bar);
+}
+
+void Workbench::openMainMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items;
+    Rml::Element* menuBar = document_->GetElementById("menus");
+    for (int i = 0; i < menuBar->GetNumChildren(); ++i) {
+        Rml::Element* title = menuBar->GetChild(i);
+        const Rml::Variant* menu = title->GetAttribute("data-menu");
+        if (!menu)
+            continue;
+        const std::string name = menu->Get<Rml::String>();
+        items.push_back({.text = title->GetInnerRML(), .onClick = [this, name, anchor] {
+                             // After this menu has gone
+                             app_.post([this, name, anchor, alive = std::weak_ptr<char>(alive_)] {
+                                 if (!alive.expired())
+                                     openMenu(name, anchor);
+                             });
+                         },
+                         .trailingText = "›"});
+    }
+    tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 200.f});
+}
+
+void Workbench::openProjectMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items;
+    for (const RecentProject& project : recent_.all())
+        items.push_back({.text = project.name, .onClick = [this, path = project.path] { openProject(path); },
+                         .icon = "folder", .trailingText = project.path, .selected = fs::path(project.path) == root_});
+    items.push_back({.text = "Open Folder…", .onClick = [this] { pickFolder(); }, .icon = "plus"});
+    items.push_back({.text = "Close Project", .onClick = [this] { closeProject(); }, .icon = "x", .enabled = hasProject()});
+    anchor->SetClass("cm-open", true);
+    tmui::openMenu(anchor, std::move(items),
+                   {.offsetY = 2.f, .minWidth = 320.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
 }
 
 } // namespace cm

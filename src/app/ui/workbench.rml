@@ -8,6 +8,7 @@
 </head>
 <body>
     <div id="topbar">
+        <tm-icon-button id="main-menu-button" icon="menu" label="Main Menu" variant="ghost" size="small"/>
         <div id="menus">
             <span class="cm-menu tm-label" data-menu="file">File</span>
             <span class="cm-menu tm-label" data-menu="edit">Edit</span>
@@ -17,8 +18,16 @@
             <span class="cm-menu tm-label" data-menu="code">Code</span>
             <span class="cm-menu tm-label" data-menu="help">Help</span>
         </div>
-        <span id="project-name" class="tm-label"/>
+        <div id="project-widget" class="cm-topbar-widget">
+            <span id="project-badge" class="tm-caption"/>
+            <span id="project-name" class="tm-label"/>
+            <svg class="cm-widget-chevron" src="tm://icons/chevron-down.svg"/>
+        </div>
+        <!-- Phase 6 puts the git branch here -->
+        <div id="topbar-vcs" class="cm-topbar-slot"/>
         <div class="cm-spacer"/>
+        <!-- Phase 4 puts the run configuration, Build, Run and Debug here -->
+        <div id="topbar-run" class="cm-topbar-slot"/>
         <tm-icon-button id="search-button" icon="search" label="Search Everywhere" variant="ghost" size="small"/>
         <tm-icon-button id="settings-button" icon="settings" label="Settings" variant="ghost" size="small"/>
     </div>
@@ -37,31 +46,36 @@
         </div>
 
         <div id="workspace">
-            <div id="workspace-top">
-                <div id="project-panel">
-                    <div id="project-header">
-                        <span class="tm-label">Project</span>
-                        <span id="project-title" class="tm-caption tm-muted"/>
-                    </div>
-                    <tm-lazy-column id="project-tree"/>
-                </div>
-                <div id="project-splitter"/>
-                <div id="editors"/>
+            <div id="stripe-left" class="cm-stripe">
+                <div id="stripe-left-top" class="cm-stripe-group"/>
+                <div class="cm-spacer"/>
+                <div id="stripe-left-bottom" class="cm-stripe-group"/>
             </div>
-            <div id="bottom-splitter" class="cm-hidden"/>
-            <div id="bottom-panel" class="cm-hidden">
-                <div id="bottom-header">
-                    <span class="tm-label">Find</span>
-                    <div class="cm-spacer"/>
-                    <tm-icon-button id="bottom-close" icon="x" label="Hide (Alt+3)" variant="ghost" size="small"/>
+            <div id="workspace-center">
+                <div id="workspace-top">
+                    <div id="left-panel" class="cm-island cm-tool-panel"/>
+                    <div id="left-splitter" class="cm-split-v"/>
+                    <div id="editors"/>
+                    <div id="right-splitter" class="cm-split-v"/>
+                    <div id="right-panel" class="cm-island cm-tool-panel"/>
                 </div>
-                <div id="find-window-content"/>
+                <div id="bottom-splitter" class="cm-split-h"/>
+                <div id="bottom-panel" class="cm-island cm-tool-panel"/>
+            </div>
+            <div id="stripe-right" class="cm-stripe">
+                <div id="stripe-right-top" class="cm-stripe-group"/>
+                <div class="cm-spacer"/>
             </div>
         </div>
     </div>
 
     <div id="statusbar">
-        <span id="status-message" class="tm-caption tm-muted"/>
+        <div id="status-breadcrumb"/>
+        <div id="status-progress" class="cm-hidden">
+            <svg class="tm-spinner cm-progress-spinner" src="tm://icons/spinner.svg"/>
+            <span id="status-progress-text" class="tm-caption tm-muted"/>
+        </div>
+        <span id="status-message" class="tm-caption tm-faint"/>
         <div class="cm-spacer"/>
         <span id="status-readonly" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-caret" class="tm-caption cm-status-button"/>

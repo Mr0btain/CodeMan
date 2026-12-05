@@ -95,7 +95,7 @@ Json Session::toJson() const
     return {{"files", files},       {"active", active},
             {"activeGroup", activeGroup}, {"groups", groups},
             {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
-            {"splitRatio", splitRatio}, {"projectVisible", projectVisible}};
+            {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows}};
 }
 
 Session Session::fromJson(const Json& json)
@@ -115,6 +115,8 @@ Session Session::fromJson(const Json& json)
         session.projectWidth = json.value("projectWidth", 280.f);
         session.splitRatio = std::clamp(json.value("splitRatio", 0.5f), 0.1f, 0.9f);
         session.projectVisible = json.value("projectVisible", true);
+        if (json.contains("toolWindows") && json["toolWindows"].is_object())
+            session.toolWindows = json["toolWindows"];
     } catch (const Json::exception&) {
         return Session{};
     }

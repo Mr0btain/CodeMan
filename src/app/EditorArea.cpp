@@ -1,5 +1,7 @@
 #include "EditorArea.hpp"
 
+#include "FileIcons.hpp"
+
 #include "project/FileTree.hpp"
 
 #include "core/TextFile.hpp"
@@ -94,7 +96,7 @@ EditorArea::Group& EditorArea::addGroup()
                 setSplitRatio(x / width);
         });
     }
-    g->root = addDiv(host_, "cm-group");
+    g->root = addDiv(host_, "cm-group cm-island");
     g->strip = addDiv(g->root, "cm-tab-strip");
     g->stack = addDiv(g->root, "cm-editor-stack");
     g->find = std::make_unique<FindBar>(app_, g->root, g->stack);
@@ -347,6 +349,8 @@ void EditorArea::renderTab(EditorTab& tab)
                 where = tab.path.parent_path().filename().string();
     tab.shownDirty = tab.dirty();
     std::string rml;
+    const FileIcon icon = fileIcon(tab.path);
+    rml += "<svg class=\"cm-tab-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
     if (tab.shownDirty)
         rml += "<span class=\"cm-dirty-dot\"/>";
     rml += "<span class=\"tm-label cm-tab-name\">" + escapeRml(name) + "</span>";

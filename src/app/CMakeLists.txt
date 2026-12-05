@@ -5,6 +5,8 @@ add_executable(codeman
     FindBar.cpp
     FindInFilesView.cpp
     Timers.cpp
+    ToolWindows.cpp
+    Tooltips.cpp
     ProjectView.cpp
     QuickOpen.cpp
     Workbench.cpp

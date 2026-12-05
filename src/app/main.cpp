@@ -4,6 +4,7 @@
 //   codeman --data-dir dir                 keeps settings and sessions in dir instead of the user's data folder
 //   codeman --screenshot out.png [folder]  renders one frame to a PNG and exits
 //   codeman --selftest [dir]               drives the app with SDL events, checks what happens, exits 0 if all pass
+//   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
 
 #include "Workbench.hpp"
 
@@ -16,6 +17,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -23,6 +25,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <vector>
 
 TMUI_DECLARE_RESOURCES(codeman)
 
@@ -35,6 +38,8 @@ struct Options {
     std::string dataDir;
     std::string screenshot;
     bool selftest = false;
+    bool bench = false;
+    std::size_t benchLines = 1'000'000;
     std::string selftestDir;
     bool light = false;
 };
@@ -49,7 +54,11 @@ Options parseArgs(int argc, char** argv)
             options.dataDir = next();
         else if (arg == "--screenshot")
             options.screenshot = next();
-        else if (arg == "--light")
+        else if (arg == "--bench") {
+            options.bench = true;
+            if (i + 1 < argc && argv[i + 1][0] != '-')
+                options.benchLines = std::stoul(next());
+        } else if (arg == "--light")
             options.light = true;
         else if (arg == "--selftest") {
             options.selftest = true;
@@ -257,11 +266,73 @@ public:
                                                         readFile(project_ / "README.md").find('Z') != std::string::npos);
         check("Closing a group's last tab removes the group", bench_.editors().groupCount() == 1);
 
+        // Phase 2.5: the tool-window bars, tooltips, moving windows, the layout across a restart
+        cm::ToolWindows& tools = bench_.toolWindows();
+        check("Project, Find and Notifications have buttons on the bars",
+              parentId(stripeButton("project")) == "stripe-left-top" && parentId(stripeButton("find")) == "stripe-left-bottom" &&
+                  parentId(stripeButton("notifications")) == "stripe-right-top");
+        click(stripeButton("notifications"));
+        frames(2);
+        check("Clicking a bar button opens its window", tools.visible("notifications") && visible("right-panel") &&
+                                                            stripeButton("notifications")->IsClassSet("cm-selected"));
+        click(stripeButton("notifications"));
+        frames(2);
+        check("and clicking it again hides it", !tools.visible("notifications") && !visible("right-panel"));
+        mouseMove(centre(stripeButton("project")));
+        Rml::Element* tooltip = document_->QuerySelector(".cm-tooltip");
+        waitFor([&] { return !tooltip->IsClassSet("cm-hidden"); }, 2000);
+        check("Hovering a button shows its name and shortcut",
+              !tooltip->IsClassSet("cm-hidden") && tooltip->GetInnerRML() == "Project   Alt+1");
+        drag(stripeButton("find"), centre(document_->GetElementById("stripe-right-top")));
+        frames(3);
+        check("Dragging a button to the other bar moves its window",
+              tools.dock("find") == cm::Dock::Right && parentId(stripeButton("find")) == "stripe-right-top");
+        check("and the drag didn't count as a click", !tools.visible("find"));
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_3); });
+        frames(2);
+        check("Alt+3 opens Find in its new place", tools.visible("find") && visible("right-panel") && !visible("bottom-panel"));
+        tools.moveTo("notifications", cm::Dock::Bottom);
+        tools.show("notifications", false);
+        tools.show("project", false);
+        tools.setSize(cm::Dock::Left, 333.f);
+        frames(2);
+        check("Move to puts a window in another panel", visible("bottom-panel") && parentId(stripeButton("notifications")) == "stripe-left-bottom");
+        snap("islands.png");
+        bench_.closeProject();
+        frames(2);
+        bench_.openProject(project_);
+        frames(3);
+        check("The layout survives closing and reopening the project",
+              tools.dock("find") == cm::Dock::Right && tools.dock("notifications") == cm::Dock::Bottom &&
+                  tools.visible("project") && tools.visible("notifications") && int(tools.size(cm::Dock::Left)) == 333);
+        tools.spec("project")->setView("Open Files");
+        frames(2);
+        Rml::Element* openFiles = document_->GetElementById("open-files");
+        check("The Project window's Open Files view lists the open files",
+              visible("open-files") && !visible("project-tree") && openFiles->GetNumChildren() == int(bench_.editors().tabs(0).size()));
+        tools.spec("project")->setView("Project");
+        frames(1);
+        click(document_->GetElementById("main-menu-button"));
+        frames(2);
+        snap("main-menu.png");
+        key(SDLK_ESCAPE);
+        frames(1);
+        bench_.settings().set("workbench.compact", true);
+        frames(2);
+        check("workbench.compact turns the gaps and corners off", document_->IsClassSet("cm-compact"));
+        snap("compact.png");
+        bench_.settings().set("workbench.compact", false);
+        frames(1);
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);
         check("A setting changes the theme", !app_.theme().settings().dark);
         snap("light.png");
+        tools.moveTo("find", cm::Dock::Bottom);
+        tools.show("project", false);
+        frames(2);
+        snap("islands-light.png");
         bench_.settings().set("theme.dark", true);
         frames(1);
 
@@ -321,6 +392,69 @@ private:
 
     SDL_Window* window() const { return app_.window().sdlWindow(); }
 
+    Rml::Element* stripeButton(const char* tool)
+    {
+        for (const char* group : {"stripe-left-top", "stripe-left-bottom", "stripe-right-top"}) {
+            Rml::Element* g = document_->GetElementById(group);
+            for (int i = 0; i < g->GetNumChildren(); ++i)
+                if (const Rml::Variant* id = g->GetChild(i)->GetAttribute("data-tool"); id && id->Get<Rml::String>() == tool)
+                    return g->GetChild(i);
+        }
+        return nullptr;
+    }
+    static std::string parentId(Rml::Element* element)
+    {
+        return element && element->GetParentNode() ? element->GetParentNode()->GetId() : "";
+    }
+    static Rml::Vector2f centre(Rml::Element* element)
+    {
+        return element->GetAbsoluteOffset(Rml::BoxArea::Border) + element->GetBox().GetSize(Rml::BoxArea::Border) * 0.5f;
+    }
+    // The mouse, in the document's pixels; SDL takes window points
+    void mouseMove(Rml::Vector2f at)
+    {
+        mouse_ = at / SDL_GetWindowPixelDensity(window());
+        SDL_Event event{};
+        event.type = SDL_EVENT_MOUSE_MOTION;
+        event.motion.windowID = SDL_GetWindowID(window());
+        event.motion.x = mouse_.x;
+        event.motion.y = mouse_.y;
+        SDL_PushEvent(&event);
+        frames(1);
+    }
+    void mouseButton(bool down, Uint8 button = SDL_BUTTON_LEFT)
+    {
+        SDL_Event event{};
+        event.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+        event.button.windowID = SDL_GetWindowID(window());
+        event.button.button = button;
+        event.button.down = down;
+        event.button.clicks = 1;
+        event.button.x = mouse_.x;
+        event.button.y = mouse_.y;
+        SDL_PushEvent(&event);
+        frames(1);
+    }
+    void click(Rml::Element* element)
+    {
+        if (!element)
+            return;
+        mouseMove(centre(element));
+        mouseButton(true);
+        mouseButton(false);
+    }
+    void drag(Rml::Element* element, Rml::Vector2f to)
+    {
+        if (!element)
+            return;
+        const Rml::Vector2f from = centre(element);
+        mouseMove(from);
+        mouseButton(true);
+        for (int step = 1; step <= 4; ++step)
+            mouseMove(from + (to - from) * (float(step) / 4.f));
+        mouseButton(false);
+    }
+
     void key(SDL_Keycode code)
     {
         for (bool down : {true, false}) {
@@ -365,7 +499,90 @@ private:
     fs::path project_;
     std::string dir_;
     int passed_ = 0, total_ = 0;
+    Rml::Vector2f mouse_{};
 };
+
+/** C++ that looks like real code, so highlighting has every kind of token to do */
+std::string generateSource(std::size_t lines)
+{
+    static const char* const shapes[] = {
+        "// Section %zu: generated for the bench",
+        "static int value_%zu = %zu; // a counter",
+        "std::string name_%zu = \"item number %zu\";",
+        "for (int i = 0; i < %zu; ++i) { total += i * 2; }",
+        "if (value_%zu > 0x%zx) { return compute(value_%zu); }",
+        "struct Point%zu { float x = 0.f, y = 1.5f; };",
+        "    auto result = transform(begin, end, [](auto v) { return v + %zu; });",
+        "",
+    };
+    std::string out;
+    out.reserve(lines * 48);
+    char line[256];
+    for (std::size_t i = 0; i < lines; ++i) {
+        std::snprintf(line, sizeof line, shapes[i % 8], i, i, i);
+        out += line;
+        if (i + 1 < lines)
+            out += '\n';
+    }
+    return out;
+}
+
+void printSummary(const char* what, std::vector<double> ms)
+{
+    if (ms.empty())
+        return;
+    std::sort(ms.begin(), ms.end());
+    double sum = 0;
+    for (double m : ms)
+        sum += m;
+    std::printf("%-28s mean %.2f ms, median %.2f, 95th %.2f, worst %.2f\n", what, sum / double(ms.size()),
+                ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+}
+
+/** Scrolls a generated file in the whole workbench: islands, bars and side panels, as people see it */
+int runBench(tmui::App& app, cm::Workbench& workbench, const fs::path& project, std::size_t lines)
+{
+    using Clock = std::chrono::steady_clock;
+    const fs::path file = project / "src" / "generated.cpp";
+    writeFile(file, generateSource(lines));
+    // Highlighting on, as in the spike's numbers
+    workbench.settings().set("files.largeFileMB", 4096.0);
+    workbench.openProject(project);
+    workbench.toolWindows().show("project", false);
+    workbench.toolWindows().show("notifications", false);
+    auto frame = [&] {
+        const auto start = Clock::now();
+        app.frame({.wait = false, .forceRender = true});
+        workbench.afterFrame();
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    };
+    const auto openStart = Clock::now();
+    cm::EditorTab* tab = workbench.editors().open(file);
+    if (!tab)
+        return 1;
+    frame();
+    const double firstFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - openStart).count();
+    cm::EditorElement* editor = tab->editor;
+    const auto parseStart = Clock::now();
+    while (editor->syntax() && (!editor->syntax()->hasTree() || editor->syntax()->parsing()) &&
+           Clock::now() - parseStart < std::chrono::seconds(180))
+        frame();
+    for (int i = 0; i < 10; ++i)
+        frame();
+
+    std::vector<double> scroll, render;
+    for (int i = 0; i < 600; ++i) {
+        editor->scrollBy(editor->lineHeight() * 3);
+        scroll.push_back(frame());
+        render.push_back(editor->stats().lastRenderMs);
+    }
+    std::printf("file: %zu lines, highlighted: %s\n", lines, editor->syntax() && editor->syntax()->hasTree() ? "yes" : "no");
+    std::printf("open to first frame: %.1f ms\n", firstFrameMs);
+    printSummary("scroll frame", scroll);
+    printSummary("  of which editor OnRender", render);
+    std::printf("renderer: %s\n", app.window().rendererName());
+    return 0;
+}
 
 /** A small project for the self-test, in a fresh temporary folder */
 fs::path makeSampleProject(const fs::path& base)
@@ -388,7 +605,7 @@ int main(int argc, char** argv)
 
     // Self-tests use a throwaway data folder and project, so they never touch the user's
     fs::path scratch;
-    if (options.selftest) {
+    if (options.selftest || options.bench) {
         std::random_device random;
         scratch = fs::temp_directory_path() / ("codeman-selftest-" + std::to_string(random()));
         fs::create_directories(scratch);
@@ -399,6 +616,8 @@ int main(int argc, char** argv)
                                 .appName = "CodeMan",
                                 .rememberTheme = false};
     appOptions.theme.dark = !options.light;
+    if (options.bench)
+        appOptions.window.vsync = false;
     auto app = tmui::App::create(appOptions);
     if (!app)
         return 1;
@@ -409,14 +628,17 @@ int main(int argc, char** argv)
     if (!document)
         return 1;
 
-    const fs::path dataDir = options.selftest ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
+    const fs::path dataDir = !scratch.empty() ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
     int result = 0;
     {
         cm::Workbench workbench(*app, document, dataDir);
         if (options.light)
             workbench.settings().set("theme.dark", false);
 
-        if (options.selftest) {
+        if (options.bench) {
+            result = runBench(*app, workbench, makeSampleProject(scratch), options.benchLines);
+            workbench.shutdown();
+        } else if (options.selftest) {
             if (!options.selftestDir.empty())
                 fs::create_directories(options.selftestDir);
             SelfTest test(*app, document, workbench, makeSampleProject(scratch), options.selftestDir);

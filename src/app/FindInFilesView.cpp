@@ -1,5 +1,7 @@
 #include "FindInFilesView.hpp"
 
+#include "FileIcons.hpp"
+
 #include "ui/Listen.hpp"
 
 #include <tmui/App.hpp>
@@ -388,6 +390,8 @@ void FindInFilesView::openInToolWindow()
         onShowToolWindow(true);
 }
 
+void FindInFilesView::focusToolWindow() { toolList_.element()->Focus(true); }
+
 void FindInFilesView::renderToolRow(Rml::Element* row, std::size_t index)
 {
     if (index >= toolRows_.size())
@@ -398,7 +402,8 @@ void FindInFilesView::renderToolRow(Rml::Element* row, std::size_t index)
     if (r.match == none) {
         const fs::path rel = file.path.lexically_relative(toolRoot_);
         const std::string folder = rel.has_parent_path() ? rel.parent_path().generic_string() : "";
-        row->SetInnerRML("<div class=\"cm-fif-row cm-fif-file\"><svg class=\"cm-tree-icon\" src=\"tm://icons/file-text.svg\"/>"
+        const FileIcon icon = fileIcon(file.path);
+        row->SetInnerRML("<div class=\"cm-fif-row cm-fif-file\"><svg class=\"cm-tree-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>"
                          "<span class=\"tm-label\">" + escapeRml(file.path.filename().string()) +
                          "</span><span class=\"tm-caption tm-faint\">" + escapeRml(folder) + "</span><span class=\"tm-caption tm-muted\">" +
                          std::to_string(file.matches.size()) + "</span></div>");
