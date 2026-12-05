@@ -8,6 +8,9 @@
 #include "FindInFilesView.hpp"
 #include "Timers.hpp"
 #include "ProjectView.hpp"
+#include "CodeInsight.hpp"
+#include "LanguageServers.hpp"
+#include "ProblemsView.hpp"
 #include "QuickOpen.hpp"
 #include "StructureView.hpp"
 #include "ToolWindows.hpp"
@@ -64,6 +67,9 @@ public:
     bool findWindowVisible() const { return tools_->visible("find"); }
     ToolWindows& toolWindows() { return *tools_; }
     StructureView& structure() { return *structure_; }
+    LanguageServers& languageServers() { return *servers_; }
+    ProblemsView& problems() { return *problems_; }
+    CodeInsight& insight() { return *insight_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
     CommandRegistry& commands() { return commands_; }
@@ -75,6 +81,11 @@ public:
     std::string statusText() const { return statusText_; }
 
 private:
+    void diagnosticsChanged(const std::filesystem::path& file);
+    /** Opens [file] at [position], remembering where we were for Back */
+    void goTo(const std::filesystem::path& file, LspPosition position, bool utf8);
+    void navigate(bool back);
+    void serverMenu(Rml::Element* anchor);
     void addCommands();
     void openMenu(const std::string& menu, Rml::Element* anchor);
     void openRecentMenu(Rml::Element* anchor);
@@ -140,6 +151,12 @@ private:
     std::unique_ptr<ToolWindows> tools_;
     std::unique_ptr<FindInFilesView> findInFiles_;
     std::unique_ptr<StructureView> structure_;
+    std::unique_ptr<LanguageServers> servers_;
+    std::unique_ptr<ProblemsView> problems_;
+    std::unique_ptr<CodeInsight> insight_;
+    bool serverStatusChanged_ = false;
+    // Places to go back and forward to: (file, offset)
+    std::vector<std::pair<std::filesystem::path, std::size_t>> navigationBack_, navigationForward_;
     // The tab whose outline is wanted, and whether Structure was showing then
     const EditorTab* outlineTab_ = nullptr;
     const Syntax* outlineSyntax_ = nullptr;

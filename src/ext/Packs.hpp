@@ -10,8 +10,11 @@
 #include "editor/EditModel.hpp"
 #include "syntax/Syntax.hpp"
 
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -31,6 +34,29 @@ struct LanguageDef {
     /** spec.language is null for a language without a grammar (or whose grammar didn't load) */
     LanguageSpec spec;
     /** The id of the pack it came from */
+    std::string pack;
+    /** The LSP languageId by extension, where it isn't [id] (".c" -> "c") */
+    std::map<std::string, std::string> languageIds;
+
+    /** The languageId to give a language server for [path] */
+    std::string lspLanguageId(const std::filesystem::path& path) const;
+};
+
+/** A language server a pack names: how to find and start it, and the languages it serves */
+struct LanguageServerDef {
+    std::string id;
+    std::string name;
+    std::vector<std::string> languages;
+    /** The program and its arguments; the program is looked for as below unless it's a path */
+    std::vector<std::string> command;
+    /** Program names to look for on PATH, in order ("clangd", "clangd-21", ...) */
+    std::vector<std::string> find;
+    /** Folders to look in after PATH, for this platform; a "*" in one matches any name, newest (last) first */
+    std::vector<std::string> searchPaths;
+    nlohmann::json initializationOptions;
+    nlohmann::json settings = nlohmann::json::object();
+    /** What to tell someone who doesn't have it */
+    std::string install;
     std::string pack;
 };
 
@@ -66,6 +92,10 @@ public:
     /** By the name the status bar shows */
     const LanguageDef* byName(const std::string& name) const;
 
+    /** The server for a language, or null (the last pack added wins) */
+    const LanguageServerDef* serverFor(const std::string& languageId) const;
+    const LanguageServerDef* server(const std::string& id) const;
+
     const std::vector<PackInfo>& packs() const { return packs_; }
     /** What went wrong loading packs, one line each */
     const std::vector<std::string>& errors() const { return errors_; }
@@ -73,6 +103,7 @@ public:
 private:
     // Pointers stay valid: a replaced language is overwritten in place
     std::vector<std::unique_ptr<LanguageDef>> languages_;
+    std::vector<std::unique_ptr<LanguageServerDef>> servers_;
     std::vector<PackInfo> packs_;
     std::vector<std::string> errors_;
     std::vector<std::filesystem::path> folders_;
@@ -80,6 +111,9 @@ private:
 
 /** The registry the app uses. It has the built-in packs from the start; the app adds the user's */
 PackRegistry& packRegistry();
+
+/** Where [def]'s program is: [configured] if set, else found on PATH or in its search paths. Empty if nowhere */
+std::string findServerProgram(const LanguageServerDef& def, const std::string& configured = {});
 
 /** A grammar built into CodeMan, by name ("cpp", "cmake"), or null */
 const TSLanguage* builtinGrammar(const std::string& name);

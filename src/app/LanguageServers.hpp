@@ -1,0 +1,117 @@
+#pragma once
+
+// The language servers for the open project. Packs name the servers and the languages they serve (clangd for C++).
+// A server starts when the first file it serves opens. The open tabs are kept in sync with it: open, each change,
+// save and close. It reports diagnostics, progress, and when it stops, and it can be restarted.
+//
+// Everything here runs on the UI thread: the clients' handlers post their work to it.
+
+#include "lsp/LspClient.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace tmui {
+class App;
+} // namespace tmui
+
+namespace cm {
+
+struct EditorTab;
+struct LanguageServerDef;
+struct TextChange;
+class Settings;
+
+class LanguageServers {
+public:
+    enum class State { Missing, Starting, Ready, Stopped, Crashed };
+
+    struct Status {
+        std::string id;
+        std::string name;
+        State state = State::Stopped;
+        /** The program, or what to do when it's missing */
+        std::string detail;
+        /** Its current work ("Indexing 40%"), or empty */
+        std::string progress;
+        int openFiles = 0;
+    };
+
+    LanguageServers(tmui::App& app, Settings& settings);
+    ~LanguageServers();
+
+    /** A project opened (or closed, with an empty path): every server stops */
+    void setRoot(const std::filesystem::path& root);
+
+    // Following the tabs
+    void opened(EditorTab& tab);
+    void closing(EditorTab& tab);
+    void renamed(EditorTab& tab, const std::filesystem::path& from);
+    void changed(EditorTab& tab, const TextChange& change);
+    void reset(EditorTab& tab);
+    void saved(EditorTab& tab);
+    /** Sends the changes gathered since the last flush; call once a frame (requests flush first themselves) */
+    void flush();
+
+    void restart(const std::string& id);
+    void stop(const std::string& id);
+
+    /** The ready client for [tab]'s language, or null */
+    LspClient* clientFor(const EditorTab& tab);
+    /** The tab's document URI as its server knows it */
+    static std::string uriOf(const EditorTab& tab);
+
+    std::vector<Status> statuses() const;
+    /** Diagnostics by file, from every server */
+    const std::map<std::filesystem::path, std::vector<Diagnostic>>& diagnostics() const { return diagnostics_; }
+    /** Whether a file's diagnostics count characters in UTF-8 (else UTF-16) */
+    bool utf8(const std::filesystem::path& file) const;
+
+    /** A file's diagnostics changed */
+    std::function<void(const std::filesystem::path& file)> onDiagnostics;
+    /** A server's state or progress changed */
+    std::function<void()> onStatus;
+    /** Something to tell the user */
+    std::function<void(const std::string&)> onMessage;
+
+private:
+    struct Document {
+        std::string uri;
+        std::string languageId;
+        std::vector<LspTextChange> pending;
+    };
+    struct Server {
+        const LanguageServerDef* def = nullptr;
+        std::unique_ptr<LspClient> client;
+        State state = State::Stopped;
+        std::string detail;
+        bool utf8 = false;
+        std::map<EditorTab*, Document> documents;
+        std::map<std::string, LspProgress> progress; // by token
+        int crashes = 0;
+        // Bumped on each start: handlers from an earlier process check it
+        int generation = 0;
+    };
+
+    Server* serverFor(const EditorTab& tab, bool create);
+    void start(Server& server);
+    void openDocument(Server& server, EditorTab& tab);
+    void clearDiagnostics(Server& server);
+    void status();
+
+    tmui::App& app_;
+    Settings& settings_;
+    std::filesystem::path root_;
+    std::map<std::string, std::unique_ptr<Server>> servers_;
+    std::map<std::filesystem::path, std::vector<Diagnostic>> diagnostics_;
+    std::map<std::filesystem::path, std::string> diagnosticsServer_;
+    std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+};
+
+} // namespace cm

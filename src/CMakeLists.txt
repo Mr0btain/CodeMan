@@ -26,6 +26,7 @@ cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")
 add_library(codeman-ui STATIC
     ui/EditorElement.cpp
     ui/Keymap.cpp
+    ui/Markdown.cpp
     ui/TextLayout.cpp
 )
 target_link_libraries(codeman-ui PUBLIC codeman-core TmUiKit::tmui)

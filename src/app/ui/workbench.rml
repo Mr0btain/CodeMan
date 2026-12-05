@@ -82,6 +82,7 @@
         <span id="status-ending" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-encoding" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-indent" class="tm-caption tm-muted"/>
+        <span id="status-lsp" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-language" class="tm-caption tm-muted"/>
     </div>
 </body>

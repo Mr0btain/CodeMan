@@ -1,18 +1,31 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **the first part is in**. That part covers:
+Status: **two parts are in**.
 
-- **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs are
-  built in.
-- **Folding.** It comes from tree-sitter, with gutter markers and the IntelliJ shortcuts.
-- **The Structure tool window.** It shows the open file's outline.
+- **Part 1:**
+  - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
+    are built in.
+  - **Folding.** It comes from tree-sitter, with gutter markers and the IntelliJ shortcuts.
+  - **The Structure tool window.** It shows the open file's outline.
+- **Part 2: clangd.**
+  - Packs name language servers, and CodeMan finds and starts them.
+  - Open files stay in sync with their server, sending each edit as an incremental change.
+  - Diagnostics show in the editor and in a new Problems window.
+  - Hover shows a popup. Go to definition (Ctrl+B, or Ctrl+click) has Back and Forward.
+  - The status bar shows each server's state, with Restart.
 
-The LSP client, the Problems window and clangd are the next part. The self-test passes 56 of 56 checks on Linux, in
-debug and release builds, and all the unit tests pass.
+Completion and the other LSP features are next.
+
+The self-test passes 62 of 62 checks on Linux, in debug and release builds. Six of those checks run against the
+real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
 
 ![A collapsed function body](phase3/folded.png)
+
+![clangd's hover for a function](phase3/hover.png)
+
+![Problems](phase3/problems.png)
 
 ## What's here
 
@@ -22,6 +35,12 @@ debug and release builds, and all the unit tests pass.
 | `src/ext/Packs` | The pack registry: it reads manifests, resolves grammars (built-in, or a shared library), and finds the language for a file |
 | `src/syntax/Syntax` | Now runs three queries per language (highlights, folds and outline) instead of one |
 | `src/app/StructureView` | The Structure tool window |
+| `src/lsp/LspClient` | The LSP client: requests with results, errors and cancelling, incremental sync, progress, and noticing a server exit |
+| `src/lsp/Positions.hpp` | Byte offsets to LSP positions and back, in UTF-8 or UTF-16 |
+| `src/app/LanguageServers` | The servers for the open project: finding and starting them, keeping tabs in sync, diagnostics, restart |
+| `src/app/ProblemsView` | The Problems tool window |
+| `src/app/CodeInsight` | Hover and go to definition |
+| `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
 | `cmake/EmbedText.cmake` | `cm_embed_tree`, which builds the `extensions/` folder into the app |
 
 ## Language packs
@@ -97,6 +116,49 @@ debug and release builds, and all the unit tests pass.
 - **Updates.** The list follows the file as you edit. While the window is open, background parses find the outline
   on the parse thread.
 
+## Language servers (part 2)
+
+- **Packs name the servers.** A pack's `languageServers` list says, for each server:
+  - its command and the languages it serves;
+  - the program names to look for (`clangd`, `clangd-21`, ...);
+  - the folders to look in on each platform. A `*` in a folder stands for a version, and the newest is tried
+    first, so `/usr/lib/llvm-*/bin` finds LLVM 21 before LLVM 18.
+  - how to install it.
+
+  The `cpp` pack names clangd, with `--background-index --header-insertion=never`.
+- **Settings.** `lsp.<id>.enabled`, `lsp.<id>.path` and `lsp.<id>.args` turn a server off, pick its program, or
+  add arguments.
+- **Starting.** A server starts when the first file it serves opens in a project. If it can't be found, a
+  notification says how to install it, and the status bar says "clangd: not found".
+- **Sync.**
+  - Tabs open, change, save and close in step with the server.
+  - Each change goes over as an incremental `didChange`, with its range worked out as the edit happens. Changes
+    made in one frame go together.
+  - A file reloaded from disk is sent whole.
+  - Renaming a file closes it under its old name and opens it under its new one.
+- **Diagnostics.** The editor draws squiggles and scrollbar marks for them. The Problems tool window (Alt+6, bottom
+  bar) lists them by file:
+  - files with errors come first;
+  - each file's problems are sorted by severity, then line;
+  - clicking a problem goes to it.
+
+  Its button gets a dot while there are errors.
+- **Hover.**
+  - When the mouse rests on a name for 600 ms, a popup shows the server's text for it. Ctrl+Q (F1 on macOS) shows
+    it for the caret.
+  - The popup is a plain element, so the editor keeps the keyboard. Any key, click or scroll closes it.
+  - Markdown comes through, including headings, code, lists, rules and line breaks.
+- **Go to definition.** Ctrl+B (Cmd+B), or Ctrl+click on a name. Back and Forward (Ctrl+Alt+Left and Right;
+  Cmd+[ and Cmd+] on macOS) return through where you've been.
+- **Status.**
+  - The status bar shows the active file's server: `clangd`, `clangd: starting`, `not found`, `stopped` or
+    `crashed`. Clicking it gives Restart and Stop.
+  - The server's progress (clangd's indexing) shows in the progress area.
+  - Code > Restart Language Server restarts every server.
+  - A server that exits by itself is started again up to twice. After that it waits for Restart.
+- **Shortcut change.** On Windows and Linux, Ctrl+Q is now Quick Documentation, as in IntelliJ, and Quit has no
+  shortcut. macOS keeps Cmd+Q for Quit.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -117,7 +179,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (56 of 56 pass)
+## Self-test (62 of 62 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -133,6 +195,12 @@ The Phase 2.5 checks pass. These checks are new:
   - Clicking an item goes to it.
   - The item at the caret is selected.
 - **CMake.** `CMakeLists.txt` is CMake: it's highlighted, and its project and target show in Structure.
+- **clangd** (skipped, and said so, where clangd isn't installed).
+  - clangd reports an undeclared name. It shows in the editor and in Problems.
+  - Ctrl+Q shows clangd's documentation for the function at the caret.
+  - Ctrl+B goes to the function's definition, and Ctrl+Alt+Left comes back.
+  - Typing a fix clears the error, which shows the incremental change reached clangd intact.
+  - Restart Language Server brings clangd back up with the file open again.
 
 There are new unit tests (`tests/pack_tests.cpp`) for:
 
@@ -140,7 +208,16 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
 - C++ folds and outline, CMake highlights, outline and folds;
 - user packs that add a language, replace one or are broken;
 - folds and outline found on the parse thread;
-- the row map with hidden lines.
+- the row map with hidden lines;
+- the LSP client against the stand-in server, which now keeps each document's text by applying the changes it gets:
+  - incremental changes applied in order;
+  - progress;
+  - hover, and definitions as LocationLinks;
+  - cancelling;
+  - a server that crashes, which fails the requests still waiting;
+- file URIs both ways;
+- language servers from packs, including picking the newest of several versioned install folders;
+- hover markdown to RML.
 
 ## Findings
 
@@ -158,21 +235,29 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
    itself once the first tree arrives. The release self-test caught this; the debug build was slow enough to hide
    it.
 
+5. **clangd has no answer inside a broken expression.** In `return area(p) + missing;` hover and go to definition
+   on `area` return null. clangd's error recovery doesn't keep a reference there. One statement over, they work. The
+   first version of the self-test hovered there and failed, though CodeMan was sending the right request.
+6. **Ctrl+Q was taken.** It was Quit on every platform. It's Quick Documentation on Windows and Linux now, as in
+   IntelliJ.
+
 ## Still to do in Phase 3
 
 - **tree-sitter indentation:** `indents` queries for Enter and reformatting lines.
-- **The LSP client.** The client from Phase 0 still needs:
-  - completion with snippets, hover and signature help;
-  - diagnostics;
-  - go to definition, declaration and type, and find usages;
-  - rename and code actions;
+- **More LSP features:**
+  - completion with snippets and resolve, which needs a popup that leaves the keyboard with the editor;
+  - signature help;
+  - go to declaration and type, and find usages;
+  - rename and code actions, which need `workspace/applyEdit`;
   - formatting and inlay hints;
   - semantic tokens over tree-sitter's colors;
   - call and type hierarchies;
-  - switching between header and source.
-- **The Problems tool window,** and server status with restart in the status bar.
-- **clangd setup:** find it on the system or download a pinned build, and show indexing progress. clangd isn't
-  installed on the development machine yet.
+  - switching between header and source;
+  - document and workspace symbols in Search Everywhere;
+  - pull diagnostics.
+- **Choosing a definition.** Go to definition with several results opens the first. It should offer a list.
+- **clangd downloads.** CodeMan finds clangd on the system but can't download a pinned build yet. Per-project
+  `.clangd` settings and flags wait for Phase 4's `compile_commands.json`.
 - **Folding extras:**
   - keeping collapsed regions in the session;
   - folding imports and comment blocks by default;

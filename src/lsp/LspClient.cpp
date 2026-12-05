@@ -10,9 +10,20 @@ namespace cm {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+LspPosition position(const nlohmann::json& p)
+{
+    return {p.value("line", 0), p.value("character", 0)};
+}
+
+nlohmann::json json(LspPosition p) { return {{"line", p.line}, {"character", p.character}}; }
+
+} // namespace
+
 std::string LspClient::fileUri(const std::string& path)
 {
-    std::string generic = fs::absolute(fs::path(path)).generic_string();
+    std::string generic = fs::absolute(fs::path(path)).lexically_normal().generic_string();
     std::string uri = "file://";
     if (!generic.empty() && generic[0] != '/')
         uri += '/'; // Windows: file:///C:/...
@@ -29,12 +40,33 @@ std::string LspClient::fileUri(const std::string& path)
     return uri;
 }
 
+std::string LspClient::uriPath(const std::string& uri)
+{
+    if (uri.rfind("file://", 0) != 0)
+        return {};
+    std::string path;
+    for (std::size_t i = 7; i < uri.size(); ++i) {
+        if (uri[i] == '%' && i + 2 < uri.size() && std::isxdigit(static_cast<unsigned char>(uri[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(uri[i + 2]))) {
+            path += char(std::stoi(uri.substr(i + 1, 2), nullptr, 16));
+            i += 2;
+        } else {
+            path += uri[i];
+        }
+    }
+    // file:///C:/x on Windows: drop the slash before the drive
+    if (path.size() > 2 && path[0] == '/' && path[2] == ':')
+        path.erase(0, 1);
+    return fs::path(path).lexically_normal().make_preferred().string();
+}
+
 std::unique_ptr<LspClient> LspClient::start(const Options& options)
 {
     auto process = Process::start(options.command, options.rootPath);
     if (!process)
         return nullptr;
     std::unique_ptr<LspClient> client(new LspClient());
+    client->options_ = options;
     client->process_ = std::move(process);
     client->reader_ = std::thread([c = client.get()] { c->readLoop(); });
 
@@ -49,29 +81,45 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
              {"general", {{"positionEncodings", {"utf-8", "utf-16"}}}},
              {"textDocument",
               {
-                  {"synchronization", {{"didSave", true}}},
-                  {"publishDiagnostics", {{"relatedInformation", false}}},
+                  {"synchronization", {{"didSave", true}, {"dynamicRegistration", false}}},
+                  {"publishDiagnostics", {{"relatedInformation", false}, {"codeDescriptionSupport", true}}},
+                  {"hover", {{"contentFormat", {"markdown", "plaintext"}}}},
+                  {"definition", {{"linkSupport", true}}},
+                  {"declaration", {{"linkSupport", true}}},
               }},
              {"window", {{"workDoneProgress", true}}},
+             {"workspace", {{"configuration", true}, {"workspaceFolders", true}}},
          }},
     };
+    if (!options.initializationOptions.is_null())
+        params["initializationOptions"] = options.initializationOptions;
     LspClient* self = client.get();
     client->request("initialize", std::move(params), [self](const Json& result) {
         std::string encoding = "utf-16";
-        if (result.contains("capabilities") && result["capabilities"].contains("positionEncoding"))
-            encoding = result["capabilities"]["positionEncoding"].get<std::string>();
+        const Json capabilities = result.value("capabilities", Json::object());
+        if (capabilities.contains("positionEncoding") && capabilities["positionEncoding"].is_string())
+            encoding = capabilities["positionEncoding"].get<std::string>();
         // clangd before the 3.17 field: its own extension
-        else if (result.contains("offsetEncoding"))
+        else if (result.contains("offsetEncoding") && result["offsetEncoding"].is_string())
             encoding = result["offsetEncoding"].get<std::string>();
-        self->notify("initialized", Json::object());
-        self->ready_ = true;
-        std::function<void(const std::string&)> handler;
+        int sync = 1;
+        if (capabilities.contains("textDocumentSync")) {
+            const Json& s = capabilities["textDocumentSync"];
+            if (s.is_number_integer())
+                sync = s.get<int>();
+            else if (s.is_object())
+                sync = s.value("change", 1);
+        }
         {
             std::lock_guard lock(self->handlersMutex_);
-            handler = self->readyHandler_;
+            self->capabilities_ = capabilities;
+            self->syncKind_ = sync;
+            self->utf8_ = encoding == "utf-8";
         }
-        if (handler)
-            handler(encoding);
+        self->notify("initialized", Json::object());
+        self->ready_ = true;
+        if (auto ready = self->handler(self->readyHandler_))
+            ready(encoding);
     });
     return client;
 }
@@ -101,23 +149,59 @@ void LspClient::onLog(std::function<void(const std::string&)> handler)
     logHandler_ = std::move(handler);
 }
 
+void LspClient::onProgress(std::function<void(const LspProgress&)> handler)
+{
+    std::lock_guard lock(handlersMutex_);
+    progressHandler_ = std::move(handler);
+}
+
+void LspClient::onExit(std::function<void(bool)> handler)
+{
+    std::lock_guard lock(handlersMutex_);
+    exitHandler_ = std::move(handler);
+}
+
+bool LspClient::supports(const std::string& capability) const
+{
+    std::lock_guard lock(handlersMutex_);
+    const auto it = capabilities_.find(capability);
+    return it != capabilities_.end() && !it->is_null() && !(it->is_boolean() && !it->get<bool>());
+}
+
+std::size_t LspClient::pendingRequests() const
+{
+    std::lock_guard lock(handlersMutex_);
+    return pending_.size();
+}
+
 void LspClient::send(const Json& message)
 {
-    const std::string body = message.dump();
+    const std::string body = message.dump(-1, ' ', false, Json::error_handler_t::replace);
     const std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
     std::lock_guard lock(writeMutex_);
     process_->write(frame);
 }
 
-void LspClient::request(const std::string& method, Json params, std::function<void(const Json&)> handler)
+int LspClient::request(const std::string& method, Json params, ResultHandler result, ErrorHandler error)
 {
     int id = 0;
     {
         std::lock_guard lock(handlersMutex_);
         id = nextId_++;
-        pending_[id] = std::move(handler);
+        pending_[id] = {std::move(result), std::move(error)};
     }
     send({{"jsonrpc", "2.0"}, {"id", id}, {"method", method}, {"params", std::move(params)}});
+    return id;
+}
+
+void LspClient::cancel(int id)
+{
+    {
+        std::lock_guard lock(handlersMutex_);
+        if (pending_.erase(id) == 0)
+            return;
+    }
+    notify("$/cancelRequest", {{"id", id}});
 }
 
 void LspClient::notify(const std::string& method, Json params)
@@ -139,6 +223,40 @@ void LspClient::didChange(const std::string& uri, const std::string& text)
                                       {"contentChanges", Json::array({{{"text", text}}})}});
 }
 
+void LspClient::didChange(const std::string& uri, const std::vector<LspTextChange>& changes)
+{
+    if (changes.empty())
+        return;
+    Json list = Json::array();
+    for (const LspTextChange& c : changes)
+        list.push_back({{"range", {{"start", json(c.range.start)}, {"end", json(c.range.end)}}}, {"text", c.text}});
+    const int version = ++versions_[uri];
+    notify("textDocument/didChange",
+           {{"textDocument", {{"uri", uri}, {"version", version}}}, {"contentChanges", std::move(list)}});
+}
+
+void LspClient::didSave(const std::string& uri, const std::string& text)
+{
+    Json params = {{"textDocument", {{"uri", uri}}}};
+    // Only if the server asked for the text with the save
+    bool includeText = false;
+    {
+        std::lock_guard lock(handlersMutex_);
+        const Json sync = capabilities_.value("textDocumentSync", Json());
+        if (sync.is_object() && sync.contains("save") && sync["save"].is_object())
+            includeText = sync["save"].value("includeText", false);
+    }
+    if (includeText)
+        params["text"] = text;
+    notify("textDocument/didSave", std::move(params));
+}
+
+void LspClient::didClose(const std::string& uri)
+{
+    versions_.erase(uri);
+    notify("textDocument/didClose", {{"textDocument", {{"uri", uri}}}});
+}
+
 void LspClient::shutdown()
 {
     if (stopping_.exchange(true) || !process_)
@@ -157,7 +275,7 @@ void LspClient::readLoop()
     for (;;) {
         const std::size_t got = process_->read(chunk, sizeof chunk);
         if (got == 0)
-            return;
+            break;
         data.append(chunk, got);
         for (;;) {
             const std::size_t headerEnd = data.find("\r\n\r\n");
@@ -165,92 +283,133 @@ void LspClient::readLoop()
                 break;
             std::size_t length = 0;
             const std::size_t at = data.find("Content-Length:");
-            if (at != std::string::npos && at < headerEnd)
-                length = std::stoul(data.substr(at + 15, headerEnd - at - 15));
+            if (at != std::string::npos && at < headerEnd) {
+                try {
+                    length = std::stoul(data.substr(at + 15, headerEnd - at - 15));
+                } catch (const std::exception&) {
+                    length = 0;
+                }
+            }
             if (data.size() < headerEnd + 4 + length)
                 break;
             const std::string body = data.substr(headerEnd + 4, length);
             data.erase(0, headerEnd + 4 + length);
             Json message = Json::parse(body, nullptr, false);
-            if (!message.is_discarded())
+            if (!message.is_discarded() && message.is_object())
                 dispatch(message);
         }
     }
+    // The server is gone: whatever was waiting won't be answered
+    std::map<int, Pending> orphans;
+    {
+        std::lock_guard lock(handlersMutex_);
+        orphans.swap(pending_);
+    }
+    const Json error = {{"code", -32097}, {"message", "the language server exited"}};
+    for (auto& [id, pending] : orphans)
+        if (pending.error)
+            pending.error(error);
+    ready_ = false;
+    if (auto exited = handler(exitHandler_))
+        exited(stopping_.load());
+}
+
+void LspClient::answer(const Json& id, const std::string& method, const Json& params)
+{
+    Json result = nullptr;
+    if (method == "workspace/configuration" && params.contains("items")) {
+        result = Json::array();
+        for (const Json& item : params["items"]) {
+            const std::string section = item.value("section", "");
+            result.push_back(options_.settings.contains(section) ? options_.settings[section] : Json(nullptr));
+        }
+    } else if (method == "workspace/workspaceFolders") {
+        const std::string root = fileUri(options_.rootPath.empty() ? fs::current_path().string() : options_.rootPath);
+        result = Json::array({{{"uri", root}, {"name", fs::path(options_.rootPath).filename().string()}}});
+    } else if (method == "workspace/applyEdit") {
+        result = {{"applied", false}, {"failureReason", "CodeMan doesn't apply server edits yet"}};
+    }
+    // window/workDoneProgress/create, client/registerCapability and the rest: null says OK
+    send({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
 }
 
 void LspClient::dispatch(const Json& message)
 {
     const bool hasId = message.contains("id") && !message["id"].is_null();
-    const bool hasMethod = message.contains("method");
+    const bool hasMethod = message.contains("method") && message["method"].is_string();
 
     // A response to one of ours
     if (hasId && !hasMethod) {
         if (!message["id"].is_number_integer())
             return;
-        std::function<void(const Json&)> handler;
+        Pending pending;
         {
             std::lock_guard lock(handlersMutex_);
             auto it = pending_.find(message["id"].get<int>());
             if (it == pending_.end())
-                return;
-            handler = std::move(it->second);
+                return; // cancelled, or the shutdown request
+            pending = std::move(it->second);
             pending_.erase(it);
         }
         if (message.contains("error")) {
-            std::fprintf(stderr, "lsp: error %s\n", message["error"].dump().c_str());
+            if (pending.error)
+                pending.error(message["error"]);
             return;
         }
-        if (handler)
-            handler(message.value("result", Json()));
+        if (pending.result)
+            pending.result(message.value("result", Json()));
         return;
     }
+    if (!hasMethod)
+        return;
 
-    const std::string method = hasMethod ? message["method"].get<std::string>() : std::string();
-    const Json& params = message.contains("params") ? message["params"] : Json();
+    const std::string method = message["method"].get<std::string>();
+    const Json params = message.contains("params") ? message["params"] : Json::object();
 
-    // A request from the server: answer the ones Phase 0 meets, refuse the rest politely
     if (hasId) {
-        Json result = nullptr;
-        if (method == "workspace/configuration" && params.contains("items"))
-            result = Json::array_t(params["items"].size(), nullptr);
-        send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", result}});
+        answer(message["id"], method, params);
         return;
     }
 
     if (method == "textDocument/publishDiagnostics") {
         std::vector<Diagnostic> diagnostics;
         for (const Json& d : params.value("diagnostics", Json::array())) {
+            if (!d.is_object() || !d.contains("range"))
+                continue;
             Diagnostic diagnostic;
-            diagnostic.start = {d["range"]["start"]["line"], d["range"]["start"]["character"]};
-            diagnostic.end = {d["range"]["end"]["line"], d["range"]["end"]["character"]};
+            diagnostic.start = position(d["range"].value("start", Json::object()));
+            diagnostic.end = position(d["range"].value("end", Json::object()));
             diagnostic.severity = d.value("severity", 1);
             diagnostic.message = d.value("message", "");
             diagnostic.source = d.value("source", "");
+            if (d.contains("code"))
+                diagnostic.code = d["code"].is_string() ? d["code"].get<std::string>() : d["code"].dump();
             diagnostics.push_back(std::move(diagnostic));
         }
-        std::function<void(const std::string&, std::vector<Diagnostic>)> handler;
-        {
-            std::lock_guard lock(handlersMutex_);
-            handler = diagnosticsHandler_;
-        }
-        if (handler)
-            handler(params.value("uri", ""), std::move(diagnostics));
+        if (auto publish = handler(diagnosticsHandler_))
+            publish(params.value("uri", ""), std::move(diagnostics));
         return;
     }
 
-    std::string log;
-    if (method == "window/logMessage" || method == "window/showMessage")
-        log = params.value("message", "");
-    else if (method == "$/progress" && params.contains("value"))
-        log = params["value"].value("title", "") + " " + params["value"].value("message", "");
-    if (!log.empty()) {
-        std::function<void(const std::string&)> handler;
-        {
-            std::lock_guard lock(handlersMutex_);
-            handler = logHandler_;
-        }
-        if (handler)
-            handler(log);
+    if (method == "$/progress" && params.contains("value") && params["value"].is_object()) {
+        const Json& value = params["value"];
+        LspProgress progress;
+        progress.token = params.contains("token") ? (params["token"].is_string() ? params["token"].get<std::string>()
+                                                                                 : params["token"].dump())
+                                                  : "";
+        progress.title = value.value("title", "");
+        progress.message = value.value("message", "");
+        if (value.contains("percentage") && value["percentage"].is_number())
+            progress.percentage = int(value["percentage"].get<double>());
+        progress.done = value.value("kind", "") == "end";
+        if (auto report = handler(progressHandler_))
+            report(progress);
+        return;
+    }
+
+    if (method == "window/logMessage" || method == "window/showMessage") {
+        if (auto log = handler(logHandler_))
+            log(params.value("message", ""));
     }
 }
 

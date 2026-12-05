@@ -14,7 +14,7 @@ Phases 1, 2 and 2.5 are in.
 - **Phase 2.5 (the workbench look):** rounded panels on the window background, tool-window bars down both edges
   (drag a button to move its window), a project widget, a ☰ main menu, a status-bar breadcrumb, and file-type icons.
 - **Phase 3 (language support, in progress):** language packs (C++ and CMake built in, more from the data folder),
-  code folding, and a Structure tool window.
+  code folding, a Structure tool window, and clangd: diagnostics and a Problems window, hover, and go to definition.
 
 See [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/PHASE0.md](docs/PHASE0.md) for the spike,
 [docs/PHASE1.md](docs/PHASE1.md) for the shell, [docs/PHASE2.md](docs/PHASE2.md) for the editor,

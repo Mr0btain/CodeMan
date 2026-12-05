@@ -164,7 +164,9 @@ Keymap Keymap::defaults()
     if (mac)
         keymap.bind("editor.close", "Mod+W"); // elsewhere Ctrl+W is Extend Selection, as in IntelliJ
     keymap.bind("app.settings", "Mod+Alt+S");
-    keymap.bind("app.quit", "Mod+Q");
+    // Elsewhere Ctrl+Q is Quick Documentation, and quitting has no key, as in IntelliJ
+    if (mac)
+        keymap.bind("app.quit", "Mod+Q");
 
     // Edit: edit.* commands run in the focused editor, before its own keys; text fields keep their own
     keymap.bind("edit.undo", "Mod+Z");
@@ -215,6 +217,12 @@ Keymap Keymap::defaults()
     keymap.bind("view.toggleProject", "Alt+1");
     keymap.bind("view.toggleFind", "Alt+3");
     keymap.bind("view.toggleStructure", "Alt+7");
+    keymap.bind("view.toggleProblems", "Alt+6");
+    // Code insight
+    keymap.bind("navigate.declaration", "Mod+B");
+    keymap.bind("help.quickDocumentation", mac ? "F1" : "Mod+Q");
+    keymap.bind("navigate.back", mac ? "Mod+[" : "Ctrl+Alt+Left");
+    keymap.bind("navigate.forward", mac ? "Mod+]" : "Ctrl+Alt+Right");
     // Folding
     keymap.bind("editor.collapse", "Mod+-");
     keymap.bind("editor.expand", "Mod+=");

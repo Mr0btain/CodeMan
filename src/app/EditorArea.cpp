@@ -267,6 +267,11 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
         stateChanged();
     });
     t->editor->onCaretMove([this] { stateChanged(); });
+    t->editor->onTextChange([this, t](const TextChange& change) {
+        if (onTextChange)
+            onTextChange(*t, change);
+    });
+    t->editor->onModifierClick([this, t](std::size_t offset) { return onModifierClick && onModifierClick(*t, offset); });
     t->editor->onShortcut([this](Rml::Event& event) { return onShortcut && onShortcut(event); });
     listen(t->editor, Rml::EventId::Focus, [this, t](Rml::Event&) {
         int g = 0, i = 0;
@@ -309,6 +314,8 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
 
     group.tabs.push_back(std::move(tab));
     renderTabs();
+    if (onTabOpened)
+        onTabOpened(*t);
     if (onOpened)
         onOpened(path);
     activate(groupIndex, int(group.tabs.size()) - 1, focus);
@@ -460,6 +467,8 @@ void EditorArea::close(int groupIndex, int index)
         return;
     EditorTab& tab = *group.tabs[std::size_t(index)];
     save(tab);
+    if (onTabClosing)
+        onTabClosing(tab);
     if (index == group.active)
         group.find->attach(nullptr);
     group.strip->RemoveChild(tab.tab);
@@ -621,6 +630,8 @@ bool EditorArea::reload(EditorTab& tab, std::optional<Encoding> encoding)
             editor->setText(std::move(file.text));
             startSyntax(tab);
             editor->setCaret(caret);
+            if (onTextReset)
+                onTextReset(tab);
         }
         editor->scrollTo(scroll);
     }
@@ -692,6 +703,7 @@ void EditorArea::renamed(const fs::path& from, const fs::path& to)
     for (auto& group : groups_)
         for (auto& tab : group->tabs)
             if (isUnder(tab->path, a)) {
+                const fs::path old = tab->path;
                 tab->path = (b / tab->path.lexically_relative(a)).lexically_normal();
                 const std::string before = tab->language;
                 tab->language = languageOf(tab->path);
@@ -699,6 +711,8 @@ void EditorArea::renamed(const fs::path& from, const fs::path& to)
                     tab->editor->setLanguage(configFor(tab->path, tab->language));
                     startSyntax(*tab);
                 }
+                if (onTabRenamed)
+                    onTabRenamed(*tab, old);
             }
     renderTabs();
     stateChanged();

@@ -7,6 +7,7 @@
 //   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
 
 #include "Workbench.hpp"
+#include "ext/Packs.hpp"
 
 #include "ui/EditorElement.hpp"
 
@@ -407,6 +408,76 @@ public:
               tab && tab->language == "CMake" && tab->editor->syntax() && structure.itemCount() == 2);
         tools.hide("structure");
         frames(1);
+
+        // Phase 3: clangd, when it's installed
+        const cm::LanguageServerDef* clangd = cm::packRegistry().server("clangd");
+        if (!clangd || cm::findServerProgram(*clangd).empty()) {
+            std::printf("[skip] clangd isn't installed, so the language server checks didn't run\n");
+        } else {
+            const fs::path demo = project_ / "src/lsp_demo.cpp";
+            writeFile(demo, "struct Point { int x; };\n"      // 0
+                            "int area(const Point& p)\n"      // 1
+                            "{\n"                             // 2
+                            "    return p.x;\n"               // 3
+                            "}\n"                             // 4
+                            "int main()\n"                    // 5
+                            "{\n"                             // 6
+                            "    Point p{2};\n"               // 7
+                            "    int a = area(p);\n"          // 8
+                            "    return a + missing;\n"       // 9
+                            "}\n");
+            bench_.openAt(demo, 0, 0);
+            frames(2);
+            cm::EditorTab* lspTab = bench_.editors().find(demo);
+            auto& servers = bench_.languageServers();
+            const bool reported = waitFor([&] { return servers.diagnostics().count(demo) != 0; }, 30000);
+            const std::string firstMessage = reported ? servers.diagnostics().at(demo)[0].message : "";
+            check("clangd reports an error, in the editor and in Problems",
+                  reported && firstMessage.find("missing") != std::string::npos && lspTab &&
+                      !lspTab->editor->diagnostics().empty() && bench_.problems().errors() >= 1);
+            if (!reported)
+                std::printf("       servers: %zu, first: %s\n", servers.statuses().size(),
+                            servers.statuses().empty() ? "" : servers.statuses()[0].detail.c_str());
+            tools.show("problems", false);
+            frames(2);
+            snap("problems.png");
+            if (lspTab) {
+                const std::string source = lspTab->editor->buffer().text();
+                lspTab->editor->setCaret(source.find("area(p)") + 1);
+                lspTab->editor->focusEditor();
+                frames(1);
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Q); });
+                waitFor([&] { return bench_.insight().hoverVisible(); }, 15000);
+                check("Ctrl+Q shows clangd's documentation for the name at the caret",
+                      bench_.insight().hoverVisible() && bench_.insight().hoverText().find("area") != std::string::npos);
+                snap("hover.png");
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_B); });
+                check("Ctrl+B goes to the definition", waitFor([&] { return lspTab->editor->caretLine() == 1; }, 15000) &&
+                                                           !bench_.insight().hoverVisible());
+                withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LALT, [&] { key(SDLK_LEFT); });
+                frames(1);
+                check("Ctrl+Alt+Left comes back", lspTab->editor->caretLine() == 8);
+
+                // Fixing the error, as typed: the edit goes over as an incremental change
+                const std::size_t at = lspTab->editor->buffer().text().find("missing");
+                lspTab->editor->select(at, at + 7);
+                text("0");
+                check("Fixing it clears the error", waitFor([&] { return servers.diagnostics().count(demo) == 0; }, 30000) &&
+                                                       lspTab->editor->diagnostics().empty() && bench_.problems().errors() == 0);
+                // Restarting brings it back up, with the file open again
+                bench_.commands().run("lsp.restart");
+                frames(1);
+                const bool back = waitFor([&] {
+                    for (const auto& st : servers.statuses())
+                        if (st.state == cm::LanguageServers::State::Ready && st.openFiles >= 1)
+                            return true;
+                    return false;
+                }, 30000);
+                check("Restart Language Server starts clangd again", back);
+            }
+            tools.hide("problems");
+            frames(1);
+        }
 
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);

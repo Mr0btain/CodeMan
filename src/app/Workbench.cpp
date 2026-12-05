@@ -19,6 +19,7 @@
 
 #include "FileIcons.hpp"
 #include "ext/Packs.hpp"
+#include "lsp/Positions.hpp"
 #include "core/TextFile.hpp"
 
 #include <algorithm>
@@ -45,15 +46,15 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
-                  "navigate.recentFiles", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
+                  "navigate.recentFiles", "navigate.declaration", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
     {"code", {"edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
-              "editor.collapseAll", "editor.expandAll", "file.lineEndingLF", "file.lineEndingCRLF"}},
-    {"help", {"app.showDefaultSettings", "help.about"}},
+              "editor.collapseAll", "editor.expandAll", "lsp.restart", "file.lineEndingLF", "file.lineEndingCRLF"}},
+    {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
 Rml::Element* addDiv(Rml::Element* parent, const char* classes)
@@ -106,10 +107,40 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onMessage = [this](const std::string& text) { message(text); };
     editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
     editors_->onSaved = [this](const fs::path& path) {
+        if (EditorTab* tab = editors_->find(path))
+            servers_->saved(*tab);
         // Saving a settings file applies it
         if (path == settings_.userFile() || (hasProject() && path == root_ / ".codeman" / "settings.json"))
             settings_.reload();
     };
+
+    // Language servers follow the tabs
+    servers_ = std::make_unique<LanguageServers>(app_, settings_);
+    servers_->onMessage = [this](const std::string& text) { message(text); };
+    servers_->onDiagnostics = [this](const fs::path& file) { diagnosticsChanged(file); };
+    servers_->onStatus = [this] { serverStatusChanged_ = true; };
+    editors_->onTabOpened = [this](EditorTab& tab) {
+        servers_->opened(tab);
+        diagnosticsChanged(tab.path);
+    };
+    editors_->onTabClosing = [this](EditorTab& tab) { servers_->closing(tab); };
+    editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
+    editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) { servers_->changed(tab, change); };
+    editors_->onTextReset = [this](EditorTab& tab) { servers_->reset(tab); };
+    editors_->onModifierClick = [this](EditorTab& tab, std::size_t offset) { return insight_->gotoDefinition(tab, offset); };
+    problems_ = std::make_unique<ProblemsView>(document_->GetElementById("problems"));
+    problems_->onOpen = [this](const fs::path& file, const Diagnostic& problem) {
+        const bool utf8 = servers_->utf8(file);
+        app_.post([this, file, problem, utf8, alive = std::weak_ptr<char>(alive_)] {
+            if (!alive.expired())
+                goTo(file, problem.start, utf8);
+        });
+    };
+    insight_ = std::make_unique<CodeInsight>(app_, *timers_, document_, *editors_, *servers_);
+    insight_->onMessage = [this](const std::string& text) { status(text); };
+    insight_->onNavigate = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
+    listen(document_->GetElementById("status-lsp"), Rml::EventId::Click,
+           [this](Rml::Event& event) { serverMenu(event.GetCurrentElement()); });
     // After the key or click is done with: Enter also sends a "\n" that the editor would type once it has focus
     project_->onOpen = [this](const fs::path& path) {
         app_.post([this, path, alive = std::weak_ptr<char>(alive_)] {
@@ -186,6 +217,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 Workbench::~Workbench()
 {
     alive_.reset();
+    insight_.reset();
+    servers_.reset(); // stops the servers before the tabs they follow go
     findInFiles_.reset();
     if (scanThread_.joinable())
         scanThread_.join();
@@ -273,6 +306,27 @@ void Workbench::addCommands()
                    [editor] { editor()->run([](EditModel& m) { m.moveLines(1); }); }, writable});
     commands_.add({"edit.newLineAbove", "Start New Line Before Current", "Code",
                    [editor] { editor()->run([](EditModel& m) { m.startNewLine(true); }); }, writable});
+    // Language servers
+    commands_.add({"navigate.declaration", "Go to Declaration", "Navigate",
+                   [this] {
+                       if (EditorTab* tab = editors_->active(); tab && !insight_->gotoDefinition(*tab, tab->editor->caret()))
+                           status("No language server for " + tab->language + " files");
+                   },
+                   haveEditor});
+    commands_.add({"help.quickDocumentation", "Quick Documentation", "Help", [this] { insight_->hoverAtCaret(); }, haveEditor});
+    commands_.add({"navigate.back", "Back", "Navigate", [this] { navigate(true); },
+                   [this] { return !navigationBack_.empty(); }});
+    commands_.add({"navigate.forward", "Forward", "Navigate", [this] { navigate(false); },
+                   [this] { return !navigationForward_.empty(); }});
+    commands_.add({"lsp.restart", "Restart Language Server", "Code",
+                   [this] {
+                       for (const LanguageServers::Status& s : servers_->statuses())
+                           servers_->restart(s.id);
+                   },
+                   [this] { return !servers_->statuses().empty(); }});
+    commands_.add({"view.toggleProblems", "Problems", "View", [this] { tools_->activate("problems"); }, haveProject,
+                   "codeman://icons/problems.svg"});
+
     // Folding
     commands_.add({"editor.collapse", "Collapse", "Code",
                    [editor] { editor()->collapseAt(editor()->caretLine()); }, haveEditor});
@@ -437,6 +491,8 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
             item.selected = hasProject() && tools_->visible("notifications");
         if (id == "view.toggleStructure")
             item.selected = hasProject() && tools_->visible("structure");
+        if (id == "view.toggleProblems")
+            item.selected = hasProject() && tools_->visible("problems");
         if (id == "view.compact")
             item.selected = settings_.get("workbench.compact", false);
         if (id == "view.mainMenuBar")
@@ -687,6 +743,7 @@ bool Workbench::openProject(const fs::path& path)
     ++generation_;
     recent_.opened(root_);
     settings_.loadProject(root_ / ".codeman" / "settings.json");
+    servers_->setRoot(root_);
 
     sessionFile_ = sessionFileFor(dataDir_, root_);
     const Session session = loadSession(sessionFile_);
@@ -749,7 +806,11 @@ void Workbench::closeProject()
     findInFiles_->close();
     saveSessionNow();
     tools_->hideAll();
+    insight_->hideHover();
     editors_->closeAll();
+    servers_->setRoot({});
+    navigationBack_.clear();
+    navigationForward_.clear();
     watcher_.reset();
     project_->clear();
     index_.setFiles({});
@@ -1047,6 +1108,8 @@ void Workbench::status(const std::string& text) { statusText_ = text; }
 
 void Workbench::afterFrame()
 {
+    // Edits made this frame go to the language servers together
+    servers_->flush();
     if (!pendingScroll_.empty()) {
         for (const auto& [path, scroll] : pendingScroll_)
             if (EditorTab* tab = editors_->find(path))
@@ -1069,6 +1132,7 @@ void Workbench::afterFrame()
         setText(element, text);
     };
     show("status-message", statusText_);
+    serverStatusChanged_ = false;
     if (tab) {
         const EditorElement& editor = *tab->editor;
         std::string caret = std::to_string(editor.caretLine() + 1) + ":" + std::to_string(editor.caretColumn());
@@ -1115,7 +1179,41 @@ void Workbench::afterFrame()
     }
     if (tools_->visible("notifications"))
         tools_->setBadge("notifications", false);
-    const std::string progress = !hasProject() ? "" : scanning_ ? "Indexing files…" : findInFiles_->searching() ? "Searching…" : "";
+    // The active file's language server: its name and state, and its work in the progress area
+    std::string serverText, serverProgress;
+    if (tab && hasProject()) {
+        const LanguageDef* language = packRegistry().forFile(tab->path);
+        const LanguageServerDef* def = language ? packRegistry().serverFor(language->id) : nullptr;
+        for (const LanguageServers::Status& s : servers_->statuses())
+            if (def && s.id == def->id) {
+                switch (s.state) {
+                case LanguageServers::State::Starting:
+                    serverText = s.name + ": starting";
+                    break;
+                case LanguageServers::State::Ready:
+                    serverText = s.name;
+                    break;
+                case LanguageServers::State::Missing:
+                    serverText = s.name + ": not found";
+                    break;
+                case LanguageServers::State::Stopped:
+                    serverText = s.name + ": stopped";
+                    break;
+                case LanguageServers::State::Crashed:
+                    serverText = s.name + ": crashed";
+                    break;
+                }
+                if (!s.progress.empty())
+                    serverProgress = s.name + ": " + s.progress;
+            }
+    }
+    show("status-lsp", serverText);
+    if (Rml::Element* lsp = document_->GetElementById("status-lsp"))
+        lsp->SetClass("cm-status-problem", serverText.find(':') != std::string::npos && serverText.find("starting") == std::string::npos);
+    const std::string progress = !hasProject() ? ""
+                                 : scanning_ ? "Indexing files…"
+                                 : findInFiles_->searching() ? "Searching…"
+                                                             : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;
         document_->GetElementById("status-progress")->SetClass("cm-hidden", progress.empty());
@@ -1421,6 +1519,13 @@ void Workbench::addToolWindows()
                  .command = "view.toggleStructure",
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"structure\" class=\"tm-scroll\"/>"); },
                  .focus = [this] { document_->GetElementById("structure")->Focus(); }});
+    tools_->add({.id = "problems",
+                 .title = "Problems",
+                 .icon = "codeman://icons/problems.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleProblems",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"problems\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("problems")->Focus(); }});
     tools_->load(nullptr);
     renderNotifications();
 
@@ -1605,6 +1710,94 @@ void Workbench::openProjectMenu(Rml::Element* anchor)
     anchor->SetClass("cm-open", true);
     tmui::openMenu(anchor, std::move(items),
                    {.offsetY = 2.f, .minWidth = 320.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+}
+
+// --- Phase 3: language servers ---
+
+void Workbench::diagnosticsChanged(const fs::path& file)
+{
+    const auto& all = servers_->diagnostics();
+    const auto it = all.find(file);
+    if (EditorTab* tab = editors_->find(file))
+        tab->editor->setDiagnostics(it == all.end() ? std::vector<Diagnostic>{} : it->second, servers_->utf8(file));
+    problems_->show(all, [this](const fs::path& folder) { return relative(folder); });
+    tools_->setBadge("problems", problems_->errors() > 0);
+    app_.requestRedraw();
+}
+
+void Workbench::goTo(const fs::path& file, LspPosition position, bool utf8)
+{
+    // Where we were, for Back
+    if (EditorTab* from = editors_->active()) {
+        navigationBack_.push_back({from->path, from->editor->caret()});
+        if (navigationBack_.size() > 100)
+            navigationBack_.erase(navigationBack_.begin());
+        navigationForward_.clear();
+    }
+    EditorTab* tab = editors_->open(file);
+    if (!tab)
+        return;
+    const std::size_t offset = fromLspPosition(tab->editor->buffer(), position, utf8);
+    tab->editor->select(offset, offset);
+    tab->editor->revealCaret(true);
+    tab->editor->focusEditor();
+}
+
+void Workbench::navigate(bool back)
+{
+    auto& from = back ? navigationBack_ : navigationForward_;
+    auto& to = back ? navigationForward_ : navigationBack_;
+    while (!from.empty()) {
+        const auto [path, offset] = from.back();
+        from.pop_back();
+        EditorTab* tab = editors_->open(path);
+        if (!tab)
+            continue; // gone since
+        if (EditorTab* here = editors_->active(); here && here != tab)
+            to.push_back({here->path, here->editor->caret()});
+        else if (here)
+            to.push_back({here->path, here->editor->caret()});
+        tab->editor->select(std::min(offset, tab->editor->buffer().length()), std::min(offset, tab->editor->buffer().length()));
+        tab->editor->revealCaret(true);
+        tab->editor->focusEditor();
+        return;
+    }
+}
+
+void Workbench::serverMenu(Rml::Element* anchor)
+{
+    EditorTab* tab = editors_->active();
+    const LanguageDef* language = tab ? packRegistry().forFile(tab->path) : nullptr;
+    const LanguageServerDef* def = language ? packRegistry().serverFor(language->id) : nullptr;
+    if (!def)
+        return;
+    std::vector<tmui::MenuItem> items;
+    for (const LanguageServers::Status& s : servers_->statuses()) {
+        if (s.id != def->id)
+            continue;
+        tmui::MenuItem info;
+        info.text = s.state == LanguageServers::State::Missing ? "Not found" : s.detail;
+        info.enabled = false;
+        items.push_back(std::move(info));
+        tmui::MenuItem restart;
+        restart.text = "Restart " + s.name;
+        restart.onClick = [this, id = s.id] { servers_->restart(id); };
+        items.push_back(std::move(restart));
+        if (s.state == LanguageServers::State::Ready || s.state == LanguageServers::State::Starting) {
+            tmui::MenuItem stop;
+            stop.text = "Stop " + s.name;
+            stop.onClick = [this, id = s.id] { servers_->stop(id); };
+            items.push_back(std::move(stop));
+        }
+        if (s.state == LanguageServers::State::Missing && !def->install.empty()) {
+            tmui::MenuItem how;
+            how.text = "How to install it";
+            how.onClick = [this, text = def->install] { message(text); };
+            items.push_back(std::move(how));
+        }
+    }
+    if (!items.empty())
+        tmui::openMenu(anchor, std::move(items), {.offsetY = -4.f, .minWidth = 260.f});
 }
 
 } // namespace cm

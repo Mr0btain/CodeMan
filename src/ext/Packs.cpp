@@ -1,5 +1,6 @@
 #include "Packs.hpp"
 
+#include "core/Process.hpp"
 #include "core/Settings.hpp"
 
 #include <nlohmann/json.hpp>
@@ -193,6 +194,10 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         }
         def.config.brackets = entry.value("brackets", def.config.brackets);
         def.config.quotes = entry.value("quotes", def.config.quotes);
+        if (entry.contains("languageIds") && entry["languageIds"].is_object())
+            for (const auto& [ext, languageId] : entry["languageIds"].items())
+                if (languageId.is_string())
+                    def.languageIds[lower(ext)] = languageId.get<std::string>();
 
         // The grammar
         def.spec.id = def.id;
@@ -248,8 +253,121 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         // A value of the wrong type ("extensions": 3): skip that language, keep the rest
         fail(std::string("a language's manifest entry: ") + e.what());
     }
+    const Json servers = manifest.value("languageServers", Json::array());
+    for (const Json& entry : servers.is_array() ? servers : Json::array()) try {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+            fail("a language server needs an \"id\"");
+            continue;
+        }
+        LanguageServerDef def;
+        def.id = entry["id"].get<std::string>();
+        def.name = entry.value("name", def.id);
+        def.pack = info.id;
+        def.languages = stringList(entry.value("languages", Json::array()));
+        def.command = stringList(entry.value("command", Json::array()));
+        if (def.command.empty()) {
+            fail("language server " + def.id + " needs a \"command\"");
+            continue;
+        }
+        def.find = stringList(entry.value("find", Json::array()));
+#if defined(_WIN32)
+        const char* platform = "windows";
+#elif defined(__APPLE__)
+        const char* platform = "macos";
+#else
+        const char* platform = "linux";
+#endif
+        const Json paths = entry.value("searchPaths", Json::object());
+        if (paths.is_object())
+            def.searchPaths = stringList(paths.value(platform, Json::array()));
+        def.initializationOptions = entry.value("initializationOptions", Json());
+        def.settings = entry.value("settings", Json::object());
+        def.install = entry.value("install", std::string());
+        auto existing = std::find_if(servers_.begin(), servers_.end(),
+                                     [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });
+        if (existing != servers_.end())
+            **existing = std::move(def);
+        else
+            servers_.push_back(std::make_unique<LanguageServerDef>(std::move(def)));
+    } catch (const Json::exception& e) {
+        fail(std::string("a language server's manifest entry: ") + e.what());
+    }
     packs_.push_back(std::move(info));
     return true;
+}
+
+std::string LanguageDef::lspLanguageId(const fs::path& path) const
+{
+    const auto it = languageIds.find(lower(path.extension().string()));
+    return it != languageIds.end() ? it->second : id;
+}
+
+const LanguageServerDef* PackRegistry::serverFor(const std::string& languageId) const
+{
+    for (auto it = servers_.rbegin(); it != servers_.rend(); ++it)
+        if (std::find((*it)->languages.begin(), (*it)->languages.end(), languageId) != (*it)->languages.end())
+            return it->get();
+    return nullptr;
+}
+
+const LanguageServerDef* PackRegistry::server(const std::string& id) const
+{
+    for (const auto& s : servers_)
+        if (s->id == id)
+            return s.get();
+    return nullptr;
+}
+
+std::string findServerProgram(const LanguageServerDef& def, const std::string& configured)
+{
+    std::error_code ec;
+    auto runnable = [&](const fs::path& p) { return fs::is_regular_file(p, ec); };
+    if (!configured.empty()) {
+        if (runnable(configured))
+            return configured;
+        return findOnPath(configured);
+    }
+    std::vector<std::string> names = def.find;
+    const std::string program = def.command.empty() ? std::string() : def.command[0];
+    if (!program.empty() && fs::path(program).has_parent_path())
+        return runnable(program) ? program : std::string();
+    if (names.empty() && !program.empty())
+        names.push_back(program);
+    for (const std::string& name : names)
+        if (std::string found = findOnPath(name); !found.empty())
+            return found;
+    // Then the usual install folders, with a "*" standing for a version
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    for (const std::string& pattern : def.searchPaths) {
+        std::vector<fs::path> folders;
+        const std::size_t star = pattern.find('*');
+        if (star == std::string::npos) {
+            folders.push_back(pattern);
+        } else {
+            const fs::path parent = fs::path(pattern.substr(0, star)).parent_path();
+            const std::string head = fs::path(pattern.substr(0, star)).filename().string();
+            const std::string rest = pattern.substr(star + 1); // "/bin"
+            std::vector<fs::path> matches;
+            for (const fs::directory_entry& entry : fs::directory_iterator(parent, ec))
+                if (entry.path().filename().string().rfind(head, 0) == 0)
+                    matches.push_back(fs::path(entry.path().string() + rest));
+            // Newest first: llvm-21 before llvm-9
+            std::sort(matches.begin(), matches.end(), [](const fs::path& a, const fs::path& b) {
+                const std::string x = a.string(), y = b.string();
+                return x.size() != y.size() ? x.size() > y.size() : x > y;
+            });
+            folders.insert(folders.end(), matches.begin(), matches.end());
+        }
+        for (const fs::path& folder : folders)
+            for (const std::string& name : names)
+                if (runnable(folder / (name + exe)))
+                    return (folder / (name + exe)).string();
+    }
+    return {};
 }
 
 const LanguageDef* PackRegistry::forFile(const fs::path& path) const

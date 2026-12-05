@@ -1,9 +1,16 @@
-// A language server that knows nothing, for testing LspClient without clangd: it answers initialize (agreeing to
-// UTF-8 positions), and answers every didOpen and didChange with one error on line 1 saying how long the text is
+// A language server that knows nothing, for testing LspClient without clangd. It answers initialize (agreeing to UTF-8
+// positions and incremental sync), keeps each document's text by applying changes, and answers every didOpen and
+// didChange with one error on line 1 saying how long the text is. Also:
+//   hover        "hover at <line>:<character>" as markdown
+//   definition   the document's start, as a LocationLink
+//   slow         never answered, so it can be cancelled ($/cancelRequest answers it with RequestCancelled)
+//   crash        exits at once, without a reply
+//   didOpen      also reports progress: begin, then end
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
 #include <iostream>
+#include <map>
 #include <string>
 
 #ifdef _WIN32
@@ -53,6 +60,29 @@ void publish(const std::string& uri, const std::string& text)
                                           {"message", "text is " + std::to_string(text.size()) + " bytes"}}})}}}});
 }
 
+std::map<std::string, std::string> documents;
+
+/** The byte offset of a UTF-8 position */
+std::size_t offsetOf(const std::string& text, const Json& position)
+{
+    std::size_t offset = 0;
+    for (int line = position.value("line", 0); line > 0; --line) {
+        const std::size_t next = text.find('\n', offset);
+        if (next == std::string::npos)
+            return text.size();
+        offset = next + 1;
+    }
+    return std::min(text.size(), offset + std::size_t(position.value("character", 0)));
+}
+
+void progress(const std::string& kind)
+{
+    Json value = {{"kind", kind}};
+    if (kind == "begin")
+        value["title"] = "indexing";
+    send({{"jsonrpc", "2.0"}, {"method", "$/progress"}, {"params", {{"token", "fake"}, {"value", value}}}});
+}
+
 } // namespace
 
 int main()
@@ -64,13 +94,60 @@ int main()
     Json message;
     while (readMessage(message)) {
         const std::string method = message.value("method", "");
-        if (method == "initialize")
-            send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", {{"capabilities", {{"positionEncoding", "utf-8"}, {"textDocumentSync", 1}}}}}});
-        else if (method == "textDocument/didOpen")
-            publish(message["params"]["textDocument"]["uri"], message["params"]["textDocument"]["text"]);
-        else if (method == "textDocument/didChange")
-            publish(message["params"]["textDocument"]["uri"], message["params"]["contentChanges"][0]["text"]);
-        else if (method == "shutdown")
+        const Json params = message.value("params", Json::object());
+        if (method == "initialize") {
+            send({{"jsonrpc", "2.0"},
+                  {"id", message["id"]},
+                  {"result",
+                   {{"capabilities",
+                     {{"positionEncoding", "utf-8"},
+                      {"textDocumentSync", {{"openClose", true}, {"change", 2}, {"save", {{"includeText", true}}}}},
+                      {"hoverProvider", true},
+                      {"definitionProvider", true}}}}}});
+        } else if (method == "textDocument/didOpen") {
+            const std::string uri = params["textDocument"]["uri"];
+            documents[uri] = params["textDocument"]["text"];
+            progress("begin");
+            publish(uri, documents[uri]);
+            progress("end");
+        } else if (method == "textDocument/didChange") {
+            const std::string uri = params["textDocument"]["uri"];
+            std::string& text = documents[uri];
+            for (const Json& change : params["contentChanges"]) {
+                if (!change.contains("range")) {
+                    text = change["text"];
+                    continue;
+                }
+                const std::size_t from = offsetOf(text, change["range"]["start"]);
+                const std::size_t to = offsetOf(text, change["range"]["end"]);
+                text.replace(from, to - from, change["text"].get<std::string>());
+            }
+            publish(uri, text);
+        } else if (method == "textDocument/didClose") {
+            documents.erase(params["textDocument"]["uri"].get<std::string>());
+        } else if (method == "codeman/text") {
+            // For tests: the server's copy of a document
+            send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", documents[params.value("uri", "")]}});
+        } else if (method == "textDocument/hover") {
+            const Json& p = params["position"];
+            send({{"jsonrpc", "2.0"},
+                  {"id", message["id"]},
+                  {"result",
+                   {{"contents",
+                     {{"kind", "markdown"},
+                      {"value", "hover at " + std::to_string(p.value("line", 0)) + ":" + std::to_string(p.value("character", 0))}}}}}});
+        } else if (method == "textDocument/definition") {
+            const Json range = {{"start", {{"line", 0}, {"character", 4}}}, {"end", {{"line", 0}, {"character", 8}}}};
+            send({{"jsonrpc", "2.0"},
+                  {"id", message["id"]},
+                  {"result", Json::array({{{"targetUri", params["textDocument"]["uri"]}, {"targetRange", range}, {"targetSelectionRange", range}}})}});
+        } else if (method == "slow") {
+            // answered only when cancelled
+        } else if (method == "$/cancelRequest") {
+            send({{"jsonrpc", "2.0"}, {"id", params["id"]}, {"error", {{"code", -32800}, {"message", "cancelled"}}}});
+        } else if (method == "crash") {
+            return 3;
+        } else if (method == "shutdown")
             send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", nullptr}});
         else if (method == "exit")
             return 0;

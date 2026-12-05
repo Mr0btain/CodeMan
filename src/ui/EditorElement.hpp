@@ -82,6 +82,10 @@ public:
     void onChange(std::function<void()> handler) { changeHandler_ = std::move(handler); }
     /** Runs after the carets or selections move */
     void onCaretMove(std::function<void()> handler) { caretHandler_ = std::move(handler); }
+    /** Runs for each change to the text, in order, as the model applies it (language servers want each one) */
+    void onTextChange(std::function<void(const TextChange&)> handler) { textChangeHandler_ = std::move(handler); }
+    /** Ctrl+click (Cmd+click on macOS) in the text, with the offset clicked; true if it did something */
+    void onModifierClick(std::function<bool(std::size_t offset)> handler) { modifierClickHandler_ = std::move(handler); }
     /** Gets each keydown first; true if it ran a command for it */
     void onShortcut(std::function<bool(Rml::Event&)> handler) { shortcutHandler_ = std::move(handler); }
 
@@ -124,6 +128,10 @@ public:
     /** Scrolls so the caret is on screen; [center] puts it in the middle if it isn't already */
     void revealCaret(bool center = false);
     float lineHeight() const { return lineHeight_; }
+    /** The offset of the character under [point] (window coordinates), or nullopt outside the text or past a line's end */
+    std::optional<std::size_t> textOffsetAt(Rml::Vector2f point) const;
+    /** The top left of [offset]'s cell, in window coordinates */
+    Rml::Vector2f pointOf(std::size_t offset) const;
     float contentHeight() const;
     /** Rows (lines, or wrapped rows) in the document */
     std::size_t rowCount() const;
@@ -268,6 +276,8 @@ private:
     bool focused_ = false;
 
     std::function<void()> changeHandler_;
+    std::function<void(const TextChange&)> textChangeHandler_;
+    std::function<bool(std::size_t)> modifierClickHandler_;
     std::function<void()> caretHandler_;
     std::function<bool(Rml::Event&)> shortcutHandler_;
     EditorStats stats_;

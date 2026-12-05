@@ -37,3 +37,26 @@ The outline queries and the C++ folds are CodeMan's own.
   - `folds` marks regions with `@fold`.
   - `outline` marks items with `@item.<kind>`, their `@name` and an optional `@context`.
 - Predicates: `#eq?`, `#match?` (ECMAScript regular expressions), `#any-of?` and their `#not-` forms.
+- `languageIds` (optional): the LSP `languageId` for some extensions, where it isn't the language's `id`
+  (`{ ".c": "c" }`).
+
+## Language servers
+
+```json
+"languageServers": [{
+    "id": "clangd", "name": "clangd", "languages": ["cpp"],
+    "command": ["clangd", "--background-index"],
+    "find": ["clangd", "clangd-21"],
+    "searchPaths": { "linux": ["/usr/lib/llvm-*/bin"], "macos": ["/opt/homebrew/opt/llvm/bin"], "windows": ["C:/Program Files/LLVM/bin"] },
+    "initializationOptions": {}, "settings": {},
+    "install": "How to get it, shown when it isn't found"
+}]
+```
+
+- `command`: the program and its arguments. The program is found by:
+  1. the `lsp.<id>.path` setting;
+  2. the names in `find`, on PATH;
+  3. those names in `searchPaths` for this platform. A `*` in a folder matches any name, newest first.
+- `languages`: the language ids it serves. The last pack loaded wins a language.
+- `settings`: answers `workspace/configuration`, by section.
+- Users can add arguments with `lsp.<id>.args`, and turn a server off with `lsp.<id>.enabled`.

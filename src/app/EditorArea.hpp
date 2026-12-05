@@ -120,6 +120,16 @@ public:
     std::function<void(const std::filesystem::path&)> onSaved;
     /** Every editor's keydowns go here first; true when a command ran */
     std::function<bool(Rml::Event&)> onShortcut;
+    // For language servers: a tab's life, and each change to its text
+    std::function<void(EditorTab&)> onTabOpened;
+    /** Before the tab goes */
+    std::function<void(EditorTab&)> onTabClosing;
+    std::function<void(EditorTab&, const std::filesystem::path& from)> onTabRenamed;
+    std::function<void(EditorTab&, const TextChange&)> onTextChange;
+    /** The text was replaced without changes to follow (reloaded from disk): send it all again */
+    std::function<void(EditorTab&)> onTextReset;
+    /** Ctrl+click in a tab's text; true if it did something */
+    std::function<bool(EditorTab&, std::size_t offset)> onModifierClick;
     /** A tab's syntax tree was brought up to date (for the Structure window) */
     std::function<void(EditorTab&)> onSyntaxUpdated;
     /** A file edited here changed on disk too */

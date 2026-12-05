@@ -219,3 +219,41 @@ TEST_CASE("a row map skips lines with no rows, as folds hide them")
     CHECK(rows.lineAt(6) == 8);
     CHECK(rows.lineAt(7) == 9);
 }
+
+TEST_CASE("packs name language servers, found on PATH or in versioned install folders")
+{
+    const cm::LanguageServerDef* clangd = cm::packRegistry().serverFor("cpp");
+    REQUIRE(clangd);
+    CHECK(clangd->id == "clangd");
+    CHECK(clangd->command.front() == "clangd");
+    CHECK(cm::packRegistry().forFile("x.c")->lspLanguageId("x.c") == "c");
+    CHECK(cm::packRegistry().forFile("x.cpp")->lspLanguageId("x.cpp") == "cpp");
+
+#ifdef _WIN32
+    const std::string exe = ".exe";
+#else
+    const std::string exe;
+#endif
+    TempDir dir;
+    dir.write("tools/llvm-9/bin/codeman-test-server" + exe, "old");
+    dir.write("tools/llvm-12/bin/codeman-test-server" + exe, "new");
+    const std::string pattern = (dir.path / "tools/llvm-*/bin").generic_string();
+    dir.write("pack/codeman-extension.json", R"json({ "id": "srv", "languageServers": [{
+        "id": "test-server", "languages": ["ini"], "command": ["codeman-test-server", "--stdio"],
+        "find": ["codeman-test-server"],
+        "searchPaths": { "linux": [")json" + pattern + R"json("], "macos": [")json" + pattern + R"json("],
+                         "windows": [")json" + pattern + R"json("] } },
+        { "id": "broken" }] })json");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    const cm::LanguageServerDef* server = packs.serverFor("ini");
+    REQUIRE(server);
+    CHECK(server->command == std::vector<std::string>{"codeman-test-server", "--stdio"});
+    // Newest version first: llvm-12 before llvm-9
+    CHECK(cm::findServerProgram(*server) == (dir.path / "tools/llvm-12/bin" / ("codeman-test-server" + exe)).string());
+    // A configured path wins
+    const auto old = dir.path / "tools/llvm-9/bin" / ("codeman-test-server" + exe);
+    CHECK(cm::findServerProgram(*server, old.string()) == old.string());
+    CHECK(packs.server("broken") == nullptr);
+    CHECK_FALSE(packs.errors().empty());
+}

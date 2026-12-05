@@ -307,6 +307,8 @@ void EditorElement::setSoftWrap(bool wrap)
 
 void EditorElement::changed(const TextChange& change)
 {
+    if (textChangeHandler_)
+        textChangeHandler_(change);
     if (syntax_)
         syntax_->edit(syntaxEdit_, model_.buffer());
     lines_.clear();
@@ -820,6 +822,32 @@ EditorElement::Visual EditorElement::visualAt(Rml::Vector2f local) const
     return {row, x};
 }
 
+std::optional<std::size_t> EditorElement::textOffsetAt(Rml::Vector2f point) const
+{
+    auto* self = const_cast<EditorElement*>(this);
+    const Rml::Vector2f local = point - self->GetAbsoluteOffset(Rml::BoxArea::Padding);
+    if (cellWidth_ <= 0 || local.x < textLeft() || local.x >= self->GetClientWidth() - scrollbarSize() || local.y < 0 ||
+        local.y >= textHeight())
+        return std::nullopt;
+    const Visual v = visualAt(local);
+    if (float(v.row) * lineHeight_ > local.y + scrollY_ + lineHeight_)
+        return std::nullopt; // below the last line
+    float x0, x1;
+    bool lineEnd;
+    rowExtent(v.row, x0, x1, lineEnd);
+    if (v.x < x0 || v.x >= x1)
+        return std::nullopt;
+    return offsetAtVisual(v.row, std::floor(v.x));
+}
+
+Rml::Vector2f EditorElement::pointOf(std::size_t offset) const
+{
+    auto* self = const_cast<EditorElement*>(this);
+    const Visual v = visualOf(std::min(offset, buffer().length()));
+    const Rml::Vector2f origin = self->GetAbsoluteOffset(Rml::BoxArea::Padding);
+    return {origin.x + textLeft() + v.x * cellWidth_ - scrollX_, origin.y + float(v.row) * lineHeight_ - scrollY_};
+}
+
 std::size_t EditorElement::offsetAt(Rml::Vector2f local) const
 {
     const Visual v = visualAt(local);
@@ -1078,6 +1106,10 @@ void EditorElement::onMouse(Rml::Event& event)
                 model_.selectLines(line, line);
             dragAnchorFrom_ = buffer().lineOf(model_.primary().from());
             drag_ = Drag::Lines;
+        } else if (modifierClickHandler_ && !alt && !shift && clickCount_ == 1 &&
+                   (event.GetParameter<int>("ctrl_key", 0) != 0 || event.GetParameter<int>("meta_key", 0) != 0) &&
+                   modifierClickHandler_(at)) {
+            drag_ = Drag::None; // went to a definition, or the like
         } else if (alt && shift) {
             model_.addSelection(Selection::at(at)); // Alt+Shift+click adds a caret
             drag_ = Drag::None;

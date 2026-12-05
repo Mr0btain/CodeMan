@@ -183,6 +183,26 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
     pointer-events: none;
 }
 
+/* Hover: what a language server says about the code under the mouse. It never takes the keyboard */
+.cm-hover {
+    position: absolute;
+    z-index: 90;
+    max-width: 560dp;
+    max-height: 320dp;
+    padding: 8dp 10dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+    overflow: auto;
+}
+.cm-hover-title { color: var(--tm-text); padding-bottom: 4dp; }
+.cm-hover-text { padding: 2dp 0; }
+.cm-hover-code { padding: 4dp 0; color: var(--tm-text); white-space: nowrap; }
+.cm-hover-mono { font-family: var(--tm-font-mono); color: var(--tm-accent); }
+.cm-hover-bold { font-weight: bold; }
+.cm-hover-rule { height: 1dp; margin: 6dp 0; background-color: var(--tm-hairline); }
+
 /* --- Tool windows --- */
 .cm-tool-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; flex: 0 0 auto; }
 #left-panel.cm-hidden, #right-panel.cm-hidden, #bottom-panel.cm-hidden, #left-splitter.cm-hidden,
@@ -263,6 +283,32 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-open-file:hover { background-color: var(--tm-neutral-soft); }
 .cm-open-file.cm-selected { background-color: var(--tm-accent-soft); }
 .cm-open-files-empty { padding: 8dp; }
+
+/* Problems: diagnostics by file */
+#problems { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-problem-file {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp;
+    white-space: nowrap;
+}
+.cm-problem {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding: 0 8dp 0 30dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+}
+.cm-problem:hover { background-color: var(--tm-neutral-soft); }
+.cm-problem-message { overflow: hidden; }
+#status-lsp.cm-status-problem { color: var(--tm-warning); }
 
 /* Structure: the active file's outline */
 #structure { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
