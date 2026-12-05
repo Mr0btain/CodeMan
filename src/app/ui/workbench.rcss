@@ -201,6 +201,58 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-hover-code { padding: 4dp 0; color: var(--tm-text); white-space: nowrap; }
 .cm-hover-mono { font-family: var(--tm-font-mono); color: var(--tm-accent); }
 .cm-hover-bold { font-weight: bold; }
+/* Completion: the list, and the chosen item's documentation beside it */
+.cm-completion {
+    position: absolute;
+    z-index: 95;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-start;
+}
+.cm-completion.cm-hidden, .cm-completion-doc.cm-hidden, .cm-signature.cm-hidden { display: none; }
+.cm-completion-list {
+    width: 440dp;
+    max-height: 264dp;
+    overflow: auto;
+    padding: 3dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+}
+.cm-completion-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    height: 24dp;
+    padding: 0 6dp;
+    border-radius: var(--tm-radius-chip);
+    color: var(--tm-text);
+    white-space: nowrap;
+}
+.cm-completion-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-completion-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-completion-label { font-family: var(--tm-font-mono); margin-left: 6dp; flex: 1 1 auto; overflow: hidden; }
+.cm-completion-label .cm-match { color: var(--tm-accent); font-weight: bold; }
+.cm-completion-detail { color: var(--tm-text-muted); margin-left: 12dp; flex: 0 1 auto; overflow: hidden; }
+.cm-deprecated .cm-completion-label { color: var(--tm-text-muted); }
+.cm-completion-doc { position: relative; margin-left: 4dp; width: 360dp; max-height: 264dp; }
+/* Where the context actions menu hangs from: the caret's line */
+.cm-caret-anchor { position: absolute; width: 1dp; pointer-events: none; }
+/* Parameter info */
+.cm-signature {
+    position: absolute;
+    z-index: 96;
+    max-width: 640dp;
+    padding: 4dp 8dp;
+    border-radius: var(--tm-radius-chip);
+    background-color: var(--tm-surface-raised);
+    border: 1dp var(--tm-outline);
+    color: var(--tm-text);
+}
+.cm-signature-label { color: var(--tm-text); white-space: nowrap; }
+.cm-signature-active { color: var(--tm-accent); font-weight: bold; }
+.cm-signature-count { color: var(--tm-text-muted); margin-right: 8dp; }
+.cm-signature-doc { color: var(--tm-text-muted); padding-top: 2dp; }
 .cm-hover-rule { height: 1dp; margin: 6dp 0; background-color: var(--tm-hairline); }
 
 /* --- Tool windows --- */

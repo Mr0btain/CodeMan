@@ -212,6 +212,14 @@ Settings::Json Settings::value(std::string_view key) const
     return nullptr;
 }
 
+Settings::Json Settings::userValue(std::string_view key) const
+{
+    for (Layer layer : {Layer::User, Layer::Defaults})
+        if (const Json* found = find(layers_[int(layer)], key))
+            return *found;
+    return nullptr;
+}
+
 bool Settings::set(std::string_view key, Json value)
 {
     Json& user = layers_[int(Layer::User)];

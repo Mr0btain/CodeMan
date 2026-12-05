@@ -50,9 +50,9 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
-                  "navigate.recentFiles", "navigate.declaration", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
+                  "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
-    {"code", {"edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
+    {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
@@ -125,7 +125,11 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     editors_->onTabClosing = [this](EditorTab& tab) { servers_->closing(tab); };
     editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
-    editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) { servers_->changed(tab, change); };
+    editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) {
+        servers_->changed(tab, change);
+        if (completion_)
+            completion_->textChanged(tab, change);
+    };
     editors_->onTextReset = [this](EditorTab& tab) { servers_->reset(tab); };
     editors_->onModifierClick = [this](EditorTab& tab, std::size_t offset) { return insight_->gotoDefinition(tab, offset); };
     problems_ = std::make_unique<ProblemsView>(document_->GetElementById("problems"));
@@ -138,6 +142,20 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     insight_ = std::make_unique<CodeInsight>(app_, *timers_, document_, *editors_, *servers_);
     insight_->onMessage = [this](const std::string& text) { status(text); };
+    completion_ = std::make_unique<CodeCompletion>(app_, document_, *editors_, *servers_);
+    completion_->onMessage = [this](const std::string& text) { status(text); };
+    refactoring_ = std::make_unique<Refactoring>(app_, document_, *editors_, *servers_, settings_);
+    refactoring_->onMessage = [this](const std::string& text) { status(text); };
+    refactoring_->onOpen = [this](const fs::path& path) { goTo(path, {}, true); };
+    refactoring_->onUsages = [this](const std::string& title, std::vector<FileMatches> files) {
+        findInFiles_->showResults(title, root_, std::move(files));
+    };
+    servers_->onApplyEdit = [this](const nlohmann::json& edit, bool utf8, LspClient::ApplyReply reply) {
+        const Refactoring::Applied applied = refactoring_->applyWorkspaceEdit(edit, utf8);
+        if (!applied.ok && !applied.error.empty())
+            message("Couldn't apply the language server's change: " + applied.error);
+        reply(applied.ok, applied.error);
+    };
     insight_->onNavigate = [this](const fs::path& file, LspPosition position, bool utf8) { goTo(file, position, utf8); };
     listen(document_->GetElementById("status-lsp"), Rml::EventId::Click,
            [this](Rml::Event& event) { serverMenu(event.GetCurrentElement()); });
@@ -217,6 +235,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 Workbench::~Workbench()
 {
     alive_.reset();
+    refactoring_.reset();
+    completion_.reset();
     insight_.reset();
     servers_.reset(); // stops the servers before the tabs they follow go
     findInFiles_.reset();
@@ -313,6 +333,14 @@ void Workbench::addCommands()
                            status("No language server for " + tab->language + " files");
                    },
                    haveEditor});
+    commands_.add({"refactor.rename", "Rename…", "Refactor", [this] { refactoring_->rename(); }, writable});
+    commands_.add({"navigate.findUsages", "Find Usages", "Navigate", [this] { refactoring_->findUsages(); }, haveEditor});
+    commands_.add({"code.reformat", "Reformat Code", "Code", [this] { refactoring_->reformat(); }, writable});
+    commands_.add({"code.showActions", "Show Context Actions", "Code", [this] { refactoring_->showActions(); }, haveEditor});
+    commands_.add({"navigate.switchHeaderSource", "Switch Header/Source", "Navigate",
+                   [this] { refactoring_->switchHeaderSource(); }, haveEditor});
+    commands_.add({"code.completion", "Basic Completion", "Code", [this] { completion_->complete(); }, writable});
+    commands_.add({"code.parameterInfo", "Parameter Info", "Code", [this] { completion_->parameterInfo(); }, haveEditor});
     commands_.add({"help.quickDocumentation", "Quick Documentation", "Help", [this] { insight_->hoverAtCaret(); }, haveEditor});
     commands_.add({"navigate.back", "Back", "Navigate", [this] { navigate(true); },
                    [this] { return !navigationBack_.empty(); }});
@@ -807,6 +835,8 @@ void Workbench::closeProject()
     saveSessionNow();
     tools_->hideAll();
     insight_->hideHover();
+    completion_->hide();
+    completion_->hideSignature();
     editors_->closeAll();
     servers_->setRoot({});
     navigationBack_.clear();
@@ -1110,6 +1140,7 @@ void Workbench::afterFrame()
 {
     // Edits made this frame go to the language servers together
     servers_->flush();
+    completion_->afterFrame();
     if (!pendingScroll_.empty()) {
         for (const auto& [path, scroll] : pendingScroll_)
             if (EditorTab* tab = editors_->find(path))

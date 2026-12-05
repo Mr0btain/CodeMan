@@ -70,7 +70,8 @@ void LanguageServers::start(Server& server)
     server.client.reset();
     server.progress.clear();
     ++server.generation;
-    const std::string program = findServerProgram(def, settings_.get("lsp." + def.id + ".path", std::string()));
+    // The program and its arguments come from the user's settings only, not the project's (see Settings::userValue)
+    const std::string program = findServerProgram(def, settings_.getFromUser("lsp." + def.id + ".path", std::string()));
     if (program.empty()) {
         server.state = State::Missing;
         server.detail = def.install.empty() ? def.name + " wasn't found" : def.install;
@@ -81,7 +82,7 @@ void LanguageServers::start(Server& server)
     }
     std::vector<std::string> command = def.command;
     command[0] = program;
-    for (const std::string& arg : settings_.get("lsp." + def.id + ".args", std::vector<std::string>()))
+    for (const std::string& arg : settings_.getFromUser("lsp." + def.id + ".args", std::vector<std::string>()))
         command.push_back(arg);
 
     LspClient::Options options;
@@ -155,6 +156,14 @@ void LanguageServers::start(Server& server)
                     kept.percentage = progress.percentage;
             }
             status();
+        });
+    });
+    server.client->onApplyEdit([this, later](const nlohmann::json& edit, LspClient::ApplyReply reply) {
+        later([this, edit, reply](Server& s) {
+            if (onApplyEdit)
+                onApplyEdit(edit, s.utf8, reply);
+            else
+                reply(false, "nothing in CodeMan applies edits");
         });
     });
     server.client->onExit([this, later](bool expected) {

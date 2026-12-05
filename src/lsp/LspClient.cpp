@@ -86,9 +86,39 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
                   {"hover", {{"contentFormat", {"markdown", "plaintext"}}}},
                   {"definition", {{"linkSupport", true}}},
                   {"declaration", {{"linkSupport", true}}},
+                  {"references", Json::object()},
+                  {"rename", {{"prepareSupport", true}}},
+                  {"formatting", Json::object()},
+                  {"rangeFormatting", Json::object()},
+                  {"codeAction",
+                   {{"codeActionLiteralSupport",
+                     {{"codeActionKind",
+                       {{"valueSet", {"", "quickfix", "refactor", "refactor.extract", "refactor.inline", "refactor.rewrite",
+                                      "source", "source.organizeImports"}}}}}},
+                    {"isPreferredSupport", true},
+                    {"dataSupport", true}}},
+                  {"completion",
+                   {{"completionItem",
+                     {{"snippetSupport", true},
+                      {"documentationFormat", {"markdown", "plaintext"}},
+                      {"deprecatedSupport", true},
+                      {"tagSupport", {{"valueSet", {1}}}},
+                      {"resolveSupport", {{"properties", {"documentation", "detail", "additionalTextEdits"}}}}}},
+                    {"contextSupport", true}}},
+                  {"signatureHelp",
+                   {{"signatureInformation",
+                     {{"documentationFormat", {"markdown", "plaintext"}},
+                      {"parameterInformation", {{"labelOffsetSupport", true}}},
+                      {"activeParameterSupport", true}}},
+                    {"contextSupport", true}}},
               }},
              {"window", {{"workDoneProgress", true}}},
-             {"workspace", {{"configuration", true}, {"workspaceFolders", true}}},
+             {"workspace",
+              {{"configuration", true},
+               {"workspaceFolders", true},
+               {"applyEdit", true},
+               {"workspaceEdit", {{"documentChanges", true}}},
+               {"executeCommand", Json::object()}}},
          }},
     };
     if (!options.initializationOptions.is_null())
@@ -153,6 +183,12 @@ void LspClient::onProgress(std::function<void(const LspProgress&)> handler)
 {
     std::lock_guard lock(handlersMutex_);
     progressHandler_ = std::move(handler);
+}
+
+void LspClient::onApplyEdit(std::function<void(const Json&, ApplyReply)> handler)
+{
+    std::lock_guard lock(handlersMutex_);
+    applyEditHandler_ = std::move(handler);
 }
 
 void LspClient::onExit(std::function<void(bool)> handler)
@@ -295,8 +331,14 @@ void LspClient::readLoop()
             const std::string body = data.substr(headerEnd + 4, length);
             data.erase(0, headerEnd + 4 + length);
             Json message = Json::parse(body, nullptr, false);
-            if (!message.is_discarded() && message.is_object())
-                dispatch(message);
+            if (!message.is_discarded() && message.is_object()) {
+                // A field of the wrong type throws in nlohmann::json; on this thread that would end the app
+                try {
+                    dispatch(message);
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "lsp: ignored a message CodeMan couldn't read: %s\n", e.what());
+                }
+            }
         }
     }
     // The server is gone: whatever was waiting won't be answered
@@ -327,7 +369,17 @@ void LspClient::answer(const Json& id, const std::string& method, const Json& pa
         const std::string root = fileUri(options_.rootPath.empty() ? fs::current_path().string() : options_.rootPath);
         result = Json::array({{{"uri", root}, {"name", fs::path(options_.rootPath).filename().string()}}});
     } else if (method == "workspace/applyEdit") {
-        result = {{"applied", false}, {"failureReason", "CodeMan doesn't apply server edits yet"}};
+        if (auto apply = handler(applyEditHandler_)) {
+            // Answered when the edit has been applied, on the UI thread
+            apply(params.value("edit", Json::object()), [this, id](bool applied, const std::string& reason) {
+                Json reply = {{"applied", applied}};
+                if (!applied)
+                    reply["failureReason"] = reason;
+                send({{"jsonrpc", "2.0"}, {"id", id}, {"result", reply}});
+            });
+            return;
+        }
+        result = {{"applied", false}, {"failureReason", "nothing in CodeMan applies edits"}};
     }
     // window/workDoneProgress/create, client/registerCapability and the rest: null says OK
     send({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});

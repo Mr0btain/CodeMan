@@ -52,6 +52,8 @@ public:
     std::size_t fileCount() const { return results_.size(); }
     /** Moves the popup's results into the tool window */
     void openInToolWindow();
+    /** Shows results found some other way (Find Usages) in the tool window, under [title] */
+    void showResults(const std::string& title, const std::filesystem::path& root, std::vector<FileMatches> results);
     /** Puts the keyboard focus in the tool window's list */
     void focusToolWindow();
     /** Rows in the tool window (files and matches) */
@@ -74,6 +76,7 @@ private:
     void choose(std::size_t index);
     void move(int by);
     void showStatus();
+    void fillToolWindow(const std::string& title);
     std::string relative(const std::filesystem::path& path) const;
 
     tmui::App& app_;

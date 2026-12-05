@@ -345,15 +345,18 @@ Commit). Those should arrive into a layout that already has a place for them.
 
 ### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
 
-Status: **two parts are in** ([PHASE3.md](PHASE3.md)).
+Status: **four parts are in** ([PHASE3.md](PHASE3.md)).
 
 - **Part 1:** the pack loader, the built-in `cpp` and `cmake` packs, tree-sitter folding and the Structure tool
   window.
 - **Part 2:** clangd. CodeMan finds and starts it from the pack, and keeps open files in sync with incremental
   changes. Diagnostics show in the editor and the Problems window. Hover, go to definition with Back and Forward,
   and server status with Restart work too.
+- **Part 3:** completion as you type and on Ctrl+Space, with snippets, documentation and resolve, and parameter info.
+- **Part 4:** rename, Find Usages, Reformat Code, quick fixes and refactorings on Alt+Enter, Switch Header/Source,
+  and applying edits that servers send.
 
-Still to do: completion and the other LSP features, indentation queries, and downloading clangd.
+Still to do: inlay hints, semantic tokens, hierarchies, indentation queries, and downloading clangd.
 
 - The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
 - tree-sitter highlighting, folding, indentation and outline (the Structure tool window).

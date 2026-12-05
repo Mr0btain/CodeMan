@@ -8,6 +8,8 @@
 
 #include "Workbench.hpp"
 #include "ext/Packs.hpp"
+#include "CodeCompletion.hpp"
+#include "Refactoring.hpp"
 
 #include "ui/EditorElement.hpp"
 
@@ -474,6 +476,156 @@ public:
                     return false;
                 }, 30000);
                 check("Restart Language Server starts clangd again", back);
+
+                // Completion: typing a name pops it up; Enter inserts the call, with its parameter selected
+                cm::CodeCompletion& completion = bench_.completion();
+                cm::EditorElement* ed = lspTab->editor;
+                ed->setCaret(ed->buffer().lineEnd(8));
+                ed->focusEditor();
+                frames(1);
+                key(SDLK_RETURN);
+                text("ar");
+                const bool popped = waitFor([&] { return completion.visible() && !completion.shownLabels().empty(); }, 20000);
+                const auto labels = completion.shownLabels();
+                check("Typing a name pops up clangd's completions", popped && labels[0].rfind("area", 0) == 0);
+                if (!labels.empty())
+                    std::printf("       first: %s (%zu shown)\n", labels[0].c_str(), labels.size());
+                snap("completion.png");
+                key(SDLK_RETURN);
+                frames(1);
+                auto lineOf = [&](std::size_t line) { return ed->buffer().lineText(line); };
+                auto selected = [&] {
+                    const cm::Selection& s = ed->model().primary();
+                    return ed->buffer().text(s.from(), s.to() - s.from());
+                };
+                check("Enter inserts the call, with its parameter selected",
+                      !completion.visible() && lineOf(9) == "    area(const Point &p)" && selected() == "const Point &p");
+                if (lineOf(9) != "    area(const Point &p)")
+                    std::printf("       line: '%s', selected '%s'\n", lineOf(9).c_str(), selected().c_str());
+                const bool info = waitFor([&] { return completion.signatureVisible(); }, 15000);
+                check("Parameter info shows the call's signature, with the parameter marked",
+                      info && completion.signatureText().find("[const Point &p]") != std::string::npos);
+                if (info)
+                    std::printf("       signature: %s\n", completion.signatureText().c_str());
+                snap("parameter-info.png");
+                text("p");
+                key(SDLK_TAB);
+                text(";");
+                frames(1);
+                check("Typing over the parameter and pressing Tab leaves the call", lineOf(9) == "    area(p);");
+                if (lineOf(9) != "    area(p);")
+                    std::printf("       line: '%s'\n", lineOf(9).c_str());
+                // After "." the members
+                key(SDLK_RETURN);
+                text("p.");
+                const bool members = waitFor([&] { return completion.visible(); }, 20000);
+                const auto memberLabels = completion.shownLabels();
+                check("After \".\" it offers the members", members && !memberLabels.empty() && memberLabels[0] == "x");
+                key(SDLK_ESCAPE);
+                frames(1);
+                check("Escape closes it", !completion.visible());
+                text("x;");
+                frames(1);
+                check("Parameter info closes outside the call", waitFor([&] { return !completion.signatureVisible(); }, 5000));
+
+                // Find Usages: Alt+F7 on the function's name
+                cm::Refactoring& refactor = bench_.refactoring();
+                auto now = [&] { return ed->buffer().text(); };
+                auto count = [&](const std::string& needle) {
+                    std::size_t n = 0;
+                    const std::string all = now();
+                    for (std::size_t at = all.find(needle); at != std::string::npos; at = all.find(needle, at + 1))
+                        ++n;
+                    return n;
+                };
+                ed->setCaret(now().find("area(const") + 1);
+                frames(1);
+                withModifier(SDL_KMOD_LALT, [&] { key(SDLK_F7); });
+                const bool usages = waitFor([&] { return !refactor.busy() && bench_.findInFiles().toolRows() > 0; }, 15000);
+                // The file's row, then the definition and two calls
+                check("Alt+F7 lists the usages in the Find window", usages && tools.visible("find") &&
+                                                                       bench_.findInFiles().toolRows() == 4);
+                if (usages)
+                    std::printf("       rows: %zu\n", bench_.findInFiles().toolRows());
+                snap("usages.png");
+                tools.hide("find");
+
+                // Rename: everywhere, as one undo step
+                refactor.renameTo(*lspTab, now().find("area(const") + 1, "surface");
+                check("Rename changes the definition and every call",
+                      waitFor([&] { return !refactor.busy() && count("surface") == 3; }, 15000) && count("area") == 0);
+                ed->focusEditor();
+                withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+                frames(1);
+                check("One Ctrl+Z undoes the rename", count("area") == 3 && count("surface") == 0);
+
+                // A quick fix from clangd: removing shapes.cpp's unused #include
+                const fs::path shapesFile = project_ / "src/shapes.cpp";
+                bench_.openAt(shapesFile, 0, 0);
+                frames(2);
+                cm::EditorTab* shapesTab = bench_.editors().find(shapesFile);
+                const bool unused = waitFor([&] {
+                    const auto& all = servers.diagnostics();
+                    const auto it = all.find(shapesFile);
+                    return it != all.end() && !it->second.empty();
+                }, 30000);
+                std::vector<cm::CodeAction> actions;
+                bool answered = false;
+                if (shapesTab) {
+                    shapesTab->editor->setCaret(3);
+                    refactor.requestActions(*shapesTab, [&](std::vector<cm::CodeAction> list) {
+                        actions = std::move(list);
+                        answered = true;
+                    });
+                }
+                waitFor([&] { return answered; }, 15000);
+                const bool fixOffered = !actions.empty() && actions[0].kind == "quickfix";
+                check("Alt+Enter offers clangd's fix for the problem on the line first", unused && fixOffered);
+                if (!actions.empty())
+                    std::printf("       first action: %s (%s)\n", actions[0].title.c_str(), actions[0].kind.c_str());
+                const std::string firstLine = shapesTab ? shapesTab->editor->buffer().lineText(0) : "";
+                bench_.commands().run("code.showActions");
+                waitFor([&] { return !refactor.busy(); }, 15000);
+                frames(2);
+                snap("actions.png");
+                key(SDLK_ESCAPE);
+                frames(1);
+                if (fixOffered && shapesTab)
+                    refactor.runAction(*shapesTab, actions[0]);
+                frames(1);
+                check("Choosing it fixes the code", shapesTab && firstLine.find("#include") == 0 &&
+                                                        shapesTab->editor->buffer().text().find("#include <vector>") == std::string::npos);
+                if (shapesTab) {
+                    shapesTab->editor->focusEditor();
+                    withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+                }
+                bench_.openAt(demo, 0, 0);
+                frames(2);
+                ed->focusEditor();
+
+                // Reformat Code: clang-format's default style
+                ed->setCaret(ed->buffer().length());
+                text("int   messy (  ){return 1;}\n");
+                withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LALT, [&] { key(SDLK_L); });
+                check("Ctrl+Alt+L reformats the file",
+                      waitFor([&] { return !refactor.busy() && now().find("int messy() { return 1; }") != std::string::npos; },
+                              15000));
+                if (now().find("int messy() { return 1; }") == std::string::npos)
+                    std::printf("       text:\n%s\n", now().c_str());
+
+                // Switch Header/Source
+                writeFile(project_ / "src/lsp_demo.h", "struct Point;\nint area(const Point& p);\n");
+                bench_.commands().run("navigate.switchHeaderSource");
+                check("Switch Header/Source opens the header",
+                      waitFor([&] {
+                          const cm::EditorTab* active = bench_.editors().active();
+                          return !refactor.busy() && active && active->path.filename() == "lsp_demo.h";
+                      }, 15000));
+                bench_.commands().run("navigate.switchHeaderSource");
+                waitFor([&] {
+                    const cm::EditorTab* active = bench_.editors().active();
+                    return !refactor.busy() && active && active->path == demo;
+                }, 15000);
             }
             tools.hide("problems");
             frames(1);

@@ -31,6 +31,11 @@ struct LspRange {
     bool operator==(const LspRange&) const = default;
 };
 
+struct LspTextEdit {
+    LspRange range;
+    std::string newText;
+};
+
 struct LspLocation {
     std::string uri;
     LspRange range;
@@ -83,6 +88,13 @@ public:
     void onProgress(std::function<void(const LspProgress&)> handler);
     /** The server's output ended: [expected] when shutdown() asked for it, false when it crashed or quit */
     void onExit(std::function<void(bool expected)> handler);
+    /** What workspace/applyEdit replies: applied, or why not */
+    using ApplyReply = std::function<void(bool applied, const std::string& failureReason)>;
+    /**
+     * The server asks to change files (after a command it ran, like clangd's tweaks). [handler] runs on the reader
+     * thread and must call the reply once, from any thread. Without a handler the answer is "not applied"
+     */
+    void onApplyEdit(std::function<void(const Json& edit, ApplyReply reply)> handler);
 
     using ResultHandler = std::function<void(const Json& result)>;
     /** [error] gets the error object ({code, message}); a server that exits fails every request still waiting */
@@ -156,6 +168,7 @@ private:
     std::function<void(const std::string&)> logHandler_;
     std::function<void(const LspProgress&)> progressHandler_;
     std::function<void(bool)> exitHandler_;
+    std::function<void(const Json&, ApplyReply)> applyEditHandler_;
 };
 
 } // namespace cm

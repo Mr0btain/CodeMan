@@ -8,7 +8,9 @@
 #include "FindInFilesView.hpp"
 #include "Timers.hpp"
 #include "ProjectView.hpp"
+#include "CodeCompletion.hpp"
 #include "CodeInsight.hpp"
+#include "Refactoring.hpp"
 #include "LanguageServers.hpp"
 #include "ProblemsView.hpp"
 #include "QuickOpen.hpp"
@@ -70,6 +72,8 @@ public:
     LanguageServers& languageServers() { return *servers_; }
     ProblemsView& problems() { return *problems_; }
     CodeInsight& insight() { return *insight_; }
+    CodeCompletion& completion() { return *completion_; }
+    Refactoring& refactoring() { return *refactoring_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
     CommandRegistry& commands() { return commands_; }
@@ -154,6 +158,8 @@ private:
     std::unique_ptr<LanguageServers> servers_;
     std::unique_ptr<ProblemsView> problems_;
     std::unique_ptr<CodeInsight> insight_;
+    std::unique_ptr<CodeCompletion> completion_;
+    std::unique_ptr<Refactoring> refactoring_;
     bool serverStatusChanged_ = false;
     // Places to go back and forward to: (file, offset)
     std::vector<std::pair<std::filesystem::path, std::size_t>> navigationBack_, navigationForward_;

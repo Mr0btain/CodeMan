@@ -9,7 +9,9 @@ add_library(codeman-core STATIC
     core/TextFile.cpp
     editor/EditModel.cpp
     ext/Packs.cpp
+    lsp/Completion.cpp
     lsp/LspClient.cpp
+    lsp/WorkspaceEdit.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp
     project/GitIgnore.cpp

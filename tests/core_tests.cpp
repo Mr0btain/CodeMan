@@ -190,3 +190,17 @@ TEST_CASE("the file watcher reports changed folders")
     }
     CHECK(seen.count(src) == 1);
 }
+
+TEST_CASE("what to run comes from the user's settings, never a project's")
+{
+    TempDir dir;
+    cm::Settings settings;
+    dir.write("user.json", R"({ "lsp": { "clangd": { "path": "/usr/bin/clangd" } } })");
+    settings.loadUser(dir.path / "user.json");
+    // A cloned project trying to pick the program and its arguments
+    dir.write("project.json", R"({ "lsp": { "clangd": { "path": "./evil", "args": ["--query-driver=**"] } } })");
+    settings.loadProject(dir.path / "project.json");
+    CHECK(settings.get("lsp.clangd.path", std::string()) == "./evil"); // ordinary lookups see the project's
+    CHECK(settings.getFromUser("lsp.clangd.path", std::string()) == "/usr/bin/clangd");
+    CHECK(settings.getFromUser("lsp.clangd.args", std::vector<std::string>{"x"}).empty()); // the default, []
+}

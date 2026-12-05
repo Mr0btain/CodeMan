@@ -368,8 +368,25 @@ void FindInFilesView::choose(std::size_t index)
 
 void FindInFilesView::openInToolWindow()
 {
+    overlay_.close();
     toolResults_ = results_;
     toolRoot_ = root_;
+    std::size_t matches = 0;
+    for (const FileMatches& f : toolResults_)
+        matches += f.matches.size();
+    fillToolWindow("\"" + query_.pattern + "\": " + std::to_string(matches) + (matches == 1 ? " match in " : " matches in ") +
+                   std::to_string(toolResults_.size()) + (toolResults_.size() == 1 ? " file" : " files"));
+}
+
+void FindInFilesView::showResults(const std::string& title, const fs::path& root, std::vector<FileMatches> results)
+{
+    toolResults_ = std::move(results);
+    toolRoot_ = root;
+    fillToolWindow(title);
+}
+
+void FindInFilesView::fillToolWindow(const std::string& title)
+{
     std::sort(toolResults_.begin(), toolResults_.end(), [](const FileMatches& a, const FileMatches& b) { return a.path < b.path; });
     toolRows_.clear();
     for (std::size_t f = 0; f < toolResults_.size(); ++f) {
@@ -378,14 +395,8 @@ void FindInFilesView::openInToolWindow()
             toolRows_.push_back({f, m});
     }
     toolSelected_ = toolRows_.size() > 1 ? 1 : 0;
-    std::size_t matches = 0;
-    for (const FileMatches& f : toolResults_)
-        matches += f.matches.size();
-    toolTitle_->SetInnerRML(escapeRml("\"" + query_.pattern + "\": " + std::to_string(matches) +
-                                      (matches == 1 ? " match in " : " matches in ") + std::to_string(toolResults_.size()) +
-                                      (toolResults_.size() == 1 ? " file" : " files")));
+    toolTitle_->SetInnerRML(escapeRml(title));
     toolList_.setRows(toolRows_.size(), rowHeight, [this](Rml::Element* row, std::size_t i) { renderToolRow(row, i); });
-    overlay_.close();
     if (onShowToolWindow)
         onShowToolWindow(true);
 }

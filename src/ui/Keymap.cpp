@@ -220,6 +220,13 @@ Keymap Keymap::defaults()
     keymap.bind("view.toggleProblems", "Alt+6");
     // Code insight
     keymap.bind("navigate.declaration", "Mod+B");
+    keymap.bind("code.completion", "Ctrl+Space");
+    keymap.bind("refactor.rename", "Shift+F6");
+    keymap.bind("navigate.findUsages", "Alt+F7");
+    keymap.bind("code.reformat", "Mod+Alt+L");
+    keymap.bind("code.showActions", "Alt+Enter");
+    keymap.bind("navigate.switchHeaderSource", mac ? "Ctrl+Mod+Up" : "Ctrl+Alt+Home");
+    keymap.bind("code.parameterInfo", "Ctrl+Shift+Space");
     keymap.bind("help.quickDocumentation", mac ? "F1" : "Mod+Q");
     keymap.bind("navigate.back", mac ? "Mod+[" : "Ctrl+Alt+Left");
     keymap.bind("navigate.forward", mac ? "Mod+]" : "Ctrl+Alt+Right");

@@ -1,6 +1,6 @@
 # Phase 3: Language framework, and C/C++ intelligence
 
-Status: **two parts are in**.
+Status: **four parts are in**.
 
 - **Part 1:**
   - **Language packs.** They load from the app and from your data folder. CodeMan's own `cpp` and `cmake` packs
@@ -13,11 +13,23 @@ Status: **two parts are in**.
   - Diagnostics show in the editor and in a new Problems window.
   - Hover shows a popup. Go to definition (Ctrl+B, or Ctrl+click) has Back and Forward.
   - The status bar shows each server's state, with Restart.
+- **Part 3: completion and parameter info.**
+  - Completion pops up as you type a name or after `.`, `->` or `::`, and on Ctrl+Space. It filters as you type and
+    shows each item's documentation beside it.
+  - Snippets have tab stops.
+  - Parameter info shows the call's signature with the current parameter marked.
+- **Part 4: changing code.**
+  - Rename (Shift+F6).
+  - Find Usages (Alt+F7), in the Find window.
+  - Reformat Code (Ctrl+Alt+L).
+  - Quick fixes and refactorings on Alt+Enter.
+  - Switch Header/Source.
+  - Edits a server sends back.
 
-Completion and the other LSP features are next.
+Inlay hints, semantic highlighting and the hierarchies are next.
 
-The self-test passes 62 of 62 checks on Linux, in debug and release builds. Six of those checks run against the
-real clangd 21. All the unit tests pass.
+The self-test passes 76 of 76 checks on Linux, in debug and release builds. Twenty of those checks run against
+the real clangd 21. All the unit tests pass.
 
 ![Structure](phase3/structure.png)
 
@@ -26,6 +38,14 @@ real clangd 21. All the unit tests pass.
 ![clangd's hover for a function](phase3/hover.png)
 
 ![Problems](phase3/problems.png)
+
+![Completion after typing "ar"](phase3/completion.png)
+
+![Parameter info after inserting the call](phase3/parameter-info.png)
+
+![Find Usages in the Find window](phase3/usages.png)
+
+![Alt+Enter on an unused include](phase3/actions.png)
 
 ## What's here
 
@@ -40,6 +60,10 @@ real clangd 21. All the unit tests pass.
 | `src/app/LanguageServers` | The servers for the open project: finding and starting them, keeping tabs in sync, diagnostics, restart |
 | `src/app/ProblemsView` | The Problems tool window |
 | `src/app/CodeInsight` | Hover and go to definition |
+| `src/lsp/Completion` | Completion and signature help as data: parsing them, LSP snippets, and filtering and ordering items |
+| `src/lsp/WorkspaceEdit` | Edits from servers as data: WorkspaceEdits, TextEdit lists, code actions, prepareRename |
+| `src/app/Refactoring` | Rename, Find Usages, Reformat Code, context actions, Switch Header/Source, and applying servers' edits |
+| `src/app/CodeCompletion` | The completion and parameter info popups, their keys, and snippet tab stops |
 | `src/ui/Markdown` | The markdown that servers write, turned into RML for the hover popup |
 | `cmake/EmbedText.cmake` | `cm_embed_tree`, which builds the `extensions/` folder into the app |
 
@@ -127,7 +151,8 @@ real clangd 21. All the unit tests pass.
 
   The `cpp` pack names clangd, with `--background-index --header-insertion=never`.
 - **Settings.** `lsp.<id>.enabled`, `lsp.<id>.path` and `lsp.<id>.args` turn a server off, pick its program, or
-  add arguments.
+  add arguments. The path and the arguments are read from your user settings only. A project's
+  `.codeman/settings.json` comes with whatever you cloned, and opening a project mustn't run a program it names.
 - **Starting.** A server starts when the first file it serves opens in a project. If it can't be found, a
   notification says how to install it, and the status bar says "clangd: not found".
 - **Sync.**
@@ -159,6 +184,73 @@ real clangd 21. All the unit tests pass.
 - **Shortcut change.** On Windows and Linux, Ctrl+Q is now Quick Documentation, as in IntelliJ, and Quit has no
   shortcut. macOS keeps Cmd+Q for Quit.
 
+## Completion and parameter info (part 3)
+
+- **When it pops up.**
+  - When you type the first letter of a name.
+  - After one of the server's trigger characters. For clangd those are `.`, `->`, `::`, `<`, `"` and `/`; clangd
+    answers nothing for the ones that aren't really a member access or an include.
+  - On Ctrl+Space (Basic Completion), with or without a name typed.
+- **Filtering.** The popup filters as you type, with the fuzzy matching Go to File uses. Names that start exactly
+  as typed come first, deprecated ones last; ties keep the server's order. When the server says its list was
+  incomplete, typing more asks again. Moving the caret out of the name, or typing something that can't be part of
+  one, closes it.
+- **Keys.**
+  - Up and Down choose, wrapping around. Page Up and Page Down jump.
+  - Enter inserts. Tab inserts and replaces the rest of the name after the caret, as in IntelliJ.
+  - Escape closes. A click on a row inserts it.
+
+  The popup is a plain element, so the editor keeps focus. Its keys are taken before the editor sees them.
+- **Inserting.**
+  - The server's text edit is used when it gives one, stretched over whatever was typed since it answered.
+  - Extra edits (an `#include`) go in with it, as one undo step.
+- **Snippets.**
+  - Snippet items, such as `area(${1:const Point &p})`, insert with their first placeholder selected.
+  - Tab goes to the next placeholder, and the end ($0) is last.
+  - The placeholders move with your edits. The session ends at the last one, on Escape, or when the caret leaves
+    the inserted text.
+  - Choices insert their first option. Variables are empty.
+- **Documentation.** The chosen item's documentation shows beside the list. Items that come without it are
+  resolved (`completionItem/resolve`) when chosen.
+- **Parameter info.**
+  - It shows after `(` or `,`, after inserting a call, and on Ctrl+Shift+Space.
+  - It sits above the line, so completion below doesn't cover it.
+  - The current parameter is bold. With overloads it shows `1/3`.
+  - It follows the caret through the call and closes when the server says you've left it, or on Escape.
+- **Shortcuts.** Ctrl+Space and Ctrl+Shift+Space on every platform. IntelliJ's Ctrl+P for parameter info is Go to
+  File in CodeMan, as in VS Code.
+
+## Changing code (part 4)
+
+- **Applying a server's edits.** Every feature here ends in an edit from the server: a WorkspaceEdit or a TextEdit
+  list.
+  - Open files change in their editor, one undo step per file, and are left for you to save.
+  - Files that aren't open are changed on disk, keeping their encoding and byte order mark.
+  - Everything is checked first: a read-only tab, an unreadable file, or a request to create, rename or delete a
+    file refuses the whole edit, so nothing is half done.
+  - Edits that overlap are dropped. Inserts at the same place keep the server's order.
+  - The same code answers `workspace/applyEdit`, which servers send after running a command (clangd's tweaks). The
+    reply waits until the edit is applied.
+- **Rename (Shift+F6).**
+  - The server's `prepareRename` says whether it can be renamed and what it's called now.
+  - A dialog asks for the new name, which must be an identifier.
+  - The status bar reports how many places in how many files changed.
+- **Find Usages (Alt+F7).** The references, the declaration included, open in the Find tool window under
+  "Usages of area: 3 usages in 1 file", grouped by file, with each line and the name highlighted. Enter or a
+  click goes to one.
+- **Reformat Code (Ctrl+Alt+L, Cmd+Alt+L).**
+  - It formats the file, or the selection when there is one, using the tab size and spaces setting.
+  - clangd uses the project's `.clang-format`, or LLVM style without one.
+  - If you type while the server works, the answer is thrown away instead of being applied to the wrong text.
+- **Show Context Actions (Alt+Enter).**
+  - CodeMan sends the problems on the selected lines with the request, so the server can offer their fixes.
+  - Quick fixes come first, the preferred one at the top, then refactorings. Disabled ones show why.
+  - Choosing one applies its edit, then runs its command.
+  - Actions that come without either are resolved first (`codeAction/resolve`).
+- **Switch Header/Source (Ctrl+Alt+Home; Ctrl+Cmd+Up on macOS).** clangd's `textDocument/switchSourceHeader`.
+  Without a server, or if it doesn't know, CodeMan looks for a file with the same name and the other kind of
+  extension beside it.
+
 ## Performance
 
 These numbers come from the 1,000,000-line benchmark (`codeman --bench`), on a release build on Linux arm64:
@@ -179,7 +271,7 @@ A first version cost 45 ms there, and lost a lot more after each edit. Measured 
 Both ran on the UI thread after every reparse. They now run on the parse thread, with the tree they belong to. A
 result whose text has changed since is dropped, and the next parse brings a new one.
 
-## Self-test (62 of 62 pass)
+## Self-test (76 of 76 pass)
 
 The Phase 2.5 checks pass. These checks are new:
 
@@ -201,6 +293,18 @@ The Phase 2.5 checks pass. These checks are new:
   - Ctrl+B goes to the function's definition, and Ctrl+Alt+Left comes back.
   - Typing a fix clears the error, which shows the incremental change reached clangd intact.
   - Restart Language Server brings clangd back up with the file open again.
+  - Typing `ar` pops up clangd's completions, with `area` first.
+  - Enter inserts `area(const Point &p)` with the parameter selected.
+  - Parameter info shows `area([const Point &p]) -> int`.
+  - Typing over the parameter and pressing Tab leaves `area(p)`.
+  - After `p.`, the members are offered.
+  - Escape closes completion.
+  - Parameter info closes outside the call.
+  - Alt+F7 on `area` lists its definition and two calls in the Find window.
+  - Renaming it changes all three, and one Ctrl+Z undoes that.
+  - Alt+Enter on `shapes.cpp`'s unused `#include <vector>` offers clangd's fix first. Choosing it removes the line.
+  - Ctrl+Alt+L turns `int   messy (  ){return 1;}` into `int messy() { return 1; }`.
+  - Switch Header/Source opens `lsp_demo.h`.
 
 There are new unit tests (`tests/pack_tests.cpp`) for:
 
@@ -217,7 +321,16 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
   - a server that crashes, which fails the requests still waiting;
 - file URIs both ways;
 - language servers from packs, including picking the newest of several versioned install folders;
-- hover markdown to RML.
+- hover markdown to RML, including odd input a server could send;
+- LSP snippets: tab stops, nested placeholders, choices, variables, escapes and broken snippets;
+- completion lists: parsing, dropping malformed items, filtering and ordering, and resolve;
+- signature help, with parameters as substrings or as offsets;
+- language server programs and arguments taken from user settings only;
+- workspace edits from `changes` and `documentChanges`, refusing file operations;
+- LSP edits as sorted byte edits, with same-place inserts in order and overlaps dropped;
+- code actions ordered with quick fixes and preferred ones first, bare Commands, disabled actions;
+- prepareRename's three answers, and what counts as a name;
+- a server's `workspace/applyEdit`, refused without a handler and answered from another thread with one.
 
 ## Findings
 
@@ -240,16 +353,24 @@ There are new unit tests (`tests/pack_tests.cpp`) for:
    first version of the self-test hovered there and failed, though CodeMan was sending the right request.
 6. **Ctrl+Q was taken.** It was Quit on every platform. It's Quick Documentation on Windows and Linux now, as in
    IntelliJ.
+7. **A project mustn't pick the program a language server runs.** `lsp.<id>.path` and `lsp.<id>.args` were read
+   like any setting, so a cloned project's `.codeman/settings.json` could name a program to run when the project
+   opened. They're read from user settings only now (`Settings::getFromUser`).
+8. **A server's JSON can have the wrong types.** nlohmann::json throws when a field is the wrong type. On the reader
+   thread that would end the app. Messages are now handled inside a try. Completion and signature parsing drop what
+   they can't read, and a heading of only `#` no longer throws in the markdown converter.
+9. **clangd's typo fixes are rare.** The first fix the self-test tried was "did you mean area?" for `aera(p)`.
+   clangd reported `Use of undeclared identifier 'aera'` with no suggestion, so there was no fix to offer. The
+   self-test uses the unused-include fix instead, which clangd always offers.
 
 ## Still to do in Phase 3
 
 - **tree-sitter indentation:** `indents` queries for Enter and reformatting lines.
 - **More LSP features:**
-  - completion with snippets and resolve, which needs a popup that leaves the keyboard with the editor;
-  - signature help;
-  - go to declaration and type, and find usages;
-  - rename and code actions, which need `workspace/applyEdit`;
-  - formatting and inlay hints;
+  - completion extras: postfix and smart completion, and committing on characters like `(`;
+  - go to declaration, type and implementation;
+  - inlay hints;
+  - renaming files from a rename, and code actions that create files;
   - semantic tokens over tree-sitter's colors;
   - call and type hierarchies;
   - switching between header and source;

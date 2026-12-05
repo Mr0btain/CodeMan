@@ -6,6 +6,8 @@
 //   slow         never answered, so it can be cancelled ($/cancelRequest answers it with RequestCancelled)
 //   crash        exits at once, without a reply
 //   didOpen      also reports progress: begin, then end
+//   workspace/executeCommand
+//                asks the client to apply an edit (workspace/applyEdit), then answers with the client's reply
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
@@ -92,8 +94,13 @@ int main()
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     Json message;
+    Json commandId; // the executeCommand waiting for the client's applyEdit reply
     while (readMessage(message)) {
         const std::string method = message.value("method", "");
+        if (method.empty() && message.value("id", Json()) == Json("apply-1")) {
+            send({{"jsonrpc", "2.0"}, {"id", commandId}, {"result", message.value("result", Json())}});
+            continue;
+        }
         const Json params = message.value("params", Json::object());
         if (method == "initialize") {
             send({{"jsonrpc", "2.0"},
@@ -141,6 +148,12 @@ int main()
             send({{"jsonrpc", "2.0"},
                   {"id", message["id"]},
                   {"result", Json::array({{{"targetUri", params["textDocument"]["uri"]}, {"targetRange", range}, {"targetSelectionRange", range}}})}});
+        } else if (method == "workspace/executeCommand") {
+            commandId = message["id"];
+            send({{"jsonrpc", "2.0"},
+                  {"id", "apply-1"},
+                  {"method", "workspace/applyEdit"},
+                  {"params", {{"label", params.value("command", "")}, {"edit", {{"changes", Json::object()}}}}}});
         } else if (method == "slow") {
             // answered only when cancelled
         } else if (method == "$/cancelRequest") {

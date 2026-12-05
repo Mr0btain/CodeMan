@@ -136,7 +136,10 @@ std::string markdownToRml(const std::string& markdown)
             rml += "<div class=\"cm-hover-rule\"/>";
         } else if (trimmed[0] == '#') {
             endParagraph();
-            rml += "<div class=\"cm-hover-title tm-label\">" + inlineMarkdown(trimmed.substr(trimmed.find_first_not_of("# "))) + "</div>";
+            // "###" alone is a heading with no text: nothing to show
+            const std::size_t text = trimmed.find_first_not_of("# ");
+            if (text != std::string::npos)
+                rml += "<div class=\"cm-hover-title tm-label\">" + inlineMarkdown(trimmed.substr(text)) + "</div>";
         } else if (trimmed.rfind("- ", 0) == 0 || trimmed.rfind("* ", 0) == 0) {
             endParagraph();
             rml += "<div class=\"cm-hover-text\">• " + inlineMarkdown(trimmed.substr(2)) + "</div>";

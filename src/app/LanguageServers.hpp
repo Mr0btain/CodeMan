@@ -77,6 +77,8 @@ public:
     std::function<void(const std::filesystem::path& file)> onDiagnostics;
     /** A server's state or progress changed */
     std::function<void()> onStatus;
+    /** A server asks to change files (workspace/applyEdit); call [reply] once it's done. [utf8] is its encoding */
+    std::function<void(const nlohmann::json& edit, bool utf8, LspClient::ApplyReply reply)> onApplyEdit;
     /** Something to tell the user */
     std::function<void(const std::string&)> onMessage;
 

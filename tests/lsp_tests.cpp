@@ -204,9 +204,48 @@ TEST_CASE("hover markdown becomes popup RML")
     CHECK(rml.rfind("</div>") == rml.size() - 6);
     CHECK(cm::markdownToRml("a \\_b\\_ **c** <d>") == "<div class=\"cm-hover-text\">a _b_ <span class=\"cm-hover-bold\">c</span> &lt;d&gt;</div>");
 
+    // Odd input a server could send doesn't throw
+    CHECK_NOTHROW(cm::markdownToRml("###\n#\n# \n`\n**\n```"));
+    CHECK(cm::markdownToRml("###") == "");
+
     using Json = nlohmann::json;
     CHECK(cm::lspMarkupToMarkdown(Json{{"kind", "markdown"}, {"value", "x"}}) == "x");
     CHECK(cm::lspMarkupToMarkdown(Json("plain")) == "plain");
     CHECK(cm::lspMarkupToMarkdown(Json::array({Json{{"language", "cpp"}, {"value", "int x"}}, "doc"})) ==
           "```cpp\nint x\n```\n\n---\n\ndoc");
+}
+
+TEST_CASE("a server's workspace/applyEdit is answered when the app has applied it")
+{
+    FakeServer server;
+    std::mutex mutex;
+    std::condition_variable done;
+    nlohmann::json reply;
+    bool answered = false;
+    auto run = [&] {
+        answered = false;
+        server.client->request("workspace/executeCommand", {{"command", "fix"}}, [&](const nlohmann::json& result) {
+            std::lock_guard lock(mutex);
+            reply = result;
+            answered = true;
+            done.notify_all();
+        });
+        std::unique_lock lock(mutex);
+        return done.wait_for(lock, std::chrono::seconds(5), [&] { return answered; });
+    };
+    // Nothing applies edits yet: refused
+    REQUIRE(run());
+    CHECK(reply.value("applied", true) == false);
+
+    // The handler gets the edit and replies later, from another thread
+    nlohmann::json seen;
+    std::thread later;
+    server.client->onApplyEdit([&](const nlohmann::json& edit, cm::LspClient::ApplyReply answer) {
+        seen = edit;
+        later = std::thread([answer] { answer(true, ""); });
+    });
+    REQUIRE(run());
+    later.join();
+    CHECK(reply.value("applied", false) == true);
+    CHECK(seen.contains("changes"));
 }
