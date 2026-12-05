@@ -130,3 +130,65 @@ TEST_CASE("a snapshot keeps its text while the buffer changes")
     CHECK(read == "one more\ntwo\n");
     CHECK(buffer.text(0, 9) == "more\ntwo\n");
 }
+
+TEST_CASE("thousands of scattered edits keep the tree's sums right")
+{
+    std::mt19937 random(99);
+    std::string text;
+    for (int i = 0; i < 2000; ++i)
+        text += "line " + std::to_string(i) + (i % 7 ? "\n" : "\r\n");
+    TextBuffer buffer(text);
+    for (int i = 0; i < 5000; ++i) {
+        const std::size_t at = random() % (text.size() + 1);
+        switch (random() % 4) {
+        case 0: {
+            const std::size_t count = std::min<std::size_t>(random() % 8, text.size() - at);
+            buffer.erase(at, count);
+            text.erase(at, count);
+            break;
+        }
+        case 1: {
+            const std::size_t count = std::min<std::size_t>(random() % 10, text.size() - at);
+            const std::string with = std::string(random() % 3, 'a') + (random() % 2 ? "\n" : "");
+            buffer.replace(at, count, with);
+            text.replace(at, count, with);
+            break;
+        }
+        default: {
+            const std::string piece = random() % 5 ? "x" : "a\nb\n";
+            buffer.insert(at, piece);
+            text.insert(at, piece);
+        }
+        }
+    }
+    CHECK(buffer.pieceCount() > 1000);
+    checkLines(buffer, text);
+    for (std::size_t i = 0; i < text.size(); i += 17)
+        CHECK(buffer.at(i) == text[i]);
+}
+
+TEST_CASE("a paste bigger than a block gets a block of its own and is indexed")
+{
+    TextBuffer buffer("start\nend");
+    std::string paste;
+    for (int i = 0; i < 20000; ++i)
+        paste += "pasted " + std::to_string(i) + "\n";
+    buffer.insert(6, paste);
+    std::string text = "start\n" + paste + "end";
+    checkLines(buffer, text);
+    buffer.insert(10, "typed");
+    text.insert(10, "typed");
+    CHECK(buffer.lineText(1) == "pasttypeded 0");
+    CHECK(buffer.lineStart(20001) == text.size() - 3);
+}
+
+TEST_CASE("snapshots share the tree and read every line")
+{
+    TextBuffer buffer("a\nb\nc\n");
+    const cm::TextSnapshot before = buffer.snapshot();
+    buffer.replace(2, 1, "BEE");
+    CHECK(before.lineText(1) == "b");
+    CHECK(before.lineCount() == 4);
+    CHECK(buffer.lineText(1) == "BEE");
+    CHECK(buffer.version() != before.version());
+}

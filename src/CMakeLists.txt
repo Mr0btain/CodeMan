@@ -6,6 +6,7 @@ add_library(codeman-core STATIC
     core/Settings.cpp
     core/TextBuffer.cpp
     core/TextFile.cpp
+    editor/EditModel.cpp
     lsp/LspClient.cpp
     project/FileTree.cpp
     project/Session.cpp
