@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <vector>
 
 namespace cm {
 
@@ -39,7 +40,29 @@ bool matchSet(std::string_view pattern, std::size_t& p, char c, bool& matched)
     return true;
 }
 
-bool globAt(std::string_view pattern, std::size_t p, std::string_view text, std::size_t t)
+/**
+ * Matching with failures remembered by (pattern position, text position), so a pattern full of wildcards costs
+ * O(pattern x text) at most instead of backtracking without end: .gitignore files come with the repository
+ */
+struct Glob {
+    std::string_view pattern;
+    std::string_view text;
+    std::vector<bool> failed; // (pattern.size() + 1) * (text.size() + 1)
+
+    bool at(std::size_t p, std::size_t t)
+    {
+        const std::size_t key = p * (text.size() + 1) + t;
+        if (failed[key])
+            return false;
+        if (match(p, t))
+            return true;
+        failed[key] = true;
+        return false;
+    }
+    bool match(std::size_t p, std::size_t t);
+};
+
+bool Glob::match(std::size_t p, std::size_t t)
 {
     while (p < pattern.size()) {
         const char c = pattern[p];
@@ -53,12 +76,12 @@ bool globAt(std::string_view pattern, std::size_t p, std::string_view text, std:
                 if (next >= pattern.size())
                     return true;
                 for (std::size_t k = t; k <= text.size(); ++k)
-                    if ((k == t || text[k - 1] == '/') && globAt(pattern, next, text, k))
+                    if ((k == t || text[k - 1] == '/') && at(next, k))
                         return true;
                 return false;
             }
             for (std::size_t k = t; k <= text.size(); ++k) {
-                if (globAt(pattern, p + 1, text, k))
+                if (at(p + 1, k))
                     return true;
                 if (k < text.size() && text[k] == '/')
                     return false;
@@ -102,7 +125,14 @@ bool globAt(std::string_view pattern, std::size_t p, std::string_view text, std:
 
 } // namespace
 
-bool gitGlobMatch(std::string_view pattern, std::string_view text) { return globAt(pattern, 0, text, 0); }
+bool gitGlobMatch(std::string_view pattern, std::string_view text)
+{
+    // Paths and patterns past these lengths aren't real; don't spend memory on them
+    if (pattern.size() > 1024 || text.size() > 8192)
+        return false;
+    Glob glob{pattern, text, std::vector<bool>((pattern.size() + 1) * (text.size() + 1), false)};
+    return glob.at(0, 0);
+}
 
 void GitIgnore::add(std::string_view text, std::string_view base)
 {

@@ -105,3 +105,11 @@ TEST_CASE("find in files skips ignored and excluded paths and searches open edit
         CHECK((name == "a.cpp" || name == "b.h" || name == "c.txt"));
     }
 }
+
+TEST_CASE("a pattern full of wildcards can't take forever")
+{
+    const std::string pattern = "*a*a*a*a*a*a*a*a*a*a*a*a*a*a*a*b";
+    const std::string text(2000, 'a');
+    CHECK_FALSE(cm::gitGlobMatch(pattern, text));
+    CHECK_FALSE(cm::gitGlobMatch("**/**/**/**/**/**/**/x", std::string(1000, 'a') + "/y"));
+}
