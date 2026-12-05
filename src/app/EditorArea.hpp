@@ -120,6 +120,8 @@ public:
     std::function<void(const std::filesystem::path&)> onSaved;
     /** Every editor's keydowns go here first; true when a command ran */
     std::function<bool(Rml::Event&)> onShortcut;
+    /** A tab's syntax tree was brought up to date (for the Structure window) */
+    std::function<void(EditorTab&)> onSyntaxUpdated;
     /** A file edited here changed on disk too */
     std::function<void(EditorTab&)> onConflict;
     /** Hint text for the empty editor area (the shortcuts), one line each */

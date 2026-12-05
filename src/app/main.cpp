@@ -324,6 +324,90 @@ public:
         bench_.settings().set("workbench.compact", false);
         frames(1);
 
+        // Phase 3: language packs, folding and the Structure window
+        writeFile(project_ / "src/shapes.cpp", "#include <vector>\n"                // 0
+                                               "namespace shapes {\n"              // 1
+                                               "struct Point {\n"                  // 2
+                                               "    int x = 0;\n"                  // 3
+                                               "    int y = 0;\n"                  // 4
+                                               "};\n"                              // 5
+                                               "double area(const Point& p)\n"     // 6
+                                               "{\n"                               // 7
+                                               "    double a = p.x;\n"             // 8
+                                               "    a *= p.y;\n"                   // 9
+                                               "    return a;\n"                   // 10
+                                               "}\n"                               // 11
+                                               "} // namespace shapes\n");         // 12
+        bench_.openAt(project_ / "src/shapes.cpp", 0, 0);
+        frames(2);
+        tab = bench_.editors().active();
+        cm::EditorElement* shapes = tab ? tab->editor : nullptr;
+        const bool parsed = shapes && waitFor([&] { return !shapes->foldRegions().empty(); }, 3000);
+        check("A C++ file gets fold regions from the cpp pack", parsed && tab->language == "C++");
+        if (shapes) {
+            const std::size_t before = shapes->rowCount();
+            shapes->setCaret(tab->editor->buffer().lineStart(9));
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_MINUS); });
+            frames(1);
+            check("Ctrl+- collapses the block around the caret",
+                  shapes->collapsedFolds().size() == 1 && shapes->collapsedFolds()[0] == cm::FoldRange{7, 11} &&
+                      shapes->rowCount() == before - 3 && shapes->caretLine() == 7);
+            snap("folded.png");
+            text("x");
+            frames(1);
+            check("Typing on a collapsed region's first line keeps it collapsed", shapes->collapsedFolds().size() == 1);
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_Z); });
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_EQUALS); });
+            frames(1);
+            check("Ctrl+= expands it", shapes->collapsedFolds().empty() && shapes->rowCount() == before);
+            withModifier(SDL_KMOD_LCTRL | SDL_KMOD_LSHIFT, [&] { key(SDLK_MINUS); });
+            frames(1);
+            check("Collapse All folds every region", shapes->collapsedFolds().size() == shapes->foldRegions().size() &&
+                                                         shapes->rowCount() < before);
+            shapes->setCaret(tab->editor->buffer().lineStart(4));
+            frames(1);
+            check("Moving the caret into a collapsed region opens it", !shapes->lineHidden(4));
+            shapes->expandAll();
+            frames(1);
+        }
+
+        // Structure: Alt+7
+        withModifier(SDL_KMOD_LALT, [&] { key(SDLK_7); });
+        frames(2);
+        cm::StructureView& structure = bench_.structure();
+        std::string outline;
+        for (const cm::OutlineItem& item : structure.items())
+            outline += item.name + "/" + std::to_string(item.depth) + " ";
+        check("Alt+7 shows the file's structure", tools.visible("structure") && visible("left-panel") &&
+                                                      outline == "shapes/0 Point/1 x/2 y/2 area/1 ");
+        if (outline != "shapes/0 Point/1 x/2 y/2 area/1 ")
+            std::printf("       outline: %s\n", outline.c_str());
+        Rml::Element* list = document_->GetElementById("structure");
+        if (list && list->GetNumChildren() >= 5 && shapes) {
+            click(list->GetChild(4)); // area
+            frames(2);
+            check("Clicking an item goes to it", shapes->caretLine() == 6 && structure.selected() == 4);
+            shapes->setCaret(tab->editor->buffer().lineStart(3) + 6);
+            frames(2);
+            check("The item at the caret is selected", structure.selected() == 2);
+        } else {
+            check("Clicking an item goes to it", false);
+            check("The item at the caret is selected", false);
+        }
+        snap("structure.png");
+
+        // CMake
+        writeFile(project_ / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.25)\nproject(demo CXX)\n"
+                                               "add_executable(demo src/main.cpp)\n");
+        bench_.openAt(project_ / "CMakeLists.txt", 0, 0);
+        frames(2);
+        tab = bench_.editors().active();
+        waitFor([&] { return structure.itemCount() == 2; }, 3000);
+        check("CMakeLists.txt is CMake, with its targets in Structure",
+              tab && tab->language == "CMake" && tab->editor->syntax() && structure.itemCount() == 2);
+        tools.hide("structure");
+        frames(1);
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);
@@ -623,6 +707,15 @@ int main(int argc, char** argv)
         return 1;
     Rml::Debugger::Initialise(app->context());
     cm::EditorElement::registerElement();
+    // RmlUi's SDL backend has no key for "=" (only SDLK_PLUS, which no US keyboard sends), so Ctrl+= wouldn't reach
+    // the keymap. SDL runs this filter on each event before queueing it, and queues the event as the filter leaves it
+    SDL_SetEventFilter(
+        [](void*, SDL_Event* event) {
+            if ((event->type == SDL_EVENT_KEY_DOWN || event->type == SDL_EVENT_KEY_UP) && event->key.key == SDLK_EQUALS)
+                event->key.key = SDLK_PLUS;
+            return true;
+        },
+        nullptr);
 
     Rml::ElementDocument* document = app->loadDocument("codeman://workbench.rml");
     if (!document)

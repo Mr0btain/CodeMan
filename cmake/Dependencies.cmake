@@ -20,7 +20,13 @@ FetchContent_Declare(treesitter_cpp
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR do-not-build
 )
-FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp)
+FetchContent_Declare(treesitter_cmake
+    GIT_REPOSITORY https://github.com/uyha/tree-sitter-cmake.git
+    GIT_TAG v0.7.6
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake)
 
 add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
 target_include_directories(cm_treesitter SYSTEM
@@ -44,10 +50,18 @@ else()
     target_compile_options(cm_grammar_cpp PRIVATE -O2 -w)
 endif()
 
-# The highlight queries: C's, then C++'s on top (the C++ grammar builds on C's)
-set(CM_CPP_HIGHLIGHTS
-    "${treesitter_c_SOURCE_DIR}/queries/highlights.scm"
-    "${treesitter_cpp_SOURCE_DIR}/queries/highlights.scm")
+# The CMake grammar, for the cmake pack
+add_library(cm_grammar_cmake STATIC
+    "${treesitter_cmake_SOURCE_DIR}/src/parser.c"
+    "${treesitter_cmake_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_cmake PRIVATE "${treesitter_cmake_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_cmake PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_cmake PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_cmake PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_cmake PRIVATE -O2 -w)
+endif()
 
 # --- nlohmann/json: JSON-RPC for LSP and DAP ---
 FetchContent_Declare(json

@@ -214,6 +214,12 @@ Keymap Keymap::defaults()
     // View
     keymap.bind("view.toggleProject", "Alt+1");
     keymap.bind("view.toggleFind", "Alt+3");
+    keymap.bind("view.toggleStructure", "Alt+7");
+    // Folding
+    keymap.bind("editor.collapse", "Mod+-");
+    keymap.bind("editor.expand", "Mod+=");
+    keymap.bind("editor.collapseAll", "Mod+Shift+-");
+    keymap.bind("editor.expandAll", "Mod+Shift+=");
     keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;

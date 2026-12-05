@@ -1,0 +1,24 @@
+{
+    "id": "cpp",
+    "name": "C and C++",
+    "version": "0.1.0",
+    "description": "C and C++: highlighting, folding and structure through tree-sitter. clangd comes in a later version.",
+    "languages": [
+        {
+            "id": "cpp",
+            "name": "C++",
+            "extensions": [".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".inl", ".ipp",
+                           ".tpp", ".ixx", ".cppm", ".ino", ".cu", ".cuh", ".m", ".mm"],
+            "grammar": "builtin:cpp",
+            "queries": {
+                "highlights": ["queries/highlights-c.scm", "queries/highlights-cpp.scm"],
+                "folds": ["queries/folds.scm"],
+                "outline": ["queries/outline.scm"]
+            },
+            "lineComment": "//",
+            "blockComment": ["/*", "*/"],
+            "brackets": "()[]{}",
+            "quotes": "\"'"
+        }
+    ]
+}

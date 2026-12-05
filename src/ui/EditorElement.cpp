@@ -208,6 +208,8 @@ EditorElement::~EditorElement()
 
 void EditorElement::setText(std::string text)
 {
+    foldRegions_.clear();
+    collapsed_.clear();
     model_.setText(std::move(text));
     scrollY_ = scrollX_ = 0;
     widestSeen_ = 0;
@@ -309,18 +311,26 @@ void EditorElement::changed(const TextChange& change)
         syntax_->edit(syntaxEdit_, model_.buffer());
     lines_.clear();
     bracketVersion_ = std::uint64_t(-1);
-    if (wrap_) {
-        const std::size_t line = model_.buffer().lineOf(change.offset);
-        const std::size_t removed = std::size_t(std::count(change.removed.begin(), change.removed.end(), '\n'));
-        const std::size_t inserted = std::size_t(std::count(change.inserted.begin(), change.inserted.end(), '\n'));
+    const std::size_t changeLine = model_.buffer().lineOf(change.offset);
+    const std::size_t removedLines = std::size_t(std::count(change.removed.begin(), change.removed.end(), '\n'));
+    const std::size_t insertedLines = std::size_t(std::count(change.inserted.begin(), change.inserted.end(), '\n'));
+    const bool opened = shiftFolds(changeLine, removedLines, insertedLines);
+    if (opened) {
+        relayoutFolds();
+    } else if (wrap_) {
+        const std::size_t line = changeLine;
+        const std::size_t removed = removedLines;
+        const std::size_t inserted = insertedLines;
         rows_.replaceLines(line, removed, inserted);
         // Cached wraps after the change are keyed by old line numbers
         for (auto it = wrapCache_.begin(); it != wrapCache_.end();)
             it = it->first >= line ? wrapCache_.erase(it) : std::next(it);
         for (std::size_t l = line; l <= line + inserted && l < model_.buffer().lineCount(); ++l)
             rewrapLine(l);
+        applyFolds();
     } else {
         rows_.reset(model_.buffer().lineCount());
+        applyFolds();
     }
     if (changeHandler_)
         changeHandler_();
@@ -403,6 +413,7 @@ void EditorElement::select(std::size_t from, std::size_t to)
 void EditorElement::caretMoved(bool moveInputArea)
 {
     caretBlinkStart_ = Clock::now();
+    revealCarets();
     // Keeps the IME's candidate window next to the caret. Not while the IME itself is editing: ActivateKeyboard
     // restarts text input, and IBus answers that by cancelling the composition
     Rml::Rectanglef box;
@@ -478,7 +489,7 @@ void EditorElement::revealCaret(bool center)
     ensureCaretVisible();
 }
 
-std::size_t EditorElement::rowCount() const { return wrap_ ? rows_.totalRows() : buffer().lineCount(); }
+std::size_t EditorElement::rowCount() const { return mapped() ? std::max<std::size_t>(1, rows_.totalRows()) : buffer().lineCount(); }
 
 float EditorElement::contentHeight() const { return float(rowCount()) * lineHeight_; }
 
@@ -534,8 +545,10 @@ void EditorElement::rewrap()
     wrapCache_.clear();
     const std::size_t lines = buffer().lineCount();
     rows_.reset(lines);
-    if (!wrap_)
+    if (!wrap_) {
+        applyFolds();
         return;
+    }
     const float width = textWidth();
     wrapWidth_ = width > 0 && cellWidth_ > 0 ? std::size_t(std::max(8.f, std::floor(width / cellWidth_) - 1)) : 80;
     // Only lines longer than a row can wrap; measure the rest by bytes first
@@ -546,11 +559,203 @@ void EditorElement::rewrap()
             continue;
         rows_.setRows(line, wrapOf(line).rows());
     }
+    applyFolds();
+}
+
+// --- Folding ---
+
+namespace {
+
+bool byStart(const FoldRange& a, const FoldRange& b)
+{
+    return a.startLine != b.startLine ? a.startLine < b.startLine : a.endLine > b.endLine;
+}
+
+} // namespace
+
+void EditorElement::applyFolds()
+{
+    for (const FoldRange& f : collapsed_)
+        for (std::size_t line = f.startLine + 1; line < f.endLine && line < rows_.lineCount(); ++line)
+            rows_.setRows(line, 0);
+}
+
+void EditorElement::relayoutFolds()
+{
+    rewrap();
+    lines_.clear();
+    scrollTo(scrollY_);
+}
+
+void EditorElement::setFoldRegions(std::vector<FoldRange> regions)
+{
+    std::sort(regions.begin(), regions.end(), byStart);
+    foldRegions_ = std::move(regions);
+    // Collapsed regions stay collapsed if a region still starts on their line
+    std::vector<FoldRange> kept;
+    for (const FoldRange& f : collapsed_) {
+        auto it = std::lower_bound(foldRegions_.begin(), foldRegions_.end(), FoldRange{f.startLine, SIZE_MAX}, byStart);
+        if (it != foldRegions_.end() && it->startLine == f.startLine)
+            kept.push_back(*it);
+    }
+    if (kept != collapsed_) {
+        collapsed_ = std::move(kept);
+        relayoutFolds();
+    }
+}
+
+bool EditorElement::shiftFolds(std::size_t line, std::size_t removed, std::size_t inserted)
+{
+    const long long delta = (long long)inserted - (long long)removed;
+    auto shift = [&](std::vector<FoldRange>& ranges, bool collapsed) {
+        bool opened = false;
+        std::vector<FoldRange> out;
+        for (FoldRange f : ranges) {
+            if (f.endLine < line) {
+                out.push_back(f);
+            } else if (f.startLine > line + removed) {
+                f.startLine = std::size_t((long long)f.startLine + delta);
+                f.endLine = std::size_t((long long)f.endLine + delta);
+                out.push_back(f);
+            } else if (removed == 0 && inserted == 0 && (line == f.startLine || line == f.endLine)) {
+                out.push_back(f); // typing on a line that stays visible
+            } else if (!collapsed && f.startLine <= line && f.endLine >= line + removed) {
+                // An open region around the edit grows or shrinks with it, until the parse catches up
+                const long long end = (long long)f.endLine + delta;
+                if (end >= (long long)f.startLine + 2) {
+                    f.endLine = std::size_t(end);
+                    out.push_back(f);
+                }
+            } else if (collapsed) {
+                opened = true; // the edit reaches into what it hides
+            }
+        }
+        ranges = std::move(out);
+        return opened;
+    };
+    shift(foldRegions_, false);
+    if (collapsed_.empty())
+        return false;
+    return shift(collapsed_, true);
+}
+
+void EditorElement::revealCarets()
+{
+    if (collapsed_.empty())
+        return;
+    const TextBuffer& b = buffer();
+    bool opened = false;
+    for (const Selection& s : model_.selections()) {
+        const std::size_t line = b.lineOf(s.caret);
+        for (auto it = collapsed_.begin(); it != collapsed_.end();)
+            if (it->startLine < line && line < it->endLine) {
+                it = collapsed_.erase(it);
+                opened = true;
+            } else {
+                ++it;
+            }
+    }
+    if (opened)
+        relayoutFolds();
+}
+
+namespace {
+
+/** Carets inside [f]'s hidden lines go to the end of its first line, so collapsing doesn't open it again */
+void moveCaretsOut(EditModel& model, const FoldRange& f)
+{
+    const TextBuffer& b = model.buffer();
+    std::vector<Selection> moved = model.selections();
+    bool changed = false;
+    for (Selection& s : moved) {
+        const std::size_t line = b.lineOf(s.caret);
+        if (f.startLine < line && line < f.endLine) {
+            s = Selection::at(b.lineEnd(f.startLine));
+            changed = true;
+        }
+    }
+    if (changed)
+        model.setSelections(std::move(moved), model.primaryIndex());
+}
+
+} // namespace
+
+bool EditorElement::collapseAt(std::size_t line)
+{
+    // The innermost open region holding the line
+    const FoldRange* best = nullptr;
+    for (const FoldRange& f : foldRegions_)
+        if (f.startLine <= line && line <= f.endLine &&
+            std::find(collapsed_.begin(), collapsed_.end(), f) == collapsed_.end() &&
+            (!best || f.endLine - f.startLine < best->endLine - best->startLine))
+            best = &f;
+    if (!best)
+        return false;
+    const FoldRange f = *best;
+    collapsed_.insert(std::upper_bound(collapsed_.begin(), collapsed_.end(), f, byStart), f);
+    moveCaretsOut(model_, f);
+    relayoutFolds();
+    ensureCaretVisible();
+    return true;
+}
+
+bool EditorElement::expandAt(std::size_t line)
+{
+    auto it = std::find_if(collapsed_.begin(), collapsed_.end(), [&](const FoldRange& f) { return f.startLine == line; });
+    if (it == collapsed_.end()) {
+        for (auto c = collapsed_.begin(); c != collapsed_.end(); ++c)
+            if (c->startLine <= line && line <= c->endLine &&
+                (it == collapsed_.end() || c->endLine - c->startLine < it->endLine - it->startLine))
+                it = c;
+    }
+    if (it == collapsed_.end())
+        return false;
+    collapsed_.erase(it);
+    relayoutFolds();
+    return true;
+}
+
+bool EditorElement::toggleFoldAt(std::size_t line)
+{
+    auto it = std::find_if(collapsed_.begin(), collapsed_.end(), [&](const FoldRange& f) { return f.startLine == line; });
+    if (it != collapsed_.end()) {
+        collapsed_.erase(it);
+        relayoutFolds();
+        return true;
+    }
+    auto region = std::lower_bound(foldRegions_.begin(), foldRegions_.end(), FoldRange{line, SIZE_MAX}, byStart);
+    if (region == foldRegions_.end() || region->startLine != line)
+        return false;
+    const FoldRange f = *region;
+    collapsed_.insert(std::upper_bound(collapsed_.begin(), collapsed_.end(), f, byStart), f);
+    moveCaretsOut(model_, f);
+    relayoutFolds();
+    return true;
+}
+
+void EditorElement::collapseAll()
+{
+    if (foldRegions_.empty())
+        return;
+    collapsed_ = foldRegions_;
+    for (const FoldRange& f : collapsed_)
+        moveCaretsOut(model_, f);
+    relayoutFolds();
+    ensureCaretVisible();
+}
+
+void EditorElement::expandAll()
+{
+    if (collapsed_.empty())
+        return;
+    collapsed_.clear();
+    relayoutFolds();
+    ensureCaretVisible();
 }
 
 std::size_t EditorElement::lineOfRow(std::size_t row) const
 {
-    if (!wrap_)
+    if (!mapped())
         return std::min(row, buffer().lineCount() - 1);
     return rows_.lineAt(row);
 }
@@ -561,7 +766,7 @@ EditorElement::Visual EditorElement::visualOf(std::size_t offset) const
     const std::size_t line = b.lineOf(offset);
     const std::size_t start = b.lineStart(line);
     if (!wrap_)
-        return {line, float(model_.columnOf(offset))};
+        return {rowOfLine(line), float(model_.columnOf(offset))};
     const std::string text = b.lineText(line);
     const LineWrap& wrap = wrapOf(line);
     const std::size_t rel = std::min(offset - start, text.size());
@@ -856,6 +1061,14 @@ void EditorElement::onMouse(Rml::Event& event)
         }
         const Visual v = visualAt(local);
         const std::size_t at = offsetAtVisual(v.row, v.x);
+        if (area == areaGutter && local.x >= textLeft() - 2.f * cellWidth_ && !shift) {
+            // The fold markers, in the gutter's last two cells
+            const std::size_t line = lineOfRow(v.row);
+            if (toggleFoldAt(line)) {
+                drag_ = Drag::None;
+                return;
+            }
+        }
         if (area == areaGutter) {
             // The gutter selects whole lines
             const std::size_t line = lineOfRow(v.row);
@@ -1028,7 +1241,7 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     // One highlight query for every line that needs building
     std::size_t from = last + 1, to = first;
     for (std::size_t line = first; line <= last; ++line)
-        if (!lines_.count(line)) {
+        if (!lines_.count(line) && !lineHidden(line)) {
             from = std::min(from, line);
             to = std::max(to, line);
         }
@@ -1044,7 +1257,7 @@ void EditorElement::buildLines(std::size_t first, std::size_t last)
     const Paint plain = premultiplied(colors_.text);
     std::vector<int> kinds;
     for (std::size_t line = from; line <= to; ++line) {
-        if (lines_.count(line))
+        if (lines_.count(line) || lineHidden(line))
             continue;
         const std::size_t lineStart = b.lineStart(line);
         const std::string text = b.lineText(line);
@@ -1212,7 +1425,7 @@ void EditorElement::OnRender()
     // Current line
     if (primary.empty()) {
         const std::size_t row = rowOfLine(caretLineIndex);
-        const std::size_t count = wrap_ ? rows_.rows(caretLineIndex) : 1;
+        const std::size_t count = mapped() ? std::max<std::size_t>(1, rows_.rows(caretLineIndex)) : 1;
         quad(behind, origin.x, rowY(row), size.x - bar, lineHeight_ * float(count), premultiplied(colors_.text, 0.05f));
     }
 
@@ -1220,12 +1433,14 @@ void EditorElement::OnRender()
     {
         const Paint guide = premultiplied(colors_.hairline);
         for (std::size_t line = first; line <= last; ++line) {
+            if (lineHidden(line))
+                continue;
             const std::string text = b.lineText(line);
             const std::size_t solid = text.find_first_not_of(" \t");
             if (solid == std::string::npos)
                 continue;
             const std::size_t indent = cellsBefore(text, solid, model_.tabSize);
-            const float h = lineHeight_ * float(wrap_ ? rows_.rows(line) : 1);
+            const float h = lineHeight_ * float(mapped() ? rows_.rows(line) : 1);
             for (std::size_t c = tabSize; c < indent; c += tabSize)
                 quad(behind, std::round(textX + float(c) * cellWidth_), lineY(line), stroke, h, guide);
         }
@@ -1240,6 +1455,8 @@ void EditorElement::OnRender()
         const Paint soft = premultiplied(colors_.warning.color, 0.28f);
         const Paint strong = premultiplied(colors_.warning.color, 0.55f);
         for (; it != matches_.end() && it->first <= windowTo; ++it) {
+            if (lineHidden(b.lineOf(it->first)))
+                continue;
             const bool current = std::size_t(it - matches_.begin()) == currentMatch_;
             fillRange(behind, it->first, std::max(it->second, it->first + 1), current ? strong : soft, false);
         }
@@ -1288,6 +1505,8 @@ void EditorElement::OnRender()
         for (std::size_t line = std::max<std::size_t>(d.start.line, first); line <= std::min<std::size_t>(d.end.line, last); ++line) {
             if (line >= b.lineCount())
                 break;
+            if (lineHidden(line))
+                continue;
             const std::size_t start = b.lineStart(line);
             const std::string text = b.lineText(line);
             auto byteAt = [&](int character) {
@@ -1316,6 +1535,8 @@ void EditorElement::OnRender()
     // Text, clipped to the right of the gutter
     clip(Rml::Rectanglef::FromCorners({origin.x + textLeft(), origin.y}, {textRight, origin.y + visibleHeight}));
     for (std::size_t line = first; line <= last; ++line) {
+        if (lineHidden(line))
+            continue;
         auto it = lines_.find(line);
         if (it == lines_.end())
             continue;
@@ -1344,6 +1565,8 @@ void EditorElement::OnRender()
     static const Rml::String language;
     const Rml::TextShapingContext shaping{language};
     for (std::size_t line = first; line <= last; ++line) {
+        if (lineHidden(line))
+            continue;
         const bool current = line == caretLineIndex;
         auto& cached = numbers_[current ? SIZE_MAX - line : line];
         if (cached.parts.empty()) {
@@ -1356,6 +1579,58 @@ void EditorElement::OnRender()
         }
         for (auto& [geometry, texture] : cached.parts)
             geometry.Render({origin.x, lineY(line)}, texture);
+    }
+
+    // Fold markers: a triangle pointing down at a region that can fold, right at one that's collapsed
+    if (!foldRegions_.empty()) {
+        Rml::Mesh marks;
+        const float cell = cellWidth_;
+        const float side = std::round(std::min(cell * 1.1f, lineHeight_ * 0.5f));
+        auto it = std::lower_bound(foldRegions_.begin(), foldRegions_.end(), FoldRange{first, SIZE_MAX},
+                                   [](const FoldRange& a, const FoldRange& b) { return a.startLine < b.startLine; });
+        for (; it != foldRegions_.end() && it->startLine <= last; ++it) {
+            if (lineHidden(it->startLine) || (it != foldRegions_.begin() && std::prev(it)->startLine == it->startLine))
+                continue;
+            const bool closed = std::find_if(collapsed_.begin(), collapsed_.end(), [&](const FoldRange& f) {
+                                    return f.startLine == it->startLine;
+                                }) != collapsed_.end();
+            const float cx = origin.x + textLeft() - cell;
+            const float cy = lineY(it->startLine) + lineHeight_ / 2;
+            const Paint paint = premultiplied(closed ? colors_.textMuted : colors_.textFaint);
+            Rml::Vector2f p[3];
+            if (closed)
+                p[0] = {cx - side * 0.3f, cy - side / 2}, p[1] = {cx + side * 0.4f, cy}, p[2] = {cx - side * 0.3f, cy + side / 2};
+            else
+                p[0] = {cx - side / 2, cy - side * 0.3f}, p[1] = {cx + side / 2, cy - side * 0.3f}, p[2] = {cx, cy + side * 0.4f};
+            const int base = int(marks.vertices.size());
+            for (const Rml::Vector2f& point : p)
+                marks.vertices.push_back(Rml::Vertex{point, paint, {0, 0}});
+            marks.indices.insert(marks.indices.end(), {base, base + 1, base + 2});
+        }
+        if (!marks.vertices.empty())
+            render.MakeGeometry(std::move(marks)).Render({0, 0});
+    }
+
+    // A collapsed region's placeholder, after its first line's text
+    if (!collapsed_.empty()) {
+        clip(Rml::Rectanglef::FromCorners({origin.x + textLeft(), origin.y}, {textRight, origin.y + visibleHeight}));
+        Rml::Mesh boxes;
+        Rml::TexturedMeshList dots;
+        static const std::string label = "...";
+        for (const FoldRange& f : collapsed_) {
+            if (f.startLine < first || f.startLine > last || lineHidden(f.startLine))
+                continue;
+            const Visual end = visualOf(b.lineEnd(f.startLine));
+            const float x = textX + (end.x + 1) * cellWidth_;
+            const float y = rowY(end.row);
+            quad(boxes, x, y + stroke * 2, cellWidth_ * 4, lineHeight_ - stroke * 4, premultiplied(colors_.text, 0.1f));
+            engine->GenerateString(render, font_, fontEffects_, label, {x + cellWidth_ * 0.5f, y + baseline_},
+                                   premultiplied(colors_.textMuted), 1.f, shaping, dots);
+        }
+        if (!boxes.vertices.empty())
+            render.MakeGeometry(std::move(boxes)).Render({0, 0});
+        for (auto& [geometry, texture] : merge(render, dots))
+            geometry.Render({0, 0}, texture);
     }
 
     // Scrollbars, with marks for matches, problems and carets on the vertical one

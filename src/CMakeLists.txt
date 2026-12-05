@@ -8,6 +8,7 @@ add_library(codeman-core STATIC
     core/TextBuffer.cpp
     core/TextFile.cpp
     editor/EditModel.cpp
+    ext/Packs.cpp
     lsp/LspClient.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp
@@ -16,8 +17,10 @@ add_library(codeman-core STATIC
     syntax/Syntax.cpp
 )
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json PRIVATE cm_grammar_cpp efsw pcre2-8-static)
-cm_embed_text(codeman-core NAME cpp_highlights FILES ${CM_CPP_HIGHLIGHTS})
+target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
+                                   PRIVATE cm_grammar_cpp cm_grammar_cmake efsw pcre2-8-static ${CMAKE_DL_LIBS})
+# The first-party packs (extensions/), built in
+cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")
 
 # codeman-ui: the kit-based front end
 add_library(codeman-ui STATIC

@@ -1,0 +1,23 @@
+{
+    "id": "cmake",
+    "name": "CMake",
+    "version": "0.1.0",
+    "description": "CMakeLists.txt and .cmake files: highlighting, folding and structure through tree-sitter.",
+    "languages": [
+        {
+            "id": "cmake",
+            "name": "CMake",
+            "extensions": [".cmake"],
+            "filenames": ["CMakeLists.txt"],
+            "grammar": "builtin:cmake",
+            "queries": {
+                "highlights": ["queries/highlights.scm"],
+                "folds": ["queries/folds.scm"],
+                "outline": ["queries/outline.scm"]
+            },
+            "lineComment": "#",
+            "brackets": "()[]{}",
+            "quotes": "\""
+        }
+    ]
+}

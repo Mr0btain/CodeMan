@@ -38,7 +38,8 @@ LineWrap wrapLine(std::string_view text, std::size_t width, int tabSize);
 
 /**
  * Rows per line for the whole document, with prefix sums (a Fenwick tree) so line to row and row to line are both
- * O(log lines). Unused (every line one row) when wrapping is off
+ * O(log lines). Unused (every line one row) when wrapping is off and nothing is folded. A line hidden in a fold has
+ * no rows
  */
 class RowMap {
 public:

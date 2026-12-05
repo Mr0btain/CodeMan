@@ -1,0 +1,39 @@
+# First-party packs
+
+CodeMan's own language support, written as Tier 1 packs (see [docs/PLAN.md](../docs/PLAN.md)): a folder with a
+`codeman-extension.json` manifest and query files, and no code. They're built into the app. Packs of the same form in
+`<data folder>/extensions/` load at start and can add languages or replace these.
+
+The highlight and fold queries come from the grammars' own repositories, under the MIT license:
+
+- `cpp/queries/highlights-c.scm`: [tree-sitter-c](https://github.com/tree-sitter/tree-sitter-c) v0.24.1
+- `cpp/queries/highlights-cpp.scm`: [tree-sitter-cpp](https://github.com/tree-sitter/tree-sitter-cpp) v0.23.4
+- `cmake/queries/highlights.scm` and `folds.scm`: [tree-sitter-cmake](https://github.com/uyha/tree-sitter-cmake)
+  v0.7.6, with its two `#lua-match?` patterns rewritten as `#match?`
+
+The outline queries and the C++ folds are CodeMan's own.
+
+## The manifest
+
+```json
+{
+    "id": "cpp", "name": "C and C++", "version": "0.1.0",
+    "languages": [{
+        "id": "cpp", "name": "C++",
+        "extensions": [".cpp", ".h"], "filenames": ["CMakeLists.txt"],
+        "grammar": "builtin:cpp",
+        "queries": { "highlights": ["queries/highlights.scm"], "folds": ["queries/folds.scm"], "outline": ["queries/outline.scm"] },
+        "lineComment": "//", "blockComment": ["/*", "*/"], "brackets": "()[]{}", "quotes": "\"'"
+    }]
+}
+```
+
+- `grammar`: `builtin:<name>` for one built into CodeMan (`cpp`, `cmake`), or
+  `{ "library": "grammars/libtree-sitter-x.so", "symbol": "tree_sitter_x" }` for a grammar built as a shared
+  library. The library's path is relative to the pack. On Windows it's a `.dll`, and on macOS a `.dylib`.
+- `queries`: each kind takes one or more files, joined in order.
+  - `highlights` uses tree-sitter's capture names (`@keyword`, `@function.call`, ...). Captures starting with `_`
+    are for predicates only.
+  - `folds` marks regions with `@fold`.
+  - `outline` marks items with `@item.<kind>`, their `@name` and an optional `@context`.
+- Predicates: `#eq?`, `#match?` (ECMAScript regular expressions), `#any-of?` and their `#not-` forms.

@@ -30,11 +30,33 @@ struct HighlightSpan {
     HighlightKind kind;
 };
 
-/** A language: its grammar and highlight query source */
+/** A language: its grammar and query sources. The folds and outline queries are optional */
 struct LanguageSpec {
     std::string id;
     const TSLanguage* language = nullptr;
     std::string highlightsQuery;
+    std::string foldsQuery;
+    std::string outlineQuery;
+};
+
+/** A region that folds, from the folds query: lines strictly between its first and last are what hide */
+struct FoldRange {
+    std::size_t startLine;
+    std::size_t endLine;
+    bool operator==(const FoldRange&) const = default;
+};
+
+/** One item for the Structure window, from the outline query */
+struct OutlineItem {
+    std::string name;
+    /** Words shown before the name ("class", "#define"); may be empty */
+    std::string context;
+    /** From the capture's name, @item.<kind>: "class", "function", "field", ... */
+    std::string kind;
+    std::size_t start = 0, end = 0; // the whole item, bytes
+    std::size_t nameStart = 0;      // where the caret goes
+    /** How many items hold this one */
+    int depth = 0;
 };
 
 /** One edit, in the byte and row/column terms tree-sitter wants. Make it with describeEdit before changing the buffer */
@@ -75,6 +97,21 @@ public:
     /** Highlight spans overlapping [start, end), sorted by start, nested ones after the ones holding them. Paint them in order */
     std::vector<HighlightSpan> highlights(const TextBuffer& buffer, std::size_t start, std::size_t end) const;
 
+    /**
+     * Regions that fold, by first line; one per first line (the largest), as of the last parse. Empty without a folds
+     * query. In the background they're found on the parse thread, so they're ready when [updated] runs
+     */
+    const std::vector<FoldRange>& folds() const;
+    /** Items in document order, for the Structure window, found now. Empty without an outline query */
+    std::vector<OutlineItem> outline(const TextBuffer& buffer) const;
+    /** While wanted, background parses find the outline too, on their thread; lastOutline() is the latest */
+    void setWantOutline(bool want);
+    const std::vector<OutlineItem>& lastOutline() const;
+    /** Whether the last background parse brought a new lastOutline() */
+    bool outlineFound() const;
+    bool hasFolds() const;
+    bool hasOutline() const;
+
     /** Capture names, indexed by HighlightKind */
     const std::vector<std::string>& kinds() const;
 
@@ -88,7 +125,7 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-/** The C++ language, with C's highlights under C++'s */
+/** The C++ language from the built-in cpp pack, with C's highlights under C++'s (defined in ext/Packs.cpp) */
 const LanguageSpec& cppLanguage();
 
 } // namespace cm

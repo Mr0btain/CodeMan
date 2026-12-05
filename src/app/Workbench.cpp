@@ -18,6 +18,7 @@
 #include <SDL3/SDL.h>
 
 #include "FileIcons.hpp"
+#include "ext/Packs.hpp"
 #include "core/TextFile.hpp"
 
 #include <algorithm>
@@ -44,13 +45,14 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleFind", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
                   "navigate.recentFiles", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
-    {"code", {"edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "file.lineEndingLF", "file.lineEndingCRLF"}},
+    {"code", {"edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
+              "editor.collapseAll", "editor.expandAll", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"help", {"app.showDefaultSettings", "help.about"}},
 };
 
@@ -88,6 +90,18 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onShortcut = [this](Rml::Event& event) { return runEditorShortcut(event); };
     editors_->onConflict = [this](EditorTab& tab) { showConflict(tab); };
     project_ = std::make_unique<ProjectView>(app_, tools_->content("project"));
+    structure_ = std::make_unique<StructureView>(document_->GetElementById("structure"));
+    structure_->onJump = [this](std::size_t offset) {
+        if (EditorTab* tab = editors_->active()) {
+            tab->editor->setCaret(offset);
+            tab->editor->revealCaret(true);
+            editors_->focusActive();
+        }
+    };
+    editors_->onSyntaxUpdated = [this](EditorTab& tab) {
+        if (&tab == editors_->active() && tools_->visible("structure"))
+            structure_->show(&tab, true);
+    };
 
     editors_->onMessage = [this](const std::string& text) { message(text); };
     editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
@@ -114,6 +128,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
 
     settings_.loadUser(dataDir_ / "settings.json");
+    // The user's language packs, after the built-in ones
+    PackRegistry& packs = packRegistry();
+    const std::size_t knownErrors = packs.errors().size();
+    packs.addFolder(dataDir_ / "extensions");
+    for (std::size_t i = knownErrors; i < packs.errors().size(); ++i)
+        message("Language pack: " + packs.errors()[i]);
     settings_.onChange([this] { applySettings(); });
     addCommands();
     applySettings();
@@ -253,6 +273,12 @@ void Workbench::addCommands()
                    [editor] { editor()->run([](EditModel& m) { m.moveLines(1); }); }, writable});
     commands_.add({"edit.newLineAbove", "Start New Line Before Current", "Code",
                    [editor] { editor()->run([](EditModel& m) { m.startNewLine(true); }); }, writable});
+    // Folding
+    commands_.add({"editor.collapse", "Collapse", "Code",
+                   [editor] { editor()->collapseAt(editor()->caretLine()); }, haveEditor});
+    commands_.add({"editor.expand", "Expand", "Code", [editor] { editor()->expandAt(editor()->caretLine()); }, haveEditor});
+    commands_.add({"editor.collapseAll", "Collapse All", "Code", [editor] { editor()->collapseAll(); }, haveEditor});
+    commands_.add({"editor.expandAll", "Expand All", "Code", [editor] { editor()->expandAll(); }, haveEditor});
     commands_.add({"edit.matchingBracket", "Move Caret to Matching Brace", "Navigate",
                    [editor] {
                        EditorElement* e = editor();
@@ -323,6 +349,13 @@ void Workbench::addCommands()
     commands_.add({"view.toggleProject", "Project", "View", [this] { tools_->activate("project"); }, haveProject, "folder"});
     commands_.add({"view.toggleNotifications", "Notifications", "View", [this] { tools_->activate("notifications"); },
                    haveProject, "bell"});
+    commands_.add({"view.toggleStructure", "Structure", "View",
+                   [this] {
+                       tools_->activate("structure");
+                       if (tools_->visible("structure"))
+                           structure_->show(editors_->active(), true);
+                   },
+                   haveProject, "codeman://icons/structure.svg"});
     commands_.add({"view.hideToolWindows", "Hide All Tool Windows", "View",
                    [this] {
                        tools_->hideAll();
@@ -402,6 +435,8 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
             item.selected = hasProject() && tools_->visible("project");
         if (id == "view.toggleNotifications")
             item.selected = hasProject() && tools_->visible("notifications");
+        if (id == "view.toggleStructure")
+            item.selected = hasProject() && tools_->visible("structure");
         if (id == "view.compact")
             item.selected = settings_.get("workbench.compact", false);
         if (id == "view.mainMenuBar")
@@ -1059,6 +1094,25 @@ void Workbench::afterFrame()
     updateIslandFocus();
     if (projectView_ == "Open Files" && tools_->visible("project"))
         renderOpenFiles();
+    if (structure_) {
+        // Only the file the Structure window shows has its outline found as it's parsed
+        const bool shown = tools_->visible("structure");
+        const Syntax* activeSyntax = tab ? tab->editor->syntax() : nullptr;
+        if (tab != outlineTab_ || activeSyntax != outlineSyntax_ || shown != outlineShown_) {
+            outlineTab_ = tab;
+            outlineSyntax_ = activeSyntax;
+            outlineShown_ = shown;
+            for (int g = 0; g < editors_->groupCount(); ++g)
+                for (EditorTab* t : editors_->tabs(g))
+                    if (Syntax* syntax = t->editor->syntax())
+                        syntax->setWantOutline(shown && t == tab);
+        }
+        if (shown) {
+            structure_->show(tab);
+            if (tab)
+                structure_->select(tab->editor->caret());
+        }
+    }
     if (tools_->visible("notifications"))
         tools_->setBadge("notifications", false);
     const std::string progress = !hasProject() ? "" : scanning_ ? "Indexing files…" : findInFiles_->searching() ? "Searching…" : "";
@@ -1360,6 +1414,13 @@ void Workbench::addToolWindows()
                                   notes_.clear();
                                   renderNotifications();
                               }}}});
+    tools_->add({.id = "structure",
+                 .title = "Structure",
+                 .icon = "codeman://icons/structure.svg",
+                 .dock = Dock::Left,
+                 .command = "view.toggleStructure",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"structure\" class=\"tm-scroll\"/>"); },
+                 .focus = [this] { document_->GetElementById("structure")->Focus(); }});
     tools_->load(nullptr);
     renderNotifications();
 

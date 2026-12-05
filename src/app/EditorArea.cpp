@@ -1,5 +1,7 @@
 #include "EditorArea.hpp"
 
+#include "ext/Packs.hpp"
+
 #include "FileIcons.hpp"
 
 #include "project/FileTree.hpp"
@@ -23,6 +25,9 @@ namespace fs = std::filesystem;
 
 std::string languageOf(const fs::path& path)
 {
+    // Packs first; the table below names files no pack covers yet, for the status bar
+    if (const LanguageDef* def = packRegistry().forFile(path))
+        return def->name;
     std::string extension = path.extension().string();
     for (char& c : extension)
         c = char(std::tolower(static_cast<unsigned char>(c)));
@@ -49,6 +54,13 @@ std::string languageOf(const fs::path& path)
         if (extension == k.extension)
             return k.language;
     return "Plain text";
+}
+
+LanguageConfig configFor(const fs::path& path, const std::string& language)
+{
+    if (const LanguageDef* def = packRegistry().forFile(path))
+        return def->config;
+    return languageConfigFor(language);
 }
 
 namespace {
@@ -234,7 +246,7 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
         return nullptr;
     }
     t->editor->setLineEnding(file.crlf ? "\r\n" : "\n");
-    t->editor->setLanguage(languageConfigFor(t->language));
+    t->editor->setLanguage(configFor(path, t->language));
     t->editor->setText(std::move(file.text));
     applyTo(*t);
     t->editor->setReadOnly(file.size > settings_.readOnlyBytes);
@@ -318,13 +330,20 @@ void EditorArea::applyTo(EditorTab& tab)
 void EditorArea::startSyntax(EditorTab& tab)
 {
     tab.editor->setSyntax(nullptr);
-    if (tab.language != "C++" || tab.largeFile)
+    tab.editor->setFoldRegions({});
+    const LanguageDef* def = packRegistry().forFile(tab.path);
+    if (!def || !def->spec.language || tab.largeFile)
         return;
-    if (auto syntax = Syntax::create(cppLanguage())) {
+    if (auto syntax = Syntax::create(def->spec)) {
+        EditorTab* t = &tab;
         EditorElement* editor = tab.editor;
         syntax->startBackground(editor->buffer(), [this](std::function<void()> task) { app_.post(std::move(task)); },
-                                [this, editor] {
+                                [this, t, editor] {
                                     editor->invalidateLines();
+                                    if (const Syntax* s = editor->syntax())
+                                        editor->setFoldRegions(s->folds());
+                                    if (onSyntaxUpdated)
+                                        onSyntaxUpdated(*t);
                                     app_.requestRedraw();
                                 });
         editor->setSyntax(std::move(syntax));
@@ -674,7 +693,12 @@ void EditorArea::renamed(const fs::path& from, const fs::path& to)
         for (auto& tab : group->tabs)
             if (isUnder(tab->path, a)) {
                 tab->path = (b / tab->path.lexically_relative(a)).lexically_normal();
+                const std::string before = tab->language;
                 tab->language = languageOf(tab->path);
+                if (tab->language != before) {
+                    tab->editor->setLanguage(configFor(tab->path, tab->language));
+                    startSyntax(*tab);
+                }
             }
     renderTabs();
     stateChanged();

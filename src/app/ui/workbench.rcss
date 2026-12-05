@@ -264,6 +264,37 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-open-file.cm-selected { background-color: var(--tm-accent-soft); }
 .cm-open-files-empty { padding: 8dp; }
 
+/* Structure: the active file's outline */
+#structure { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; padding: 0 4dp; focus: auto; tab-index: auto; }
+.cm-structure-item {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6dp;
+    height: 24dp;
+    padding-right: 8dp;
+    white-space: nowrap;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+}
+.cm-structure-item:hover { background-color: var(--tm-neutral-soft); }
+.cm-structure-item.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-kind {
+    display: block;
+    flex: 0 0 auto;
+    width: 16dp;
+    height: 16dp;
+    line-height: 16dp;
+    text-align: center;
+    border-radius: var(--tm-radius-chip);
+    font-weight: bold;
+}
+.cm-kind-accent { background-color: var(--tm-accent-soft); color: var(--tm-accent); }
+.cm-kind-success { background-color: var(--tm-success-soft); color: var(--tm-success); }
+.cm-kind-warning { background-color: var(--tm-warning-soft); color: var(--tm-warning); }
+.cm-kind-danger { background-color: var(--tm-danger-soft); color: var(--tm-danger); }
+.cm-kind-neutral { background-color: var(--tm-neutral-soft); color: var(--tm-text-muted); }
+
 /* File types: the icon's tint, from the theme */
 .cm-ft-folder { image-color: var(--tm-accent); }
 .cm-ft-source { image-color: var(--tm-accent); }

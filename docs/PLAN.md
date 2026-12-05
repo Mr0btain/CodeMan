@@ -345,6 +345,10 @@ Commit). Those should arrive into a layout that already has a place for them.
 
 ### Phase 3: Language framework, and C/C++ intelligence (6–8 weeks)
 
+Status: **the first part is in** ([PHASE3.md](PHASE3.md)). That's the pack loader and the built-in `cpp` and `cmake`
+packs, tree-sitter folding with gutter markers and the IntelliJ shortcuts, and the Structure tool window. Still to
+do: indentation queries, the LSP client features, the Problems window and clangd setup.
+
 - The Tier 1 pack loader and format, and the first-party `cpp` and `cmake` packs.
 - tree-sitter highlighting, folding, indentation and outline (the Structure tool window).
 - A full LSP client: completion (with snippets and resolve), hover, signature help, diagnostics (push and pull),

@@ -9,11 +9,11 @@
 #include <chrono>
 #include <cstdio>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <memory>
 #include <regex>
 #include <thread>
-
-extern "C" const TSLanguage* tree_sitter_cpp();
 
 namespace cm {
 
@@ -74,47 +74,45 @@ struct Predicate {
     std::shared_ptr<std::regex> regex;
 };
 
-} // namespace
-
-struct Syntax::Impl {
-    LanguageSpec spec;
-    TSParser* parser = nullptr;
-    TSTree* tree = nullptr;
+/** A compiled query and its text predicates */
+struct Query {
     TSQuery* query = nullptr;
-    std::vector<std::string> kinds;
-    // Per capture, its HighlightKind
-    std::vector<HighlightKind> captureKinds;
     // Per pattern, the predicates to check
     std::vector<std::vector<Predicate>> predicates;
-    double lastParseMs = 0;
 
-    // Background parsing: one job at a time on [worker]. Edits made while it runs are applied to its result, then
-    // the next job starts from the text as it is then
-    const TextBuffer* buffer = nullptr;
-    Syntax::Poster post;
-    std::function<void()> updated;
-    std::thread worker;
-    bool jobRunning = false;
-    bool dirty = false;
-    std::vector<SyntaxEdit> editsSinceJob;
-    std::atomic<bool> cancel{false};
-    // Posted results check this before touching the Impl
-    std::shared_ptr<char> alive = std::make_shared<char>(0);
-
-    void startJob();
-    void finishJob(TSTree* tree, double ms);
-
-    ~Impl()
+    Query() = default;
+    Query(const Query&) = delete;
+    Query& operator=(const Query&) = delete;
+    ~Query()
     {
-        cancel = true;
-        if (worker.joinable())
-            worker.join();
-        if (tree)
-            ts_tree_delete(tree);
         if (query)
             ts_query_delete(query);
-        if (parser)
-            ts_parser_delete(parser);
+    }
+
+    /** Null (and a message) if it doesn't compile */
+    static std::unique_ptr<Query> compile(const TSLanguage* language, const std::string& source, const char* what,
+                                          const std::string& id)
+    {
+        std::uint32_t errorOffset = 0;
+        TSQueryError error = TSQueryErrorNone;
+        TSQuery* query = ts_query_new(language, source.data(), std::uint32_t(source.size()), &errorOffset, &error);
+        if (!query) {
+            const std::string near = source.substr(std::min<std::size_t>(errorOffset, source.size()), 60);
+            std::fprintf(stderr, "syntax: %s %s query error %d at %u: %s\n", id.c_str(), what, int(error), errorOffset,
+                         near.c_str());
+            return nullptr;
+        }
+        auto out = std::make_unique<Query>();
+        out->query = query;
+        out->readPredicates();
+        return out;
+    }
+
+    std::string captureName(std::uint32_t index) const
+    {
+        std::uint32_t length = 0;
+        const char* name = ts_query_capture_name_for_id(query, index, &length);
+        return std::string(name, length);
     }
 
     void readPredicates()
@@ -161,7 +159,7 @@ struct Syntax::Impl {
         else if (name == "any-of?")
             predicate.op = Predicate::Op::AnyOf;
         else
-            return; // #set!, #is? and the like don't change what's highlighted here
+            return; // #set!, #is? and the like don't change what matches here
         predicate.capture = steps[1]->value_id;
         for (std::size_t i = 2; i < steps.size(); ++i) {
             if (steps[i]->type == TSQueryPredicateStepTypeCapture) {
@@ -181,7 +179,9 @@ struct Syntax::Impl {
         predicates[pattern].push_back(std::move(predicate));
     }
 
-    bool matches(const TSQueryMatch& match, const TextBuffer& buffer) const
+    /** [Text] is a TextBuffer, or a TextSnapshot on the parse thread: anything with text(offset, count) */
+    template <typename Text>
+    bool matches(const TSQueryMatch& match, const Text& buffer) const
     {
         for (const Predicate& predicate : predicates[match.pattern_index]) {
             // Predicates test names and short tokens. A longer capture counts as no match without being read: that
@@ -228,6 +228,179 @@ struct Syntax::Impl {
     }
 };
 
+/**
+ * Compiled queries, shared by every Syntax for the same language and source. Compiling is slow (C++'s highlights take
+ * about 25 ms, its outline about 40), and a compiled query is read-only, so tabs and threads can share one. A query that
+ * didn't compile is remembered too, as null
+ */
+std::shared_ptr<const Query> sharedQuery(const TSLanguage* language, const std::string& source, const char* what,
+                                         const std::string& id)
+{
+    static std::mutex mutex;
+    static std::map<std::pair<const TSLanguage*, std::string>, std::shared_ptr<const Query>> cache;
+    std::lock_guard lock(mutex);
+    auto key = std::make_pair(language, source);
+    auto it = cache.find(key);
+    if (it == cache.end())
+        it = cache.emplace(std::move(key), std::shared_ptr<const Query>(Query::compile(language, source, what, id))).first;
+    return it->second;
+}
+
+/** The fold regions in [tree]: one per first line (the largest), each with a line strictly inside to hide */
+template <typename Text>
+std::vector<FoldRange> computeFolds(const Query& query, TSTree* tree, const Text& buffer)
+{
+    std::vector<FoldRange> out;
+    TSQueryCursor* cursor = ts_query_cursor_new();
+    ts_query_cursor_exec(cursor, query.query, ts_tree_root_node(tree));
+    TSQueryMatch match;
+    while (ts_query_cursor_next_match(cursor, &match)) {
+        if (!query.predicates[match.pattern_index].empty() && !query.matches(match, buffer))
+            continue;
+        for (std::uint16_t i = 0; i < match.capture_count; ++i) {
+            const TSNode node = match.captures[i].node;
+            const std::size_t first = ts_node_start_point(node).row;
+            std::size_t last = ts_node_end_point(node).row;
+            // A node ending at a line's start (a trailing newline) ends on the line before
+            if (ts_node_end_point(node).column == 0 && last > first)
+                --last;
+            if (last >= first + 2)
+                out.push_back({first, last});
+        }
+    }
+    ts_query_cursor_delete(cursor);
+    std::sort(out.begin(), out.end(), [](const FoldRange& a, const FoldRange& b) {
+        return a.startLine != b.startLine ? a.startLine < b.startLine : a.endLine > b.endLine;
+    });
+    out.erase(std::unique(out.begin(), out.end(), [](const FoldRange& a, const FoldRange& b) { return a.startLine == b.startLine; }),
+              out.end());
+    return out;
+}
+
+/** The outline items in [tree], in document order, with their depths */
+template <typename Text>
+std::vector<OutlineItem> computeOutline(const Query& query, TSTree* tree, const Text& buffer)
+{
+    std::vector<OutlineItem> items;
+    // Names are one line, whitespace squeezed, and not too long
+    auto text = [&](TSNode node) {
+        const std::size_t s = ts_node_start_byte(node), e = ts_node_end_byte(node);
+        const std::string raw = buffer.text(s, std::min<std::size_t>(e - s, 200));
+        std::string out;
+        for (char c : raw) {
+            const bool space = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+            if (space) {
+                if (!out.empty() && out.back() != ' ')
+                    out += ' ';
+            } else {
+                out += c;
+            }
+        }
+        while (!out.empty() && out.back() == ' ')
+            out.pop_back();
+        return out;
+    };
+    TSQueryCursor* cursor = ts_query_cursor_new();
+    ts_query_cursor_exec(cursor, query.query, ts_tree_root_node(tree));
+    TSQueryMatch match;
+    while (ts_query_cursor_next_match(cursor, &match)) {
+        if (!query.predicates[match.pattern_index].empty() && !query.matches(match, buffer))
+            continue;
+        OutlineItem item;
+        bool haveItem = false, haveName = false;
+        for (std::uint16_t i = 0; i < match.capture_count; ++i) {
+            const TSNode node = match.captures[i].node;
+            const std::string name = query.captureName(match.captures[i].index);
+            if (name == "item" || name.rfind("item.", 0) == 0) {
+                item.kind = name.size() > 5 ? name.substr(5) : "";
+                item.start = ts_node_start_byte(node);
+                item.end = ts_node_end_byte(node);
+                haveItem = true;
+            } else if (name == "name") {
+                item.name = haveName ? item.name + " " + text(node) : text(node);
+                if (!haveName)
+                    item.nameStart = ts_node_start_byte(node);
+                haveName = true;
+            } else if (name == "context") {
+                item.context = item.context.empty() ? text(node) : item.context + " " + text(node);
+            }
+        }
+        if (haveItem && haveName && !item.name.empty())
+            items.push_back(std::move(item));
+    }
+    ts_query_cursor_delete(cursor);
+    // Document order, an outer item before the ones inside it; the same node matched twice counts once
+    std::sort(items.begin(), items.end(), [](const OutlineItem& a, const OutlineItem& b) {
+        return a.start != b.start ? a.start < b.start : a.end > b.end;
+    });
+    items.erase(std::unique(items.begin(), items.end(), [](const OutlineItem& a, const OutlineItem& b) {
+                    return a.start == b.start && a.end == b.end && a.nameStart == b.nameStart;
+                }),
+                items.end());
+    // Depth: how many earlier items still hold this one
+    std::vector<std::size_t> open; // ends of the items holding the current one
+    for (OutlineItem& item : items) {
+        while (!open.empty() && open.back() <= item.start)
+            open.pop_back();
+        item.depth = int(open.size());
+        open.push_back(item.end);
+    }
+    return items;
+}
+
+/** Captures that only feed predicates (@_name) or other tools (@spell, @nospell) don't color anything */
+constexpr HighlightKind noKind = HighlightKind(0xffff);
+
+} // namespace
+
+struct Syntax::Impl {
+    LanguageSpec spec;
+    TSParser* parser = nullptr;
+    TSTree* tree = nullptr;
+    std::shared_ptr<const Query> highlights;
+    std::shared_ptr<const Query> foldsQuery;
+    // From the last parse; found on the parse thread, as they take a while in a big file
+    std::vector<FoldRange> folds;
+    // Compiled when first asked for: only the Structure window wants it
+    std::shared_ptr<const Query> outline;
+    bool outlineCompiled = false;
+    // While the Structure window shows this file, the parse thread finds its outline too
+    std::atomic<bool> wantOutline{false};
+    std::vector<OutlineItem> outlineItems;
+    bool outlineFound = false; // by the last job
+    std::vector<std::string> kinds;
+    // Per capture, its HighlightKind (or noKind)
+    std::vector<HighlightKind> captureKinds;
+    double lastParseMs = 0;
+
+    // Background parsing: one job at a time on [worker]. Edits made while it runs are applied to its result, then
+    // the next job starts from the text as it is then
+    const TextBuffer* buffer = nullptr;
+    Syntax::Poster post;
+    std::function<void()> updated;
+    std::thread worker;
+    bool jobRunning = false;
+    bool dirty = false;
+    std::vector<SyntaxEdit> editsSinceJob;
+    std::atomic<bool> cancel{false};
+    // Posted results check this before touching the Impl
+    std::shared_ptr<char> alive = std::make_shared<char>(0);
+
+    void startJob();
+    void finishJob(TSTree* tree, double ms, std::vector<FoldRange> folds, std::optional<std::vector<OutlineItem>> items);
+
+    ~Impl()
+    {
+        cancel = true;
+        if (worker.joinable())
+            worker.join();
+        if (tree)
+            ts_tree_delete(tree);
+        if (parser)
+            ts_parser_delete(parser);
+    }
+};
+
 void Syntax::Impl::startJob()
 {
     if (worker.joinable())
@@ -236,8 +409,8 @@ void Syntax::Impl::startJob()
     dirty = false;
     editsSinceJob.clear();
     TSTree* old = tree ? ts_tree_copy(tree) : nullptr;
-    worker = std::thread([this, snapshot = buffer->snapshot(), old, language = spec.language,
-                          alive = std::weak_ptr<char>(this->alive), post = this->post] {
+    worker = std::thread([this, snapshot = buffer->snapshot(), old, language = spec.language, foldsQuery = foldsQuery,
+                          outlineQuery = wantOutline ? outline : nullptr, alive = std::weak_ptr<char>(this->alive), post = this->post] {
         const auto start = Clock::now();
         TSParser* parser = ts_parser_new();
         ts_parser_set_language(parser, language);
@@ -252,18 +425,34 @@ void Syntax::Impl::startJob()
         const double ms = msSince(start);
         if (!result)
             return; // cancelled: the Syntax is going away
-        post([this, result, ms, alive] {
+        std::vector<FoldRange> folds;
+        if (foldsQuery && !cancel)
+            folds = computeFolds(*foldsQuery, result, snapshot);
+        std::optional<std::vector<OutlineItem>> items;
+        if (outlineQuery && !cancel)
+            items = computeOutline(*outlineQuery, result, snapshot);
+        post([this, result, ms, alive, folds = std::move(folds), items = std::move(items)]() mutable {
             if (alive.expired()) {
                 ts_tree_delete(result);
                 return;
             }
-            finishJob(result, ms);
+            finishJob(result, ms, std::move(folds), std::move(items));
         });
     });
 }
 
-void Syntax::Impl::finishJob(TSTree* result, double ms)
+void Syntax::Impl::finishJob(TSTree* result, double ms, std::vector<FoldRange> found,
+                             std::optional<std::vector<OutlineItem>> items)
 {
+    // What was found for the text as it was is kept only if it hasn't changed since; otherwise the next job brings it
+    outlineFound = false;
+    if (editsSinceJob.empty()) {
+        folds = std::move(found);
+        if (items) {
+            outlineItems = std::move(*items);
+            outlineFound = true;
+        }
+    }
     // Bring the new tree up to the edits made while it was parsed
     for (const SyntaxEdit& e : editsSinceJob) {
         const TSInputEdit edit = toTs(e);
@@ -307,29 +496,26 @@ std::unique_ptr<Syntax> Syntax::create(const LanguageSpec& spec)
         std::fprintf(stderr, "syntax: grammar %s has an ABI this tree-sitter can't load\n", spec.id.c_str());
         return nullptr;
     }
-    std::uint32_t errorOffset = 0;
-    TSQueryError error = TSQueryErrorNone;
-    impl->query = ts_query_new(spec.language, spec.highlightsQuery.data(), std::uint32_t(spec.highlightsQuery.size()),
-                               &errorOffset, &error);
-    if (!impl->query) {
-        const std::string near = spec.highlightsQuery.substr(errorOffset, 60);
-        std::fprintf(stderr, "syntax: %s highlights query error %d at %u: %s\n", spec.id.c_str(), int(error),
-                     errorOffset, near.c_str());
+    impl->highlights = sharedQuery(spec.language, spec.highlightsQuery, "highlights", spec.id);
+    if (!impl->highlights)
         return nullptr;
-    }
+    // The optional queries: a broken one is left out, and the rest still work
+    if (!spec.foldsQuery.empty())
+        impl->foldsQuery = sharedQuery(spec.language, spec.foldsQuery, "folds", spec.id);
 
     std::map<std::string, HighlightKind> byName;
-    const std::uint32_t captures = ts_query_capture_count(impl->query);
+    const std::uint32_t captures = ts_query_capture_count(impl->highlights->query);
     for (std::uint32_t i = 0; i < captures; ++i) {
-        std::uint32_t length = 0;
-        const char* name = ts_query_capture_name_for_id(impl->query, i, &length);
-        const std::string key(name, length);
+        const std::string key = impl->highlights->captureName(i);
+        if (key.empty() || key[0] == '_' || key == "spell" || key == "nospell") {
+            impl->captureKinds.push_back(noKind);
+            continue;
+        }
         auto [it, added] = byName.try_emplace(key, HighlightKind(impl->kinds.size()));
         if (added)
             impl->kinds.push_back(key);
         impl->captureKinds.push_back(it->second);
     }
-    impl->readPredicates();
     return std::unique_ptr<Syntax>(new Syntax(std::move(impl)));
 }
 
@@ -352,6 +538,7 @@ void Syntax::parse(const TextBuffer& buffer)
     if (impl_->tree)
         ts_tree_delete(impl_->tree);
     impl_->tree = tree;
+    impl_->folds = impl_->foldsQuery && tree ? computeFolds(*impl_->foldsQuery, tree, buffer) : std::vector<FoldRange>{};
     impl_->lastParseMs = msSince(start);
 }
 
@@ -399,7 +586,8 @@ std::vector<HighlightSpan> Syntax::highlights(const TextBuffer& buffer, std::siz
         return spans;
     TSQueryCursor* cursor = ts_query_cursor_new();
     ts_query_cursor_set_byte_range(cursor, std::uint32_t(start), std::uint32_t(end));
-    ts_query_cursor_exec(cursor, impl_->query, ts_tree_root_node(impl_->tree));
+    const Query& query = *impl_->highlights;
+    ts_query_cursor_exec(cursor, query.query, ts_tree_root_node(impl_->tree));
 
     TSQueryMatch match;
     std::uint32_t captureIndex = 0;
@@ -410,9 +598,11 @@ std::vector<HighlightSpan> Syntax::highlights(const TextBuffer& buffer, std::siz
         const TSQueryCapture& capture = match.captures[captureIndex];
         const std::size_t s = ts_node_start_byte(capture.node);
         const std::size_t e = ts_node_end_byte(capture.node);
-        if (!impl_->predicates[match.pattern_index].empty() && !impl_->matches(match, buffer))
-            continue;
         const HighlightKind kind = impl_->captureKinds[capture.index];
+        if (kind == noKind)
+            continue;
+        if (!query.predicates[match.pattern_index].empty() && !query.matches(match, buffer))
+            continue;
         auto [it, added] = byNode.try_emplace({s, e}, spans.size());
         if (added)
             spans.push_back({s, e, kind});
@@ -427,17 +617,34 @@ std::vector<HighlightSpan> Syntax::highlights(const TextBuffer& buffer, std::siz
     return spans;
 }
 
-} // namespace cm
+bool Syntax::hasFolds() const { return impl_->foldsQuery != nullptr; }
 
-// Built from the grammars' queries/highlights.scm by cm_embed_text (cmake/EmbedText.cmake)
-extern "C" const char cm_text_cpp_highlights[];
-
-namespace cm {
-
-const LanguageSpec& cppLanguage()
+bool Syntax::hasOutline() const
 {
-    static const LanguageSpec spec{"cpp", tree_sitter_cpp(), cm_text_cpp_highlights};
-    return spec;
+    if (!impl_->outlineCompiled) {
+        impl_->outlineCompiled = true;
+        if (!impl_->spec.outlineQuery.empty())
+            impl_->outline = sharedQuery(impl_->spec.language, impl_->spec.outlineQuery, "outline", impl_->spec.id);
+    }
+    return impl_->outline != nullptr;
+}
+
+const std::vector<FoldRange>& Syntax::folds() const { return impl_->folds; }
+
+std::vector<OutlineItem> Syntax::outline(const TextBuffer& buffer) const
+{
+    if (!impl_->tree || !hasOutline())
+        return {};
+    return computeOutline(*impl_->outline, impl_->tree, buffer);
+}
+
+const std::vector<OutlineItem>& Syntax::lastOutline() const { return impl_->outlineItems; }
+
+bool Syntax::outlineFound() const { return impl_->outlineFound; }
+
+void Syntax::setWantOutline(bool want)
+{
+    impl_->wantOutline = want && hasOutline();
 }
 
 } // namespace cm

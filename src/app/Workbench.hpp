@@ -9,6 +9,7 @@
 #include "Timers.hpp"
 #include "ProjectView.hpp"
 #include "QuickOpen.hpp"
+#include "StructureView.hpp"
 #include "ToolWindows.hpp"
 #include "Tooltips.hpp"
 
@@ -62,6 +63,7 @@ public:
     FindInFilesView& findInFiles() { return *findInFiles_; }
     bool findWindowVisible() const { return tools_->visible("find"); }
     ToolWindows& toolWindows() { return *tools_; }
+    StructureView& structure() { return *structure_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
     CommandRegistry& commands() { return commands_; }
@@ -137,6 +139,11 @@ private:
     std::unique_ptr<Tooltips> tooltips_;
     std::unique_ptr<ToolWindows> tools_;
     std::unique_ptr<FindInFilesView> findInFiles_;
+    std::unique_ptr<StructureView> structure_;
+    // The tab whose outline is wanted, and whether Structure was showing then
+    const EditorTab* outlineTab_ = nullptr;
+    const Syntax* outlineSyntax_ = nullptr;
+    bool outlineShown_ = false;
     // Notifications, newest first, and whether the window has seen the newest
     std::vector<std::pair<std::string, std::string>> notes_;
     std::string projectView_ = "Project";

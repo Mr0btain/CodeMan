@@ -128,6 +128,22 @@ public:
     /** Rows (lines, or wrapped rows) in the document */
     std::size_t rowCount() const;
 
+    // Folding. Regions come from the syntax tree (Syntax::folds); a collapsed one hides the lines strictly between its
+    // first and last. Collapsed regions follow edits above them and open when an edit or a caret goes inside
+    /** The regions that can fold now. Collapsed ones that still exist (by first line) stay collapsed */
+    void setFoldRegions(std::vector<FoldRange> regions);
+    const std::vector<FoldRange>& foldRegions() const { return foldRegions_; }
+    const std::vector<FoldRange>& collapsedFolds() const { return collapsed_; }
+    /** Collapses the innermost open region holding [line]; false if there's none */
+    bool collapseAt(std::size_t line);
+    /** Opens the collapsed region starting on [line], or else the innermost one holding it */
+    bool expandAt(std::size_t line);
+    /** Collapses or opens the region starting on [line] (the gutter's marker) */
+    bool toggleFoldAt(std::size_t line);
+    void collapseAll();
+    void expandAll();
+    bool lineHidden(std::size_t line) const { return !collapsed_.empty() && line < rows_.lineCount() && rows_.rows(line) == 0; }
+
     /** The IME composition range in the caret's line (codepoints), for tests */
     std::pair<int, int> composition() const { return {compositionStart_, compositionEnd_}; }
 
@@ -170,7 +186,17 @@ private:
     const LineWrap& wrapOf(std::size_t line) const;
     void rewrap();
     void rewrapLine(std::size_t line);
-    std::size_t rowOfLine(std::size_t line) const { return wrap_ ? rows_.rowOf(line) : line; }
+    std::size_t rowOfLine(std::size_t line) const { return mapped() ? rows_.rowOf(line) : line; }
+    /** Rows aren't lines one to one: soft wrap is on, or something is folded */
+    bool mapped() const { return wrap_ || !collapsed_.empty(); }
+    /** Lays the rows out again after the collapsed regions changed */
+    void relayoutFolds();
+    /** Zero rows for the lines collapsed regions hide */
+    void applyFolds();
+    /** Opens collapsed regions hiding a caret */
+    void revealCarets();
+    /** Moves collapsed regions and fold regions for an edit; opens those it touches. True if any opened */
+    bool shiftFolds(std::size_t line, std::size_t removedLines, std::size_t insertedLines);
     std::size_t lineOfRow(std::size_t row) const;
     Visual visualOf(std::size_t offset) const;
     std::size_t offsetAtVisual(std::size_t row, float x) const;
@@ -224,6 +250,8 @@ private:
     bool wrap_ = false;
     std::size_t wrapWidth_ = 0;
     RowMap rows_;
+    std::vector<FoldRange> foldRegions_; // by first line
+    std::vector<FoldRange> collapsed_;   // by first line
     mutable std::unordered_map<std::size_t, LineWrap> wrapCache_;
 
     // Bracket match for the primary caret, cached by text version and caret
