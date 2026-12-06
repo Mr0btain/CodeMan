@@ -11,6 +11,9 @@
 // - Resume, Pause, Step Over, Step Into and Step Out act on the stopped thread. Stop ends the program and the adapter.
 // - Breakpoints (on lines, on functions, on C++ exceptions) changed while a session runs are sent at once; the
 //   adapter's word on each (verified or not) is kept. A stop says which kind stopped it.
+// - Watches: expressions evaluated in the chosen frame at each stop, shown above the scopes in the variables tree,
+//   and opened like variables. They're the project's, kept with its session.
+// - A variable's value can be set (setVariable); everything shown is read again after.
 // - The adapter's output events go to the console, a line at a time: the program's stdout and stderr, and the
 //   adapter's own messages.
 
@@ -61,6 +64,8 @@ public:
         int reference = 0;
         /** A scope that's slow to read (registers): closed until opened */
         bool expensive = false;
+        /** A watch that couldn't be evaluated: [value] says why */
+        bool error = false;
     };
     /** A row of the variables tree: scopes at depth 0, their variables below */
     struct Row {
@@ -72,7 +77,13 @@ public:
         bool expanded = false;
         /** Opened, and its children haven't come yet */
         bool loading = false;
+        /** The reference of what it's in (its scope's or its parent's), for setting its value; 0 when it can't be set */
+        int parent = 0;
+        /** A watch's own row: its index in watches() */
+        int watch = -1;
     };
+    /** The name of the watches' row, above the scopes */
+    static constexpr const char* watchesName = "Watches";
 
     Debugs(tmui::App& app, Builds& builds, Runs& runs, Settings& settings, Breakpoints& breakpoints);
     ~Debugs();
@@ -100,6 +111,22 @@ public:
     const Breakpoints& breakpoints() const { return breakpoints_; }
     /** Evaluates [expression] in the chosen frame, as the debug console does; the answer goes to the console */
     void evaluate(const std::string& expression);
+    /**
+     * Evaluates [expression] in the chosen frame while paused, in [context] ("watch", "hover"); [done] gets the result
+     * (named after the expression) or why not. Not called if the program moves on first. False if not paused
+     */
+    bool evaluate(const std::string& expression, const std::string& context,
+                  std::function<void(const Variable& result, const std::string& error)> done);
+    /** Sets the variable at [path] to [value] (an expression); [done] gets why not, or nothing */
+    void setValue(const std::string& path, const std::string& value, std::function<void(const std::string& error)> done);
+
+    const std::vector<std::string>& watches() const { return watches_; }
+    void setWatches(std::vector<std::string> watches);
+    void addWatch(const std::string& expression);
+    void removeWatch(std::size_t index);
+    void editWatch(std::size_t index, const std::string& expression);
+    /** The chosen frame's variables (the open scopes' own), by name, for values in the editor */
+    std::vector<std::pair<std::string, std::string>> frameValues() const;
 
     State state() const { return state_; }
     /** A session runs or waits for its build: Stop applies */
@@ -157,6 +184,8 @@ private:
     void readFrames();
     void readScopes();
     void readVariables(int reference, const std::string& path);
+    void readWatches();
+    void readWatch(std::size_t index);
     void ended(const std::string& why);
     void output(const std::string& text, const std::string& category);
     void line(const std::string& text, const std::string& tone = {});
@@ -206,6 +235,9 @@ private:
     // Rows open, by path; scopes open by default unless closed
     std::set<std::string> expanded_;
     std::set<std::string> collapsedScopes_;
+    std::vector<std::string> watches_;
+    // Each watch's value at this stop, by index; an empty name until it's read
+    std::vector<Variable> watchValues_;
 
     std::string console_;
     std::string partial_;

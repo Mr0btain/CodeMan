@@ -224,6 +224,7 @@ void EditorElement::setText(std::string text)
     matches_.clear();
     lines_.clear();
     numbers_.clear();
+    valueMeshes_.clear();
     rewrap();
     if (syntax_)
         syntax_->parse(model_.buffer());
@@ -236,6 +237,7 @@ void EditorElement::setColors(const tmui::Colors& colors)
         setSyntax(std::move(syntax_));
     lines_.clear();
     numbers_.clear();
+    valueMeshes_.clear();
 }
 
 void EditorElement::setSyntax(std::unique_ptr<Syntax> syntax)
@@ -308,6 +310,14 @@ void EditorElement::setExecutionLine(std::size_t line)
     executionLine_ = line;
 }
 
+void EditorElement::setLineValues(std::vector<LineValue> values)
+{
+    if (values == lineValues_)
+        return;
+    lineValues_ = std::move(values);
+    valueMeshes_.clear();
+}
+
 void EditorElement::setInlayHints(std::vector<InlayHint> hints)
 {
     inlays_ = std::move(hints);
@@ -350,6 +360,11 @@ std::size_t EditorElement::inlayCellsBefore(std::size_t line, std::size_t offset
 
 void EditorElement::shiftAnnotations(const TextChange& change)
 {
+    // A debugged program's values were for the text as it was
+    if (!lineValues_.empty()) {
+        lineValues_.clear();
+        valueMeshes_.clear();
+    }
     const std::size_t from = change.offset, to = change.offset + change.removed.size();
     const long delta = long(change.inserted.size()) - long(change.removed.size());
     if (!semantic_.empty()) {
@@ -1372,6 +1387,7 @@ bool EditorElement::updateMetrics()
         baseline_ = std::round((lineHeight_ - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent);
         lines_.clear();
         numbers_.clear();
+        valueMeshes_.clear();
         if (wrap_)
             rewrap();
     }
@@ -1383,6 +1399,7 @@ bool EditorElement::updateMetrics()
         gutterDigits_ = digits;
         gutterWidth_ = std::round(float(digits + 3) * cellWidth_);
         numbers_.clear();
+        valueMeshes_.clear();
     }
     if (wrap_ && cellWidth_ > 0) {
         const std::size_t width = std::size_t(std::max(8.f, std::floor(textWidth() / cellWidth_) - 1));
@@ -1802,6 +1819,23 @@ void EditorElement::OnRender()
             continue;
         for (auto& [geometry, texture] : it->second.parts)
             geometry.Render({textX, lineY(line)}, texture);
+    }
+
+    // A debugged program's values, after the end of their line
+    for (const LineValue& value : lineValues_) {
+        if (value.line < first || value.line > last || value.line >= b.lineCount() || lineHidden(value.line))
+            continue;
+        const Visual end = visualOf(b.lineEnd(value.line));
+        auto& cached = valueMeshes_[value.line];
+        if (cached.parts.empty()) {
+            Rml::TexturedMeshList meshes;
+            static const Rml::String noLanguage;
+            Rml::GetFontEngineInterface()->GenerateString(render, font_, fontEffects_, value.text, {0, baseline_},
+                                    premultiplied(colors_.accent.color, 0.85f), 1.f, Rml::TextShapingContext{noLanguage}, meshes);
+            cached.parts = merge(render, meshes);
+        }
+        for (auto& [geometry, texture] : cached.parts)
+            geometry.Render({textX + std::round((end.x + 3.f) * cellWidth_), rowY(end.row)}, texture);
     }
 
     // Carets

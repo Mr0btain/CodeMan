@@ -142,10 +142,32 @@ void CodeInsight::hoverAtCaret()
 
 void CodeInsight::hover(EditorTab& tab, std::size_t offset)
 {
+    const int serial = ++requestSerial_;
+    if (debugHover) {
+        const fs::path path = tab.path;
+        const std::weak_ptr<char> alive = alive_;
+        const bool asked = debugHover(tab, offset, [this, alive, serial, path, offset](const std::string& markdown) {
+            if (alive.expired() || serial != requestSerial_)
+                return;
+            EditorTab* tab = editors_.find(path);
+            if (!tab)
+                return;
+            if (markdown.empty())
+                serverHover(*tab, offset, serial);
+            else
+                showHover(*tab, offset, markdown);
+        });
+        if (asked)
+            return;
+    }
+    serverHover(tab, offset, serial);
+}
+
+void CodeInsight::serverHover(EditorTab& tab, std::size_t offset, int serial)
+{
     LspClient* client = servers_.clientFor(tab);
     if (!client || !client->supports("hoverProvider"))
         return;
-    const int serial = ++requestSerial_;
     const fs::path path = tab.path;
     const std::weak_ptr<char> alive = alive_;
     const LspPosition position = toLspPosition(tab.editor->buffer(), offset, client->utf8());

@@ -688,7 +688,12 @@ cm-editor {
 .cm-debug-frames-pane { display: flex; flex-direction: column; width: 34%; min-width: 220dp; min-height: 0; border-right: 1dp var(--tm-hairline); }
 .cm-debug-status { padding: 4dp 12dp; white-space: normal; }
 .cm-debug-frames { flex: 1 1 0; min-height: 0; padding: 0 4dp 4dp 4dp; focus: auto; }
+.cm-debug-values { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.cm-evaluate-result { min-height: 24dp; padding: 6dp 2dp; white-space: pre-wrap; font-family: var(--tm-font-mono); }
+.cm-evaluate-error { color: var(--tm-danger); font-family: var(--tm-font-text); }
+.cm-watch-row { flex: 0 0 auto; padding: 4dp 8dp 0 8dp; }
 .cm-debug-variables { flex: 1 1 0; min-width: 0; min-height: 0; padding: 4dp; focus: auto; }
+.cm-debug-error .cm-debug-value { color: var(--tm-danger); font-family: var(--tm-font-text); }
 .cm-debug-console { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .cm-debug-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; height: 24dp; padding: 0 8dp; border-radius: var(--tm-radius-chip); cursor: pointer; }
 .cm-debug-row:hover { background-color: var(--tm-neutral-soft); }

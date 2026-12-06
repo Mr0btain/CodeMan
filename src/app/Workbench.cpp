@@ -58,7 +58,8 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "debug.debug", "run.stop", "run.editConfigurations", "build.chooseTarget", "debug.resume",
-             "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.toggleBreakpoint",
+             "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.evaluate", "debug.addWatch",
+             "debug.toggleBreakpoint",
              "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
              "debug.viewBreakpoints", "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
              "view.toggleDebug", "view.toggleTests"}},
@@ -241,6 +242,16 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     debugView_->onBreakpointEnable = [this](const std::string& key, bool enabled) { enableBreakpoint(key, enabled); };
     debugView_->onBreakpointRemove = [this](const std::string& key) { removeBreakpoint(key); };
     debugView_->onAddFunctionBreakpoint = [this] { editFunctionBreakpoint({}); };
+    debugView_->onAddWatch = [this](const std::string& expression) { addWatch(expression); };
+    debugView_->onRemoveWatch = [this](int index) {
+        debugs_->removeWatch(std::size_t(index));
+        saveSessionNow();
+    };
+    debugView_->onEditWatch = [this](int index) { editWatch(index); };
+    debugView_->onSetValue = [this](const std::string& path) { setValue(path); };
+    insight_->debugHover = [this](EditorTab& tab, std::size_t offset, std::function<void(const std::string&)> show) {
+        return debugHover(tab, offset, std::move(show));
+    };
     debugView_->onRemoveAllBreakpoints = [this] { removeAllBreakpoints(); };
     debugView_->console().onInput = [this](const std::string& text) { debugs_->evaluate(text); };
     testsView_->onRun = [this](const std::vector<std::string>&) { startTests(testsView_->selectedNames(*tests_)); };
@@ -640,6 +651,16 @@ void Workbench::addCommands()
     commands_.add({"debug.stepOver", "Step Over", "Run", [this] { debugs_->stepOver(); }, paused, "codeman://icons/step-over.svg"});
     commands_.add({"debug.stepInto", "Step Into", "Run", [this] { debugs_->stepInto(); }, paused, "codeman://icons/step-into.svg"});
     commands_.add({"debug.stepOut", "Step Out", "Run", [this] { debugs_->stepOut(); }, paused, "codeman://icons/step-out.svg"});
+    commands_.add({"debug.evaluate", "Evaluate Expression\u2026", "Run", [this] { evaluateExpression(); }, paused});
+    commands_.add({"debug.addWatch", "Add to Watches", "Run",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           addWatch(expressionAtCaret(*tab));
+                   },
+                   [this] {
+                       const EditorTab* tab = editors_->active();
+                       return tab && !expressionAtCaret(*tab).empty();
+                   }});
     commands_.add({"debug.toggleBreakpoint", "Toggle Line Breakpoint", "Run",
                    [this] {
                        if (EditorTab* tab = editors_->active())
@@ -1163,6 +1184,7 @@ bool Workbench::openProject(const fs::path& path)
     testsListedAfter_ = -1;
     debugs_->reset();
     breakpoints_ = Breakpoints::fromJson(session.breakpoints, root_);
+    debugs_->setWatches(session.watches);
     runs_->reset();
     {
         std::vector<RunConfiguration> configs;
@@ -1246,6 +1268,7 @@ void Workbench::closeProject()
     editors_->closeAll();
     tests_->reset();
     debugs_->reset();
+    debugs_->setWatches({});
     breakpoints_.clear();
     runs_->reset();
     builds_->reset();
@@ -1314,6 +1337,7 @@ Session Workbench::captureSession()
     if (const RunConfiguration* config = runs_->selected())
         session.runConfiguration = config->name;
     session.breakpoints = breakpoints_.toJson(root_);
+    session.watches = debugs_->watches();
     return session;
 }
 
@@ -1518,7 +1542,166 @@ void Workbench::showDebug()
             return;
         debugRenderPending_ = false;
         debugView_->show(*debugs_);
+        showInlineValues();
     });
+}
+
+void Workbench::showInlineValues()
+{
+    const auto [file, line] = debugs_->location();
+    const bool on = settings_.get("debugger.inlineValues", true);
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g)) {
+            std::vector<EditorElement::LineValue> values;
+            if (on && line > 0 && tab->path == file && !tab->dirty()) {
+                const TextBuffer& buffer = tab->editor->buffer();
+                const int last = std::min(line - 1, int(buffer.lineCount()) - 1);
+                const int first = std::max(0, last - 80);
+                std::vector<std::string> lines;
+                for (int i = first; i <= last; ++i)
+                    lines.push_back(buffer.lineText(std::size_t(i)));
+                for (const auto& [at, text] : inlineValues(lines, first, debugs_->frameValues()))
+                    values.push_back({std::size_t(at), text});
+            }
+            tab->editor->setLineValues(std::move(values));
+        }
+}
+
+std::string Workbench::expressionAtCaret(const EditorTab& tab) const
+{
+    EditorElement* editor = tab.editor;
+    const TextBuffer& buffer = editor->buffer();
+    const Selection& s = editor->model().primary();
+    if (!s.empty()) {
+        // The selection, if it's on one line
+        const std::string text = buffer.text(s.from(), s.to() - s.from());
+        if (text.find('\n') == std::string::npos)
+            return trim(text);
+    }
+    const std::size_t line = buffer.lineOf(editor->caret());
+    return expressionAt(buffer.lineText(line), editor->caret() - buffer.lineStart(line));
+}
+
+void Workbench::addWatch(const std::string& expression)
+{
+    const std::string text = trim(expression);
+    if (text.empty())
+        return;
+    debugs_->addWatch(text);
+    saveSessionNow();
+    debugView_->showPane(DebugView::Pane::Debugger);
+    tools_->show("debug", false);
+}
+
+void Workbench::editWatch(int index)
+{
+    if (index < 0 || std::size_t(index) >= debugs_->watches().size())
+        return;
+    tmui::editText(app_.context(),
+                   {.label = "Watch", .value = debugs_->watches()[std::size_t(index)], .hint = "Empty removes it"},
+                   [this, index](const std::string& value) {
+                       debugs_->editWatch(std::size_t(index), trim(value));
+                       saveSessionNow();
+                       return true;
+                   });
+}
+
+void Workbench::setValue(const std::string& path)
+{
+    for (const Debugs::Row& row : debugs_->rows()) {
+        if (row.path != path || row.parent <= 0)
+            continue;
+        tmui::editText(app_.context(),
+                       {.label = "Set " + row.variable.name, .value = row.variable.value,
+                        .hint = "An expression in the program's language: 42, x + 1, 'a'"},
+                       [this, path](const std::string& value) {
+                           debugs_->setValue(path, trim(value), [this](const std::string& error) {
+                               if (!error.empty())
+                                   message("Couldn't set the value: " + error);
+                           });
+                           return true;
+                       });
+        return;
+    }
+}
+
+bool Workbench::debugHover(EditorTab& tab, std::size_t offset, std::function<void(const std::string&)> show)
+{
+    if (!debugs_->paused())
+        return false;
+    const TextBuffer& buffer = tab.editor->buffer();
+    const std::size_t line = buffer.lineOf(offset);
+    const std::string expression = expressionAt(buffer.lineText(line), offset - buffer.lineStart(line));
+    if (expression.empty())
+        return false;
+    // Not a value (a type, a function): the language server says what it is
+    return debugs_->evaluate(expression, "hover", [show](const Debugs::Variable& result, const std::string& error) {
+        if (!error.empty() || result.value.empty()) {
+            show({});
+            return;
+        }
+        std::string markdown = "```cpp\n" + result.name + " = " + result.value + "\n```";
+        if (!result.type.empty())
+            markdown += "\n\n*" + result.type + "*";
+        show(markdown);
+    });
+}
+
+void Workbench::evaluateExpression()
+{
+    struct Form {
+        tmui::TextField expression;
+        Rml::Element* result = nullptr;
+        std::string last;
+    };
+    auto form = std::make_shared<Form>();
+    std::string initial;
+    if (EditorTab* tab = editors_->active())
+        initial = expressionAtCaret(*tab);
+    tmui::Dialog dialog = tmui::Dialog::open(app_.context(), {.title = "Evaluate Expression",
+                                                              .description = "In the chosen frame, in the program's language.",
+                                                              .maxWidth = 560.f});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* fields = addDiv(content, "cm-run-config-fields cm-evaluate-fields");
+    form->expression = tmui::TextField(fields, {.label = "Expression", .placeholder = "p.x * 2", .value = initial});
+    form->result = addDiv(fields, "cm-evaluate-result tm-body");
+    auto run = [this, form] {
+        const std::string expression = trim(form->expression.value());
+        if (expression.empty())
+            return;
+        form->last = expression;
+        form->result->SetInnerRML("<span class=\"tm-muted\">Evaluating\u2026</span>");
+        const std::weak_ptr<Form> weak = form;
+        const bool asked = debugs_->evaluate(expression, "watch", [weak](const Debugs::Variable& result, const std::string& error) {
+            const std::shared_ptr<Form> form = weak.lock();
+            if (!form || !form->result)
+                return;
+            if (!error.empty())
+                form->result->SetInnerRML("<span class=\"cm-evaluate-error\">" + escapeRml(error) + "</span>");
+            else
+                form->result->SetInnerRML("<span class=\"cm-evaluate-value\">= " + escapeRml(result.value) + "</span>" +
+                                          (result.type.empty() ? "" : "<span class=\"tm-caption tm-faint\"> " +
+                                                                          escapeRml(result.type) + "</span>"));
+        });
+        if (!asked)
+            form->result->SetInnerRML("<span class=\"cm-evaluate-error\">The program isn't paused.</span>");
+    };
+    form->expression.onSubmit([run](const std::string&) { run(); });
+    dialog.addAction("Add to Watches", {.variant = tmui::Variant::Ghost}, [this, form, dialog]() mutable {
+        const std::string expression = trim(form->expression.value());
+        dialog.close();
+        addWatch(expression);
+    });
+    dialog.addAction("Close", {.variant = tmui::Variant::Secondary}, [form, dialog]() mutable {
+        form->result = nullptr;
+        dialog.close();
+    });
+    dialog.addAction("Evaluate", {.variant = tmui::Variant::Primary}, run);
+    form->expression.focus();
+    if (!initial.empty())
+        run();
 }
 
 void Workbench::startDebug()

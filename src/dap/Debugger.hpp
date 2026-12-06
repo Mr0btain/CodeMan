@@ -88,6 +88,22 @@ std::vector<std::string> exceptionFilters(const nlohmann::json& available, bool 
 bool validHitCondition(const std::string& text);
 
 /**
+ * The expression to show the value of at byte [column] of [line]: the name there, with the names it's a member of
+ * (p->next.x on x; p->next on next). Empty when there's no name there, or it's in a comment or a string. [start] gets
+ * where it starts
+ */
+std::string expressionAt(const std::string& line, std::size_t column, std::size_t* start = nullptr);
+
+/**
+ * Values to show at the ends of lines while paused. [lines] are the text of the lines from [first] down to the one
+ * the program stopped at (the last); [values] are the frame's variables, by name. Each line that names some (not as a
+ * member, a comment or a string) gets "a = 1, b = 2", in the order they come. Lines above the function's own first
+ * line (one at the left edge with a parenthesis) are left alone. Long values are cut short
+ */
+std::vector<std::pair<int, std::string>> inlineValues(const std::vector<std::string>& lines, int first,
+                                                      const std::vector<std::pair<std::string, std::string>>& values);
+
+/**
  * A project's breakpoints: on lines, in files and lines order; on functions, in the order they were added; and
  * whether C++ exceptions stop the program when thrown or caught
  */

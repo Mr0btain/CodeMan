@@ -64,6 +64,8 @@ struct Session {
     std::string runConfiguration;
     // Line, function and exception breakpoints (Breakpoints::toJson)
     nlohmann::json breakpoints;
+    // The debugger's watches: expressions
+    std::vector<std::string> watches;
 
     nlohmann::json toJson() const;
     static Session fromJson(const nlohmann::json& json);

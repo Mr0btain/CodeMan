@@ -131,6 +131,15 @@ public:
     /** The line a debugged program is stopped at, marked in the gutter and behind the text; npos for none */
     void setExecutionLine(std::size_t line);
     std::size_t executionLine() const { return executionLine_; }
+    /** A debugged program's values, drawn after the end of their line ("x = 3, p = {...}") */
+    struct LineValue {
+        std::size_t line = 0;
+        std::string text;
+        bool operator==(const LineValue&) const = default;
+    };
+    /** The values to show; any change to the text takes them away, as they may no longer be true */
+    void setLineValues(std::vector<LineValue> values);
+    const std::vector<LineValue>& lineValues() const { return lineValues_; }
     /** A click on a line number (not a fold marker), with the line; true if it did something (a breakpoint) */
     void onGutterClick(std::function<bool(std::size_t line)> handler) { gutterClickHandler_ = std::move(handler); }
     /** A right click on a line number, with the line; true if it did something (edit the breakpoint there) */
@@ -336,6 +345,8 @@ private:
 
     std::unordered_map<std::size_t, LineGeometry> lines_;
     std::unordered_map<std::size_t, LineGeometry> numbers_;
+    std::vector<LineValue> lineValues_;
+    std::unordered_map<std::size_t, LineGeometry> valueMeshes_;
 
     std::unique_ptr<EditorInputContext> inputContext_;
     int compositionStart_ = 0, compositionEnd_ = 0;

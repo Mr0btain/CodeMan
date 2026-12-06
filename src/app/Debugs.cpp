@@ -462,6 +462,7 @@ void Debugs::stopped(int thread, const std::string& reason)
     state_ = State::Paused;
     thread_ = thread;
     stopReason_ = reason;
+    watchValues_.assign(watches_.size(), {});
     frames_.clear();
     frame_ = -1;
     scopes_.clear();
@@ -505,6 +506,7 @@ void Debugs::readFrames()
                                  break;
                              }
                          readScopes();
+                         readWatches();
                          if (onLocation)
                              onLocation();
                          changed();
@@ -521,6 +523,7 @@ void Debugs::selectFrame(int index)
     children_.clear();
     loading_.clear();
     readScopes();
+    readWatches();
     if (onLocation)
         onLocation();
     changed();
@@ -581,6 +584,7 @@ std::vector<Debugs::Row> Debugs::rows() const
             row.path = path + kSeparator + v.name;
             row.depth = depth;
             row.variable = v;
+            row.parent = reference;
             row.expanded = v.reference > 0 && expanded_.count(row.path) > 0;
             row.loading = row.expanded && !children_.count(v.reference);
             const std::string childPath = row.path;
@@ -590,6 +594,32 @@ std::vector<Debugs::Row> Debugs::rows() const
                 addChildren(v.reference, childPath, depth + 1);
         }
     };
+    if (!watches_.empty()) {
+        Row row;
+        row.path = watchesName;
+        row.variable.name = watchesName;
+        row.variable.reference = -1; // it opens and closes, but isn't read
+        row.scope = true;
+        row.expanded = !collapsedScopes_.count(watchesName);
+        out.push_back(row);
+        for (std::size_t i = 0; row.expanded && i < watches_.size(); ++i) {
+            Row w;
+            w.path = std::string(watchesName) + kSeparator + watches_[i];
+            w.depth = 1;
+            w.watch = int(i);
+            if (i < watchValues_.size() && !watchValues_[i].name.empty())
+                w.variable = watchValues_[i];
+            w.variable.name = watches_[i];
+            w.expanded = w.variable.reference > 0 && expanded_.count(w.path) > 0;
+            w.loading = w.expanded && !children_.count(w.variable.reference);
+            const bool open = w.expanded;
+            const int reference = w.variable.reference;
+            const std::string path = w.path;
+            out.push_back(std::move(w));
+            if (open)
+                addChildren(reference, path, 2);
+        }
+    }
     for (const Variable& s : scopes_) {
         Row row;
         row.path = s.name;
@@ -608,7 +638,7 @@ std::vector<Debugs::Row> Debugs::rows() const
 void Debugs::toggle(const std::string& path)
 {
     for (const Row& row : rows()) {
-        if (row.path != path || row.variable.reference <= 0)
+        if (row.path != path || row.variable.reference == 0)
             continue;
         const bool open = !row.expanded;
         if (row.scope && !row.variable.expensive) {
@@ -621,11 +651,174 @@ void Debugs::toggle(const std::string& path)
         } else {
             expanded_.erase(path);
         }
-        if (open)
+        if (open && row.variable.reference > 0)
             readVariables(row.variable.reference, path);
         changed();
         return;
     }
+}
+
+void Debugs::readWatches()
+{
+    watchValues_.assign(watches_.size(), {});
+    for (std::size_t i = 0; i < watches_.size(); ++i)
+        readWatch(i);
+}
+
+void Debugs::readWatch(std::size_t index)
+{
+    if (index >= watches_.size())
+        return;
+    const std::string expression = watches_[index];
+    const int frameId = frame_ >= 0 ? frames_[std::size_t(frame_)].id : -1;
+    auto done = [this, index, expression, frameId](const Variable& result, const std::string& error) {
+        // Another frame was chosen meanwhile, or the watches changed
+        if (frame_ < 0 || frames_[std::size_t(frame_)].id != frameId || index >= watches_.size() || watches_[index] != expression)
+            return;
+        if (watchValues_.size() < watches_.size())
+            watchValues_.resize(watches_.size());
+        Variable& value = watchValues_[index];
+        value = result;
+        value.name = expression;
+        if (!error.empty()) {
+            value.value = error;
+            value.error = true;
+            value.reference = 0;
+        }
+        // What was open at the last stop opens again
+        const std::string path = std::string(watchesName) + kSeparator + expression;
+        if (value.reference > 0 && expanded_.count(path))
+            readVariables(value.reference, path);
+        changed();
+    };
+    evaluate(expression, "watch", done);
+}
+
+bool Debugs::evaluate(const std::string& expression, const std::string& context,
+                      std::function<void(const Variable& result, const std::string& error)> done)
+{
+    if (!client_ || state_ != State::Paused || frame_ < 0)
+        return false;
+    Json args = {{"expression", expression}, {"context", context}, {"frameId", frames_[std::size_t(frame_)].id}};
+    client_->request("evaluate", args, then([expression, done](const Json& body) {
+                         Variable result = variableOf(body);
+                         result.name = expression;
+                         done(result, {});
+                     }, true),
+                     orElse([done](const std::string& why) { done({}, why.empty() ? "Couldn't evaluate it" : why); }, true));
+    return true;
+}
+
+void Debugs::setValue(const std::string& path, const std::string& value, std::function<void(const std::string& error)> done)
+{
+    for (const Row& row : rows()) {
+        if (row.path != path)
+            continue;
+        if (!client_ || state_ != State::Paused || row.parent <= 0 || !capabilities_.value("supportsSetVariable", false)) {
+            done(adapter_.id + " can't set this value");
+            return;
+        }
+        client_->request("setVariable", {{"variablesReference", row.parent}, {"name", row.variable.name}, {"value", value}},
+                         then([this, done](const Json&) {
+                             // Others may have changed with it (a reference, a member): read it all again
+                             children_.clear();
+                             loading_.clear();
+                             scopes_.clear();
+                             readScopes();
+                             readWatches();
+                             changed();
+                             done({});
+                         }, true),
+                         orElse([done](const std::string& why) { done(why.empty() ? "The debugger refused the value" : why); }, true));
+        return;
+    }
+    done("It's gone: the program moved on");
+}
+
+void Debugs::setWatches(std::vector<std::string> watches)
+{
+    watches_ = std::move(watches);
+    std::erase_if(watches_, [](const std::string& w) { return w.empty(); });
+    if (paused())
+        readWatches();
+    else
+        watchValues_.assign(watches_.size(), {});
+    changed();
+}
+
+void Debugs::addWatch(const std::string& expression)
+{
+    if (expression.empty())
+        return;
+    watches_.push_back(expression);
+    watchValues_.resize(watches_.size());
+    collapsedScopes_.erase(watchesName);
+    if (paused())
+        readWatch(watches_.size() - 1);
+    changed();
+}
+
+void Debugs::removeWatch(std::size_t index)
+{
+    if (index >= watches_.size())
+        return;
+    watches_.erase(watches_.begin() + std::ptrdiff_t(index));
+    if (index < watchValues_.size())
+        watchValues_.erase(watchValues_.begin() + std::ptrdiff_t(index));
+    changed();
+}
+
+void Debugs::editWatch(std::size_t index, const std::string& expression)
+{
+    if (index >= watches_.size())
+        return;
+    if (expression.empty()) {
+        removeWatch(index);
+        return;
+    }
+    watches_[index] = expression;
+    watchValues_.resize(watches_.size());
+    watchValues_[index] = {};
+    if (paused())
+        readWatch(index);
+    changed();
+}
+
+std::vector<std::pair<std::string, std::string>> Debugs::frameValues() const
+{
+    std::vector<std::pair<std::string, std::string>> out;
+    if (state_ != State::Paused)
+        return out;
+    for (const Variable& s : scopes_) {
+        if (s.expensive)
+            continue;
+        const auto it = children_.find(s.reference);
+        if (it == children_.end())
+            continue;
+        for (const Variable& v : it->second) {
+            if (v.name.empty() || v.value.empty())
+                continue;
+            std::string value = v.value;
+            // gdb shows a reference by its address ("@0x7ffe…"), and one to a plain value as "@0x7ffe…: 5"
+            if (value.rfind("@0x", 0) == 0) {
+                const std::size_t colon = value.find(": ");
+                value = colon == std::string::npos ? std::string() : value.substr(colon + 2);
+            }
+            if (value.empty() || value == "{...}") {
+                // Its members, if they've been read; otherwise that it has some
+                value = "{";
+                if (const auto members = children_.find(v.reference); v.reference > 0 && members != children_.end()) {
+                    for (const Variable& m : members->second)
+                        value += (value.size() > 1 ? ", " : "") + m.name + " = " + m.value;
+                } else {
+                    value += "\u2026";
+                }
+                value += "}";
+            }
+            out.emplace_back(v.name, value);
+        }
+    }
+    return out;
 }
 
 std::pair<fs::path, int> Debugs::location() const

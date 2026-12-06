@@ -1525,6 +1525,99 @@ public:
             bench_.debugView().onBreakpointEnable("Xthrown", false);
             bench_.commands().run("debug.removeAllBreakpoints");
             bench_.debugView().showPane(cm::DebugView::Pane::Debugger);
+
+            // Phase 5, part 3: looking at values. Paused in area() the first time: p is {0, 2}, a is 0
+            tab = bench_.editors().find(mainFile);
+            tab->editor->setCaret(tab->editor->buffer().lineStart(5));
+            bench_.commands().run("debug.toggleBreakpoint");
+            bench_.debugView().onAddWatch("p.y * 10");
+            bench_.debugView().onAddWatch("no_such_name");
+            frames(1);
+            check("Watches are added, and the session keeps them",
+                  debugs.watches().size() == 2 && bench_.currentSession().watches.size() == 2);
+            auto watchRow = [&](int index) -> std::optional<cm::Debugs::Row> {
+                for (const cm::Debugs::Row& row : debugs.rows())
+                    if (row.watch == index)
+                        return row;
+                return std::nullopt;
+            };
+            bench_.commands().run("debug.debug");
+            waitFor([&] {
+                return debugs.paused() && watchRow(0) && !watchRow(0)->variable.value.empty() && watchRow(1) &&
+                       !watchRow(1)->variable.value.empty() && !localValue("a").empty();
+            }, 120000);
+            check("Watches are evaluated at the stop, above the scopes; one that can't be says why",
+                  debugs.paused() && debugs.location().second == 6 && debugs.rows().front().path == "Watches" &&
+                      watchRow(0) && watchRow(0)->variable.value == "20" && watchRow(1) && watchRow(1)->variable.error);
+            frames(2);
+            auto valueOn = [&](std::size_t line) {
+                for (const cm::EditorElement::LineValue& v : tab->editor->lineValues())
+                    if (v.line == line)
+                        return v.text;
+                return std::string();
+            };
+            check("The frame's values show at the ends of their lines",
+                  valueOn(3).rfind("p = {", 0) == 0 && valueOn(4).rfind("a = 0, p = {", 0) == 0 && valueOn(16).empty());
+            if (valueOn(3).rfind("p = {", 0) != 0 || valueOn(4).rfind("a = 0, p = {", 0) != 0)
+                for (const cm::EditorElement::LineValue& v : tab->editor->lineValues())
+                    std::printf("       %zu: %s\n", v.line, v.text.c_str());
+            snap("values.png");
+
+            // Hover over p.y: its value, from the debugger
+            const std::size_t yAt = tab->editor->buffer().lineStart(4) + tab->editor->buffer().lineText(4).rfind(".y") + 1;
+            bench_.insight().hover(*tab, yAt);
+            waitFor([&] { return bench_.insight().hoverText().find("p.y = 2") != std::string::npos; }, 10000);
+            check("Hover shows the value of the expression under the mouse",
+                  bench_.insight().hoverText().find("p.y = 2") != std::string::npos);
+            if (bench_.insight().hoverText().find("p.y = 2") == std::string::npos)
+                std::printf("       hover: %s\n", bench_.insight().hoverText().c_str());
+            bench_.insight().hideHover();
+
+            // Evaluate Expression, from the caret
+            tab->editor->setCaret(tab->editor->buffer().lineStart(5) + 11); // on a in "return a;"
+            bench_.commands().run("debug.evaluate");
+            Rml::Element* evaluated = nullptr;
+            Rml::Element* closeButton = nullptr;
+            waitFor([&] {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementList found;
+                    app_.context()->GetDocument(d)->GetElementsByClassName(found, "cm-evaluate-result");
+                    if (!found.empty()) {
+                        evaluated = found.front();
+                        if (Rml::Element* actions = app_.context()->GetDocument(d)->GetElementById("tm-dialog-actions"))
+                            closeButton = actions->GetNumChildren() > 1 ? actions->GetChild(1) : nullptr;
+                    }
+                }
+                return evaluated && evaluated->GetInnerRML().find("= 0") != std::string::npos;
+            }, 10000);
+            check("Evaluate Expression evaluates what's at the caret",
+                  evaluated && evaluated->GetInnerRML().find("= 0") != std::string::npos);
+            snap("evaluate.png");
+            if (closeButton)
+                click(closeButton);
+            frames(2);
+
+            // Set a's value: area() returns it, so the total changes
+            std::string aPath;
+            for (const cm::Debugs::Row& row : debugs.rows())
+                if (row.variable.name == "a" && row.depth == 1 && row.parent > 0)
+                    aPath = row.path;
+            std::string setError = "not called";
+            debugs.setValue(aPath, "41", [&](const std::string& error) { setError = error; });
+            waitFor([&] { return localValue("a") == "41"; }, 10000);
+            check("Setting a variable's value changes it in the program", setError.empty() && localValue("a") == "41");
+            bench_.commands().run("debug.toggleBreakpoint"); // the caret is on its line
+            const int sessions6 = debugs.sessions();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.sessions() > sessions6; }, 20000);
+            frames(1);
+            check("The program goes on with the value set, and the values leave the editor",
+                  debugs.console().find("total 61") != std::string::npos && tab->editor->lineValues().empty());
+
+            bench_.debugView().onRemoveWatch(1);
+            bench_.debugView().onRemoveWatch(0);
+            frames(1);
+            check("Watches can be removed", debugs.watches().empty() && bench_.currentSession().watches.empty());
             tools.hide("debug");
             frames(1);
         }

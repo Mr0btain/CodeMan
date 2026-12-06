@@ -45,6 +45,12 @@ public:
     /** Goes to the definition of what's at [offset]; false if no server can answer */
     bool gotoDefinition(EditorTab& tab, std::size_t offset);
 
+    /**
+     * Asked first on hover: while a program is paused, the debugger shows the value under the mouse. Returns false to
+     * leave it to the language server; otherwise calls [show] with the popup's markdown (empty: ask the server after all)
+     */
+    std::function<bool(EditorTab& tab, std::size_t offset, std::function<void(const std::string& markdown)> show)> debugHover;
+
     /** Go to [position] in [file]; [utf8] says how its character counts */
     std::function<void(const std::filesystem::path& file, LspPosition position, bool utf8)> onNavigate;
     std::function<void(const std::string&)> onMessage;
@@ -52,6 +58,8 @@ public:
 private:
     void onMouseMove(Rml::Element* target, float x, float y);
     void showHover(EditorTab& tab, std::size_t offset, const std::string& markdown);
+    /** The language server's hover, for request [serial] */
+    void serverHover(EditorTab& tab, std::size_t offset, int serial);
     EditorTab* tabOf(Rml::Element* element) const;
 
     tmui::App& app_;

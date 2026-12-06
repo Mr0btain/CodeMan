@@ -149,6 +149,157 @@ bool validHitCondition(const std::string& text)
     return std::stoi(text) >= 1;
 }
 
+namespace {
+
+bool nameChar(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+
+/** For each byte of [line], whether it's code: not in a comment or a string */
+std::vector<bool> codeBytes(const std::string& line)
+{
+    std::vector<bool> code(line.size(), true);
+    char quote = 0;
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        const char c = line[i];
+        if (quote) {
+            code[i] = false;
+            if (c == '\\')
+                code[std::min(i + 1, line.size() - 1)] = false, ++i;
+            else if (c == quote)
+                quote = 0;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+            code[i] = false;
+        } else if (c == '/' && i + 1 < line.size() && (line[i + 1] == '/' || line[i + 1] == '*')) {
+            // The rest of the line (a block comment's end isn't looked for: values are a hint)
+            std::fill(code.begin() + std::ptrdiff_t(i), code.end(), false);
+            break;
+        }
+    }
+    return code;
+}
+
+/** Where the member access before byte [at] starts (the '.' or "->"), or npos */
+std::size_t memberAccessBefore(const std::string& line, std::size_t at)
+{
+    std::size_t i = at;
+    while (i > 0 && (line[i - 1] == ' ' || line[i - 1] == '\t'))
+        --i;
+    if (i >= 1 && line[i - 1] == '.')
+        return i - 1;
+    if (i >= 2 && line[i - 1] == '>' && line[i - 2] == '-')
+        return i - 2;
+    return std::string::npos;
+}
+
+std::string shortValue(std::string value)
+{
+    for (char& c : value)
+        if (c == '\n' || c == '\r' || c == '\t')
+            c = ' ';
+    if (value.size() > 60) {
+        std::size_t cut = 57;
+        while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xC0) == 0x80)
+            --cut; // not in the middle of a character
+        value = value.substr(0, cut) + "…";
+    }
+    return value;
+}
+
+} // namespace
+
+std::string expressionAt(const std::string& line, std::size_t column, std::size_t* start)
+{
+    if (column > line.size())
+        return {};
+    // On a name, or just after one
+    std::size_t at = column;
+    if (at == line.size() || !nameChar(line[at])) {
+        if (at == 0 || !nameChar(line[at - 1]))
+            return {};
+        --at;
+    }
+    const std::vector<bool> code = codeBytes(line);
+    if (!code[at])
+        return {};
+    std::size_t from = at, to = at;
+    while (from > 0 && nameChar(line[from - 1]))
+        --from;
+    while (to < line.size() && nameChar(line[to]))
+        ++to;
+    if (std::isdigit(static_cast<unsigned char>(line[from])))
+        return {}; // a number
+    // The names it's a member of: a.b->c
+    std::size_t begin = from;
+    for (std::size_t access; (access = memberAccessBefore(line, begin)) != std::string::npos;) {
+        std::size_t name = access;
+        while (name > 0 && (line[name - 1] == ' ' || line[name - 1] == '\t'))
+            --name;
+        std::size_t nameStart = name;
+        while (nameStart > 0 && nameChar(line[nameStart - 1]))
+            --nameStart;
+        if (nameStart == name || std::isdigit(static_cast<unsigned char>(line[nameStart])))
+            break; // f().x, (a).x: not a name, so just the member
+        begin = nameStart;
+    }
+    if (start)
+        *start = begin;
+    std::string out;
+    for (std::size_t i = begin; i < to; ++i)
+        if (line[i] != ' ' && line[i] != '\t')
+            out += line[i];
+    return out;
+}
+
+std::vector<std::pair<int, std::string>> inlineValues(const std::vector<std::string>& lines, int first,
+                                                      const std::vector<std::pair<std::string, std::string>>& values)
+{
+    std::vector<std::pair<int, std::string>> out;
+    if (lines.empty() || values.empty())
+        return out;
+    // From the function's first line: the last one at the left edge with a parenthesis, at or above the stop
+    std::size_t top = 0;
+    for (std::size_t i = lines.size(); i-- > 0;) {
+        const std::string& text = lines[i];
+        if (!text.empty() && nameChar(text[0]) && text.find('(') != std::string::npos) {
+            top = i;
+            break;
+        }
+    }
+    for (std::size_t i = top; i < lines.size(); ++i) {
+        const std::string& text = lines[i];
+        const std::vector<bool> code = codeBytes(text);
+        std::vector<std::string> named;
+        for (std::size_t at = 0; at < text.size();) {
+            if (!nameChar(text[at]) || !code[at]) {
+                ++at;
+                continue;
+            }
+            std::size_t end = at;
+            while (end < text.size() && nameChar(text[end]))
+                ++end;
+            const std::string name = text.substr(at, end - at);
+            const bool member = memberAccessBefore(text, at) != std::string::npos;
+            if (!member && std::find(named.begin(), named.end(), name) == named.end())
+                for (const auto& [known, value] : values)
+                    if (known == name) {
+                        named.push_back(name);
+                        break;
+                    }
+            at = end;
+        }
+        std::string shown;
+        for (const std::string& name : named)
+            for (const auto& [known, value] : values)
+                if (known == name) {
+                    shown += (shown.empty() ? "" : ", ") + name + " = " + shortValue(value);
+                    break;
+                }
+        if (!shown.empty())
+            out.emplace_back(first + int(i), shown);
+    }
+    return out;
+}
+
 std::vector<const LineBreakpoint*> Breakpoints::in(const fs::path& file) const
 {
     std::vector<const LineBreakpoint*> out;

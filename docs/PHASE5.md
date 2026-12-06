@@ -1,6 +1,6 @@
 # Phase 5: Debugger
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1 to 3 are done.
 
 - **Part 1: a first debug session.** A DAP client, gdb's DAP mode and lldb-dap, Debug from a run configuration,
   line breakpoints in the gutter, the execution point, stepping, and a Debug window with frames, a lazy variables
@@ -112,9 +112,55 @@ Status: **in progress**. Parts 1 and 2 are done.
 - **The session file** keeps all of it: `breakpoints` is now `{lines, functions, exceptions}`. The plain list of line
   breakpoints that part 1 saved is still read.
 
-## Self-test (155 of 155 pass)
+## Looking at values (part 3)
 
-The Phase 4 checks pass. These are new in part 2, and run when cmake and gdb are installed:
+![Values in the editor, and watches](phase5/values.png)
+
+- **Watches**:
+  - The field above the variables tree adds one: an expression, Enter adds it. **Add to Watches** (the Run menu) adds
+    the selection, or the expression at the caret.
+  - They're shown first in the tree, under Watches, and evaluated in the chosen frame at each stop and when another
+    frame is chosen.
+  - One with members opens like a variable, and stays open from stop to stop.
+  - One that can't be evaluated shows why, in red ("No symbol "no_such_name" in current context.").
+  - A cross removes one; double-clicking one changes its expression.
+  - They're the project's, kept in its session, and shown (without values) when nothing is paused.
+- **Evaluate Expression** (Alt+F8, while paused):
+  - A dialog that evaluates an expression in the chosen frame: the value and its type, or why not. It starts with
+    the selection or the expression at the caret, already evaluated.
+  - Enter or **Evaluate** runs it again; **Add to Watches** keeps it.
+
+  ![Evaluate Expression](phase5/evaluate.png)
+- **Values in the editor** (`debugger.inlineValues`, on by default):
+  - While paused, the chosen frame's variables are shown at the ends of the lines that use them: `a = 0, p = {…}`,
+    in the order they come.
+  - Only the lines from the function's own first line down to the one stopped at are shown. That first line is the
+    last one at the left edge with a parenthesis.
+  - A name after `.` or `->` is a member, not the variable, and names in comments and strings don't count.
+  - Long values are cut short. A struct shows its members if they've been read (opened in the tree), `{…}` if not.
+  - gdb shows a reference by its address (`@0x7ffe…`): the editor shows what it refers to instead.
+  - Any edit takes the values away, as they may no longer be true. So does going on.
+- **Hover** while paused shows the value of the expression under the mouse, from the debugger:
+  - On `y` in `p.y`, it's `p.y = 2`, with its type.
+  - What the debugger can't evaluate (a type, a function, a keyword) gets the language server's hover, as before.
+- **Setting a value**:
+  - Double-clicking a variable asks for a new value: an expression, in the program's language.
+  - It's sent with `setVariable`. Everything shown is then read again, as other values may have changed with it.
+
+## Self-test (163 of 163 pass)
+
+The Phase 4 checks pass. These are new in part 3:
+
+- Watches are added, and the session keeps them.
+- At the stop, the watches are evaluated above the scopes, and one that can't be says why.
+- The frame's values show at the ends of their lines.
+- Hover shows `p.y = 2` from the debugger.
+- Evaluate Expression evaluates what's at the caret.
+- Setting `a` to 41 changes it in the program: the total comes out 61, not 20. The values leave the editor when the
+  program goes on.
+- Watches can be removed.
+
+These are new in part 2, and run when cmake and gdb are installed:
 
 - Remove All Breakpoints empties the gutter.
 - Edit Breakpoint adds one with a condition and a hit count, drawn with a bar, and the session keeps it.
@@ -145,6 +191,7 @@ The unit tests cover:
   - toggling, order, moving with edits, and what the adapter verified;
   - conditions, logpoints, function breakpoints and the exception switches;
   - the session file, in both its forms.
+- The expression under the mouse (members, comments, strings, numbers), and the values at the ends of lines.
 - The request arguments for each adapter, the exception filters for each, finding an adapter, and launch arguments.
 - Two sessions with the real gdb, when it's installed:
   - initialize, launch, a breakpoint, the stack, an evaluation and a failing one, continue, the exit code and
@@ -172,3 +219,5 @@ The unit tests cover:
    Joining output into lines, as the program's output needs, ran them together.
 7. **gdb reports a breakpoint stop for every kind.** Function, exception and line breakpoints all stop with
    `reason: "breakpoint"`. Telling them apart needs the ids from each request's answer.
+8. **gdb shows a reference by its address.** A `const Point&` argument's value is `@0x7fffffffec00`, and a
+   reference to an `int` is `@0x7ffe…: 5`. Next to the code, CodeMan shows what's referred to instead.

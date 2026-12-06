@@ -137,6 +137,51 @@ TEST_CASE("breakpoints: conditions, logpoints, functions and exceptions")
     CHECK(cm::exceptionFilters(lldb, true, true) == std::vector<std::string>{"cpp_catch", "cpp_throw"});
 }
 
+TEST_CASE("the expression under the mouse")
+{
+    const std::string line = "    total += p->next.x * count; // x here";
+    std::size_t start = 0;
+    CHECK(cm::expressionAt(line, line.find("total") + 2, &start) == "total");
+    CHECK(start == 4);
+    CHECK(cm::expressionAt(line, line.find(".x") + 1) == "p->next.x");
+    CHECK(cm::expressionAt(line, line.find("next") + 1) == "p->next");
+    CHECK(cm::expressionAt(line, line.find("p->")) == "p");
+    CHECK(cm::expressionAt(line, line.find("count") + 5) == "count"); // just after the name
+    CHECK(cm::expressionAt(line, line.find("+=")).empty());
+    CHECK(cm::expressionAt(line, line.rfind("x")).empty()); // in a comment
+    CHECK(cm::expressionAt("f(\"name\")", 4).empty()); // in a string
+    CHECK(cm::expressionAt("a = 42;", 5).empty()); // a number
+    CHECK(cm::expressionAt("f().x", 4) == "x"); // a call isn't evaluated
+    CHECK(cm::expressionAt("a . b", 4) == "a.b");
+    CHECK(cm::expressionAt("", 0).empty());
+    CHECK(cm::expressionAt("ab", 9).empty());
+}
+
+TEST_CASE("values at the ends of lines")
+{
+    const std::vector<std::string> lines = {
+        "int helper() { return 1; }",
+        "int area(const Point& p) {",
+        "    int a = p.x * p.y; // a, p",
+        "    std::string s = \"a\";",
+        "    other.a = a + a;",
+        "    return a;",
+    };
+    const std::vector<std::pair<std::string, std::string>> values = {
+        {"p", "{x = 3, y = 4}"}, {"a", "12"}, {"s", std::string(80, 'z')}};
+    const auto shown = cm::inlineValues(lines, 10, values);
+    // From the function's own first line: helper() above is left alone
+    REQUIRE(shown.size() == 5);
+    CHECK(shown[0] == std::pair<int, std::string>{11, "p = {x = 3, y = 4}"});
+    CHECK(shown[1] == std::pair<int, std::string>{12, "a = 12, p = {x = 3, y = 4}"}); // in order; x isn't p's x
+    CHECK(shown[2].first == 13);
+    CHECK(shown[2].second.size() < 70); // cut short
+    CHECK(shown[2].second.find("a = ") == std::string::npos); // "a" in a string
+    CHECK(shown[3] == std::pair<int, std::string>{14, "a = 12"}); // other.a is a member
+    CHECK(shown[4] == std::pair<int, std::string>{15, "a = 12"});
+    CHECK(cm::inlineValues(lines, 0, {}).empty());
+}
+
 TEST_CASE("debug adapters and launching")
 {
     using Kind = cm::DebugAdapter::Kind;

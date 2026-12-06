@@ -222,6 +222,18 @@ private:
     void showBreakpoints(const std::filesystem::path& file = {});
     /** Redraws the Debug window after this frame's changes */
     void showDebug();
+    /** Shows the paused frame's values at the ends of its lines, in the editor (debugger.inlineValues) */
+    void showInlineValues();
+    /** The selection, if it's on one line, or the expression at the caret (p->next.x) */
+    std::string expressionAtCaret(const EditorTab& tab) const;
+    void addWatch(const std::string& expression);
+    void editWatch(int index);
+    /** Asks for a new value for the variable at [path] and sets it */
+    void setValue(const std::string& path);
+    /** Hover while paused: the value of the expression under the mouse */
+    bool debugHover(EditorTab& tab, std::size_t offset, std::function<void(const std::string&)> show);
+    /** The Evaluate Expression dialog (Alt+F8) */
+    void evaluateExpression();
     /** The debugger stopped somewhere, or moved on: open the place and mark it */
     void showExecutionPoint();
     bool testsRenderPending_ = false;

@@ -9,6 +9,7 @@
 #include <RmlUi/Core/ElementDocument.h>
 
 #include <tmui/components/Button.hpp>
+#include <tmui/components/Inputs.hpp>
 
 namespace cm {
 
@@ -117,14 +118,15 @@ DebugView::DebugView(Rml::Element* content)
     content->SetInnerRML("<div class=\"cm-debug-main\">"
                          "<div class=\"cm-debug-frames-pane\"><div class=\"cm-debug-status tm-caption tm-muted\"/>"
                          "<div class=\"cm-debug-frames tm-scroll\" tabindex=\"0\"/></div>"
-                         "<div class=\"cm-debug-variables tm-scroll\" tabindex=\"0\"/></div>"
+                         "<div class=\"cm-debug-values\"><div class=\"cm-watch-row\"/>"
+                         "<div class=\"cm-debug-variables tm-scroll\" tabindex=\"0\"/></div></div>"
                          "<div class=\"cm-debug-console cm-hidden\"/>"
                          "<div class=\"cm-debug-breakpoints cm-hidden\"><div class=\"cm-bp-toolbar\"/>"
                          "<div class=\"cm-bp-list tm-scroll\" tabindex=\"0\"/></div>");
     main_ = content->GetChild(0);
     status_ = main_->GetChild(0)->GetChild(0);
     frames_ = main_->GetChild(0)->GetChild(1);
-    variables_ = main_->GetChild(1);
+    variables_ = main_->GetChild(1)->GetChild(1);
     consolePane_ = content->GetChild(1);
     breakpointsPane_ = content->GetChild(2);
     breakpointList_ = breakpointsPane_->GetChild(1);
@@ -137,12 +139,44 @@ DebugView::DebugView(Rml::Element* content)
         if (!index.empty() && onFrame)
             onFrame(std::stoi(index));
     });
+    tmui::TextField watchField(main_->GetChild(1)->GetChild(0),
+                               {.placeholder = "Add a watch: an expression, Enter adds it", .size = tmui::Size::Small,
+                                .leadingIcon = "eye"});
+    watchInput_ = watchField.element();
+    watchField.onSubmit([this, alive, watchField](const std::string& text) mutable {
+        if (alive.expired() || text.find_first_not_of(" \t") == std::string::npos)
+            return;
+        watchField.setValue("");
+        if (onAddWatch)
+            onAddWatch(text);
+    });
     listen(variables_, Rml::EventId::Click, [this, alive](Rml::Event& event) {
         if (alive.expired())
             return;
+        if (within(event.GetTargetElement(), variables_, "cm-watch-remove")) {
+            const std::string index = rowAttribute(event, variables_, "data-watch");
+            if (!index.empty() && onRemoveWatch)
+                onRemoveWatch(std::stoi(index));
+            return;
+        }
         const std::string path = rowAttribute(event, variables_, "data-path");
         if (!path.empty() && onToggle)
             onToggle(path);
+    });
+    listen(variables_, Rml::EventId::Dblclick, [this, alive](Rml::Event& event) {
+        if (alive.expired() || within(event.GetTargetElement(), variables_, "cm-debug-chevron"))
+            return;
+        const std::string index = rowAttribute(event, variables_, "data-watch");
+        if (!index.empty()) {
+            if (onEditWatch)
+                onEditWatch(std::stoi(index));
+            return;
+        }
+        if (rowAttribute(event, variables_, "data-settable").empty())
+            return;
+        const std::string path = rowAttribute(event, variables_, "data-path");
+        if (!path.empty() && onSetValue)
+            onSetValue(path);
     });
 
     Rml::Element* toolbar = breakpointsPane_->GetChild(0);
@@ -245,16 +279,22 @@ void DebugView::show(const Debugs& debugs)
         const Debugs::Variable& v = row.variable;
         const std::string chevron = v.reference > 0 ? (row.expanded ? "tm://icons/chevron-down.svg" : "tm://icons/chevron-right.svg") : "";
         rml += "<div class=\"cm-debug-row cm-debug-variable" + std::string(row.scope ? " cm-debug-scope" : "") +
-               "\" style=\"padding-left: " + std::to_string(4 + row.depth * 16) + "dp;\" data-path=\"" + escapeRml(row.path) + "\">";
+               (v.error ? " cm-debug-error" : "") + "\" style=\"padding-left: " + std::to_string(4 + row.depth * 16) +
+               "dp;\" data-path=\"" + escapeRml(row.path) + "\"" +
+               (row.watch >= 0 ? " data-watch=\"" + std::to_string(row.watch) + "\"" : "") +
+               (row.parent > 0 ? " data-settable=\"1\"" : "") + ">";
         rml += chevron.empty() ? "<span class=\"cm-debug-chevron\"/>" : "<svg class=\"cm-debug-chevron\" src=\"" + chevron + "\"/>";
         rml += "<span class=\"tm-body cm-debug-name\">" + escapeRml(v.name) + "</span>";
         if (!row.scope) {
-            rml += "<span class=\"tm-body cm-debug-value\">" + escapeRml(v.value.empty() ? std::string() : "= " + v.value) + "</span>";
+            const std::string value = v.value.empty() ? std::string() : v.error ? v.value : "= " + v.value;
+            rml += "<span class=\"tm-body cm-debug-value\">" + escapeRml(value) + "</span>";
             if (!v.type.empty())
                 rml += "<span class=\"tm-caption tm-faint cm-debug-type\">" + escapeRml(v.type) + "</span>";
         } else if (row.loading) {
             rml += "<span class=\"tm-caption tm-faint\">Reading…</span>";
         }
+        if (row.watch >= 0)
+            rml += "<svg class=\"cm-bp-action cm-watch-remove\" src=\"tm://icons/x.svg\"/>";
         rml += "</div>";
         ++variableRows_;
     }
