@@ -19,6 +19,7 @@
 #include "lsp/LspClient.hpp"
 #include "syntax/Syntax.hpp"
 #include "ui/TextLayout.hpp"
+#include "vcs/LineDiff.hpp"
 
 #include <tmui/theme/Types.hpp>
 
@@ -128,6 +129,12 @@ public:
     /** The breakpoints to draw; they're the caller's, moved by it as the text changes */
     void setBreakpoints(std::vector<GutterBreakpoint> breakpoints);
     const std::vector<GutterBreakpoint>& breakpoints() const { return breakpoints_; }
+    /**
+     * Lines changed since the last commit, as bars between the line numbers and the fold markers: added green,
+     * modified blue, and a small wedge where lines were deleted. The caller recomputes them as the text changes
+     */
+    void setLineChanges(std::vector<LineChange> changes);
+    const std::vector<LineChange>& lineChanges() const { return lineChanges_; }
     /** The line a debugged program is stopped at, marked in the gutter and behind the text; npos for none */
     void setExecutionLine(std::size_t line);
     std::size_t executionLine() const { return executionLine_; }
@@ -360,6 +367,7 @@ private:
     std::function<bool(std::size_t)> gutterContextHandler_;
     std::vector<GutterBreakpoint> breakpoints_;
     std::size_t executionLine_ = std::size_t(-1);
+    std::vector<LineChange> lineChanges_;
     std::function<void()> caretHandler_;
     std::function<bool(Rml::Event&)> shortcutHandler_;
     EditorStats stats_;

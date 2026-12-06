@@ -53,6 +53,8 @@ const char* const defaults = R"({
     // The Terminal window. "shell" is the program and its arguments (empty: $SHELL, or PowerShell on Windows); only
     // your own settings can set it. "scrollback" is how many lines it keeps
     "terminal": { "shell": [], "scrollback": 10000 },
+    // Git. "path" picks the program (empty: git on PATH); only your own settings can set it
+    "git": { "path": "" },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one

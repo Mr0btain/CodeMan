@@ -50,6 +50,10 @@ public:
     /** After a file or folder was deleted here */
     std::function<void(const std::filesystem::path&)> onDeleted;
     std::function<void(const std::string&)> onMessage;
+    /** A class for a row's name (its color), by path: the file's git change */
+    std::function<std::string(const std::filesystem::path&)> nameClass;
+    /** Draws the rows again (the classes changed) */
+    void restyle();
 
     /** For the File menu: new file or folder in the selected folder (or the selected file's) */
     void newFile();

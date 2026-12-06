@@ -1,0 +1,81 @@
+#pragma once
+
+// Git through the git executable: CodeMan reads its porcelain output, so whatever git the user has is the one that
+// decides (their config, hooks and credentials) and nothing is reimplemented.
+//
+// Safety: git reads the repository's own .git/config, and some settings there make even `git status` run a command.
+// A folder that came as an archive can carry a .git with such a config. core.fsmonitor is turned off on every command
+// line; a filter's clean command (which status may run to compare a file) and includes of other config files are
+// what repositoryCommands() looks for before git runs. Git LFS's filters are allowed: they run git-lfs. HEAD's
+// version of a file is read with `git cat-file`, which runs no filters.
+
+#include <cstdint>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace cm {
+
+/** How a file differs from HEAD, as the project tree colors it */
+enum class GitChange { None, Modified, Added, Deleted, Renamed, Untracked, Ignored, Conflicted };
+
+const char* gitChangeName(GitChange change);
+
+struct GitFileStatus {
+    GitChange change = GitChange::None;
+    /** git's two letters: the index (staged) and the work tree; '.' for unchanged, '?' untracked, '!' ignored */
+    char staged = '.';
+    char unstaged = '.';
+    /** A rename's or copy's old path */
+    std::filesystem::path from;
+};
+
+struct GitStatus {
+    /** The branch checked out; empty when HEAD is detached (then [head] is the commit) */
+    std::string branch;
+    /** HEAD's commit; empty before the first commit */
+    std::string head;
+    std::string upstream;
+    int ahead = 0, behind = 0;
+    /** By absolute path. An untracked folder is one entry (its path ends without a separator) */
+    std::map<std::filesystem::path, GitFileStatus> files;
+
+    /** [path]'s change: its own entry, or an untracked folder it's in */
+    GitChange changeOf(const std::filesystem::path& path) const;
+    /** What the status bar says: the branch, or the commit's first 8 characters when detached */
+    std::string headName() const;
+};
+
+/** `git status --porcelain=v2 --branch -z` output, paths made absolute against [root] */
+GitStatus parseStatus(std::string_view output, const std::filesystem::path& root);
+
+/** The work tree [path] is in (the folder with .git, a folder or a worktree's file), or empty */
+std::filesystem::path findRepository(const std::filesystem::path& path);
+
+/**
+ * Settings in the repository's own config (.git/config, config.worktree, a worktree's main config) that would have
+ * git run a command while CodeMan reads status: "filter.x.clean", "include.path", ... Empty when there are none
+ */
+std::vector<std::string> repositoryCommands(const std::filesystem::path& root);
+
+struct GitResult {
+    int exitCode = -1;
+    std::string out;
+    /** git couldn't be started at all */
+    bool missing = false;
+};
+
+/**
+ * Runs `git [args]` in [root] and waits: its output (stdout; stderr merged in when [errors]). Optional locks are off
+ * (so it never blocks the user's own git), and so are core.fsmonitor and paths quoted as octal
+ */
+GitResult runGit(const std::string& git, const std::filesystem::path& root, const std::vector<std::string>& args,
+                 bool errors = false);
+
+/** HEAD's text of [path] (absolute, in [root]); nullopt when HEAD has no such file or there's no HEAD */
+std::optional<std::string> headText(const std::string& git, const std::filesystem::path& root, const std::filesystem::path& path);
+
+} // namespace cm

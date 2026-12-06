@@ -771,3 +771,17 @@ cm-terminal {
     border-radius: var(--tm-radius-control);
 }
 cm-terminal.cm-terminal-link { cursor: pointer; }
+
+/* Git: file names colored by their change, and the branch in the status bar */
+.cm-vcs-modified, .cm-vcs-renamed { color: var(--tm-accent); }
+.cm-vcs-added { color: var(--tm-success); }
+.cm-vcs-untracked { color: var(--tm-warning); }
+.cm-vcs-deleted, .cm-vcs-ignored { color: var(--tm-text-faint); }
+.cm-vcs-conflicted { color: var(--tm-danger); }
+#status-branch { display: flex; flex-direction: row; align-items: center; gap: 4dp; }
+#status-branch.cm-hidden { display: none; }
+#status-branch svg { width: 12dp; height: 12dp; image-color: var(--tm-text-muted); }
+.cm-tab .cm-tab-name.cm-vcs-modified, .cm-tab .cm-tab-name.cm-vcs-renamed { color: var(--tm-accent); }
+.cm-tab .cm-tab-name.cm-vcs-added { color: var(--tm-success); }
+.cm-tab .cm-tab-name.cm-vcs-untracked { color: var(--tm-warning); }
+.cm-tab .cm-tab-name.cm-vcs-conflicted { color: var(--tm-danger); }

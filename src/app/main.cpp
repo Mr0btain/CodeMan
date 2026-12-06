@@ -17,7 +17,9 @@
 #include "Refactoring.hpp"
 
 #include "ui/EditorElement.hpp"
+#include "core/Process.hpp"
 #include "terminal/TerminalSession.hpp"
+#include "vcs/Git.hpp"
 #include "ui/TerminalElement.hpp"
 
 #include <tmui/components/Snackbar.hpp>
@@ -1879,6 +1881,94 @@ public:
             frames(1);
             check("Alt+F12 again hides it, the shell still there", !tools.visible("terminal") && terminal.count() == 1);
             terminal.closeAll();
+        }
+
+        // Phase 6, part 2: git status
+        if (const std::string git = cm::findOnPath("git"); !git.empty()) {
+            cm::Vcs& vcs = bench_.vcs();
+            auto gitRun = [&](std::vector<std::string> args) {
+                std::vector<std::string> all = {"-c", "user.name=CodeMan", "-c", "user.email=selftest@example.com"};
+                all.insert(all.end(), args.begin(), args.end());
+                return cm::runGit(git, project_, all, true).exitCode;
+            };
+            writeFile(project_ / ".gitignore", "build/\ncmake-build-*/\n");
+            const bool made = gitRun({"init", "-q", "-b", "main"}) == 0 && gitRun({"add", "."}) == 0 &&
+                              gitRun({"commit", "-q", "-m", "first"}) == 0;
+            // As opening the project does
+            vcs.setRoot(project_);
+            const int reads0 = vcs.reads();
+            waitFor([&] { return vcs.reads() > reads0 || vcs.reads() > 0; }, 5000);
+            frames(2);
+            Rml::Element* branchName = document_->GetElementById("status-branch-name");
+            check("A git project shows its branch in the status bar", made && vcs.active() && branchName &&
+                                                                         branchName->GetInnerRML() == "main" &&
+                                                                         !document_->GetElementById("status-branch")->IsClassSet("cm-hidden"));
+            const fs::path mainFile = fs::canonical(project_ / "src/main.cpp");
+            cm::EditorTab* tab = bench_.editors().open(mainFile);
+            frames(2);
+            check("An unchanged file has no change markers", tab && tab->editor->lineChanges().empty());
+            // A line added at the top and one changed further down
+            tab->editor->setCaret(0);
+            tab->editor->insertText("// added\n");
+            const std::size_t line9 = tab->editor->buffer().lineStart(9);
+            tab->editor->setCaret(line9);
+            tab->editor->insertText("/* changed */ ");
+            const bool marked = waitFor([&] { return tab->editor->lineChanges().size() == 2; }, 5000);
+            const auto& changes = tab->editor->lineChanges();
+            check("Typing marks lines added and changed since the last commit, as it's typed",
+                  marked && changes[0] == cm::LineChange{cm::LineChange::Kind::Added, 0, 1, 0, 0} &&
+                      changes[1].kind == cm::LineChange::Kind::Modified && changes[1].line == 9);
+            // Saved, git sees it: the tab's name and the tree color it
+            bench_.commands().run("file.save");
+            const bool modified = waitFor([&] { return vcs.changeOf(mainFile) == cm::GitChange::Modified; }, 5000);
+            frames(2);
+            Rml::ElementList names;
+            tab->tab->GetElementsByClassName(names, "cm-tab-name");
+            check("Saved, the file is modified in git: its tab is colored", modified && !names.empty() &&
+                                                                              names[0]->IsClassSet("cm-vcs-modified"));
+            writeFile(project_ / "src/untracked.cpp", "// new\n");
+            const bool untracked = waitFor([&] { return vcs.changeOf(project_ / "src/untracked.cpp") == cm::GitChange::Untracked; }, 8000);
+            check("A new file on disk shows as untracked", untracked);
+            bench_.commands().run("project.reveal");
+            frames(3);
+            bool treeColored = false;
+            Rml::ElementList rowsNames;
+            document_->GetElementById("project-tree")->GetElementsByClassName(rowsNames, "cm-tree-name");
+            for (Rml::Element* e : rowsNames)
+                if (e->GetInnerRML() == "main.cpp" && e->IsClassSet("cm-vcs-modified"))
+                    treeColored = true;
+            check("The project tree colors files by their change", treeColored);
+            // A deletion, for the picture
+            tab->editor->setCaret(tab->editor->buffer().lineStart(17));
+            bench_.commands().run("edit.deleteLine");
+            check("Deleting a line marks where it was",
+                  waitFor([&] { return tab->editor->lineChanges().size() == 3; }, 3000) &&
+                      tab->editor->lineChanges()[2].kind == cm::LineChange::Kind::Deleted && tab->editor->lineChanges()[2].line == 17);
+            tab->editor->setCaret(0);
+            bench_.editors().focusActive();
+            frames(3);
+            snap("git-status.png");
+            bench_.commands().run("file.save");
+            // A commit made outside CodeMan (in the terminal, say) clears it all
+            gitRun({"add", "."});
+            gitRun({"commit", "-q", "-m", "second"});
+            const bool committed = waitFor([&] { return vcs.changeOf(mainFile) == cm::GitChange::None && tab->editor->lineChanges().empty(); }, 8000);
+            check("A commit made outside CodeMan clears the colors and the markers", committed);
+            gitRun({"checkout", "-q", "-b", "feature"});
+            check("Switching branches outside CodeMan shows in the status bar",
+                  waitFor([&] { frames(1); return branchName->GetInnerRML() == "feature"; }, 8000));
+            // A repository whose own config would run a command: git isn't run in it
+            const std::string config = readFile(project_ / ".git/config");
+            writeFile(project_ / ".git/config", config + "[filter \"x\"]\n\tclean = sh -c 'touch pwned'\n");
+            vcs.setRoot(project_);
+            frames(2);
+            check("A repository whose config runs commands isn't read, and says why",
+                  !vcs.active() && vcs.blocked() == "filter.x.clean" && document_->GetElementById("status-branch")->IsClassSet("cm-hidden"));
+            writeFile(project_ / ".git/config", config);
+            vcs.setRoot(project_);
+            waitFor([&] { return vcs.reads() > 0; }, 5000);
+        } else {
+            std::printf("       (no git: the git checks are skipped)\n");
         }
 
         // Settings apply as they change

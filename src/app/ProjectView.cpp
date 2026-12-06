@@ -114,7 +114,8 @@ void ProjectView::render(Rml::Element* row, std::size_t index)
         rml += "<span class=\"cm-tree-chevron\"/>";
     const FileIcon icon = fileIcon(node.path, node.directory);
     rml += "<svg class=\"cm-tree-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
-    rml += "<span class=\"tm-body cm-tree-name\">" + escapeRml(node.name) + "</span>";
+    const std::string extra = nameClass ? nameClass(node.path) : std::string();
+    rml += "<span class=\"tm-body cm-tree-name" + (extra.empty() ? "" : " " + extra) + "\">" + escapeRml(node.name) + "</span>";
     rml += "</div>";
     row->SetInnerRML(rml);
     row->SetClass("cm-selected", int(index) == selected_);
@@ -138,6 +139,8 @@ void ProjectView::select(int index, bool scroll)
     }
     list_.refresh();
 }
+
+void ProjectView::restyle() { list_.refresh(); }
 
 fs::path ProjectView::selected() const { return selectedPath_; }
 

@@ -1,11 +1,11 @@
 # Phase 6: Terminal, VCS and search
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 - **Part 1: the Terminal window.** libvterm and a pseudo-terminal, the user's shell in tabs, colors, scrollback,
   selection and the clipboard, and links to `file:line` in the output.
-- **Part 2: git status.** Changed-line markers in the gutter, file colors in the project tree, and the branch in the
-  status bar.
+- **Part 2: git status.** Changed-line markers in the gutter, file colors in the project tree and tabs, and the
+  branch in the status bar.
 - **Part 3: committing.** A Commit window (stage, unstage, commit, amend) and a side-by-side diff viewer.
 - **Part 4: branches and history.** Switching and creating branches, the log, blame annotations, push and pull.
 - **Part 5: getting around.** Go to class and symbol, and recent locations.
@@ -57,9 +57,51 @@ Status: **in progress**. Part 1 is done.
   PATH is there; on Windows `pwsh`, then `powershell`, then `%COMSPEC%`). Only the user's own settings can set it, as
   with every setting that says what runs. `terminal.scrollback`: lines kept, 100 to 1,000,000.
 
-## Self-test (189 of 189 pass)
+## Git status (part 2)
 
-The Phase 5 checks pass. These are new in part 1. They use a plain `sh` with a `$ ` prompt, so they're the same on
+![Changed lines, file colors and the branch](phase6/git-status.png)
+
+- **Git** (`src/vcs/Git.cpp`). The `git` executable, as the plan decided: `git.path` from the user's own settings,
+  or `git` on PATH. Every command runs with `--no-optional-locks` (so CodeMan never holds the index lock while the
+  user runs git), `core.fsmonitor=false`, `core.quotePath=false`, `GIT_TERMINAL_PROMPT=0` and `LC_ALL=C`.
+- **The repository** is the one the project's folder is in, which may be a folder of a bigger one. A worktree's
+  `.git` file is followed to its git folder.
+- **Status** is `git status --porcelain=v2 --branch -z`: the branch (or the commit, when HEAD is detached), its
+  upstream and how far ahead and behind it is, and each file's change. An untracked folder is one entry, and the
+  files in it count as untracked. Status is read on a worker thread when the project opens, after a save, and when
+  the project's files or anything in `.git` changes on disk, 300 ms after the last change. So a commit, a checkout or
+  staging done in the terminal shows within a moment.
+- **Colors.** File names in the project tree and in editor tabs are colored by their change: modified and renamed
+  in the accent color, added green, untracked in the warning color, conflicted red.
+- **The branch** shows in the status bar with a branch icon; "No commits" before the first.
+- **Changed lines** (`src/vcs/LineDiff.cpp`). Each open file's text is compared with HEAD's (`git cat-file blob
+  HEAD:path`, read once per HEAD) by a Myers line diff, after the lines both share at the start and end are set
+  aside. A bar between the line numbers and the fold markers marks added lines (green) and changed ones (blue); a
+  grey wedge marks where lines were deleted. The markers follow typing, not saving: they're found again when a tab's
+  text changes. A file added to git but not committed is all added; an untracked one has no markers. Past 1,000
+  differences the diff stops looking and marks the rest as one change. Lines are compared without a trailing `\r`,
+  so a CRLF checkout doesn't look changed.
+- **Safety.** A folder that came as an archive can have a `.git` whose config makes `git status` run a command. The
+  repository's own config (`.git/config`, `config.worktree`, and a worktree's main config) is read first. If it has a
+  filter command (`filter.*.clean`, `smudge` or `process`, except Git LFS's, which run `git-lfs`) or includes another
+  config file, git isn't run there, and CodeMan says which setting and to check `.git/config`. `core.fsmonitor` is
+  turned off on every command line instead, and HEAD's text comes from `git cat-file`, which runs no filters.
+
+## Self-test (199 of 199 pass)
+
+The Phase 5 checks pass. These are new in part 2. They make the sample project a git repository first, and are
+skipped where there's no git:
+
+- The branch (`main`) shows in the status bar.
+- An unchanged file has no markers. A line typed at the top is marked added and a line changed further down is
+  marked changed, before saving. Deleting a line marks where it was.
+- Saved, the file is modified in git and its tab's name is colored; a file written to disk shows as untracked; the
+  project tree colors `main.cpp`.
+- A commit made with git outside CodeMan clears the colors and the markers, and a branch switched to outside
+  CodeMan (`feature`) shows in the status bar.
+- A repository whose `.git/config` has a filter command isn't read, says which setting, and the branch is hidden.
+
+These are new in part 1. They use a plain `sh` with a `$ ` prompt, so they're the same on
 every machine and the screenshot shows nobody's prompt.
 
 - Alt+F12 opens the Terminal with one shell, in the project's folder, with the keyboard focus.
@@ -70,7 +112,13 @@ every machine and the screenshot shows nobody's prompt.
 - New Terminal Tab starts a second shell, "Local (2)"; `exit` in it closes the tab.
 - Alt+F12 in the focused terminal hides the window, and its shell keeps running.
 
-The unit tests (`tests/terminal_tests.cpp`) cover the screen (text, 256 and 24-bit colors, the title, scrollback
+The unit tests in `tests/vcs_tests.cpp` cover the line diff (added, changed, deleted, several changes, from and to
+nothing, CRLF, the edit limit, repeated lines), status parsing (every record kind, renames, conflicts, untracked and
+ignored folders, ahead and behind, a detached HEAD, no commits), the config check (LFS allowed, a filter command and
+an include found), and a real repository: status, HEAD's text of a file and of a dotfile, and none for an untracked
+one.
+
+The unit tests in `tests/terminal_tests.cpp` cover the screen (text, 256 and 24-bit colors, the title, scrollback
 and its limit, the alternate screen, wide characters, resizing), keys to bytes (application cursor keys, bracketed
 paste, Ctrl+C, a cursor position query), link finding (GCC, MSVC, web addresses, `ls -l`, things that aren't
 files), and a real pty: a program sees a terminal and `TERM`, starts in its folder, reads typed input, and its exit
@@ -84,5 +132,8 @@ code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says
    the key already, so it drops that text. Ctrl and Alt keys come with no text in SDL, so nothing else is dropped.
 3. **A bold face by weight isn't safe.** Drawing with the face the font engine gave for the code font's family at weight
    700 showed garbled glyphs (the cause isn't known yet). Bold is drawn as the bright color in the regular face for now.
-4. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+4. **Status mustn't write.** Git's documentation says `git status` may refresh and write `.git/index` in the
+   background; the file watcher would report that and status would be read again. `--no-optional-locks` keeps it
+   from writing. (Not seen happen here; it's why the option is there.)
+5. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
    compile only there.

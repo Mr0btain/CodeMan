@@ -134,6 +134,10 @@ public:
     std::function<void(EditorTab&)> onSyntaxUpdated;
     /** A file edited here changed on disk too */
     std::function<void(EditorTab&)> onConflict;
+    /** A class for a tab's name (its color), by path: the file's git change */
+    std::function<std::string(const std::filesystem::path&)> nameClass;
+    /** Draws every tab again (nameClass changed) */
+    void restyleTabs() { renderTabs(); }
     /** Hint text for the empty editor area (the shortcuts), one line each */
     std::vector<std::pair<std::string, std::string>> emptyHints;
 

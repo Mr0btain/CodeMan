@@ -113,6 +113,15 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onShortcut = [this](Rml::Event& event) { return runEditorShortcut(event); };
     editors_->onConflict = [this](EditorTab& tab) { showConflict(tab); };
     project_ = std::make_unique<ProjectView>(app_, tools_->content("project"));
+    vcs_ = std::make_unique<Vcs>(app_, settings_);
+    project_->nameClass = [this](const fs::path& path) { return vcsClass(path); };
+    editors_->nameClass = [this](const fs::path& path) { return vcsClass(path); };
+    vcs_->onStatus = [this] {
+        ++vcsVersion_;
+        project_->restyle();
+        editors_->restyleTabs();
+    };
+    vcs_->onBase = [this](const fs::path&) { ++vcsVersion_; };
     structure_ = std::make_unique<StructureView>(document_->GetElementById("structure"));
     structure_->onJump = [this](std::size_t offset) {
         if (EditorTab* tab = editors_->active()) {
@@ -129,6 +138,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onMessage = [this](const std::string& text) { message(text); };
     editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
     editors_->onSaved = [this](const fs::path& path) {
+        vcsChanged();
         if (EditorTab* tab = editors_->find(path))
             servers_->saved(*tab);
         // Saving a settings file applies it
@@ -1053,6 +1063,42 @@ void Workbench::onKeyDown(Rml::Event& event)
         event.StopPropagation();
 }
 
+// --- Version control ---
+
+std::string Workbench::vcsClass(const fs::path& path) const
+{
+    const GitChange change = vcs_->changeOf(path);
+    return change == GitChange::None ? std::string() : std::string("cm-vcs-") + gitChangeName(change);
+}
+
+void Workbench::vcsChanged()
+{
+    if (!vcs_->active())
+        return;
+    timers_->restart(vcsTimer_, std::chrono::milliseconds(300), [this] { vcs_->refresh(); });
+}
+
+void Workbench::updateLineChanges()
+{
+    std::map<const EditorTab*, LineChangeKey> keys;
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g)) {
+            const LineChangeKey key{tab->editor->model().stateId(), tab->editor->buffer().length(), vcsVersion_};
+            const auto old = lineChangeKeys_.find(tab);
+            keys[tab] = key;
+            if (old != lineChangeKeys_.end() && old->second == key)
+                continue;
+            const std::optional<std::string> base = vcs_->base(tab->path);
+            if (!base) {
+                if (!tab->editor->lineChanges().empty())
+                    tab->editor->setLineChanges({});
+                continue;
+            }
+            tab->editor->setLineChanges(diffLines(*base, tab->editor->buffer().text()));
+        }
+    lineChangeKeys_ = std::move(keys);
+}
+
 bool Workbench::terminalShortcut(Rml::Event& event)
 {
     const KeyChord chord = KeyChord::fromEvent(event);
@@ -1359,6 +1405,10 @@ bool Workbench::openProject(const fs::path& path)
     else
         project_->focus();
 
+    vcs_->setRoot(root_);
+    if (!vcs_->blocked().empty())
+        message("Git is off for this project: its repository's own config runs commands (" + vcs_->blocked() +
+                "). Check .git/config");
     watcher_ = FileWatcher::start(
         root_, [this](std::function<void()> task) { app_.post(std::move(task)); },
         [this](const std::set<fs::path>& folders) { onDiskChange(folders); });
@@ -1383,6 +1433,8 @@ void Workbench::closeProject()
     tests_->reset();
     debugs_->reset();
     terminalView_->closeAll();
+    vcs_->setRoot({});
+    lineChangeKeys_.clear();
     debugs_->setWatches({});
     breakpoints_.clear();
     runs_->reset();
@@ -2364,7 +2416,14 @@ void Workbench::onDiskChange(const std::set<fs::path>& changed)
     cmake_->foldersChanged(changed);
     std::set<fs::path> folders;
     bool projectSettings = false;
+    bool vcs = false;
     for (const fs::path& path : changed) {
+        // A file of the project's, or git's own (a commit, a checkout, staging from a terminal)
+        const fs::path inRepo = vcs_->repository().empty() ? fs::path() : path.lexically_relative(vcs_->repository());
+        if (!inRepo.empty() && *inRepo.begin() == ".git")
+            vcs = true;
+        else if (!isExcluded(path))
+            vcs = true;
         if (path.lexically_relative(root_).generic_string().rfind(".codeman", 0) == 0)
             projectSettings = true;
         if (!isExcluded(path))
@@ -2372,6 +2431,8 @@ void Workbench::onDiskChange(const std::set<fs::path>& changed)
     }
     if (projectSettings)
         settings_.reload();
+    if (vcs)
+        vcsChanged();
     if (folders.empty())
         return;
     project_->refresh(folders);
@@ -2618,6 +2679,18 @@ void Workbench::afterFrame()
             show(id, "");
     }
 
+    {
+        const bool shown = vcs_->active() && vcs_->reads() > 0;
+        Rml::Element* branch = document_->GetElementById("status-branch");
+        if (branch && branch->IsClassSet("cm-hidden") == shown)
+            branch->SetClass("cm-hidden", !shown);
+        const GitStatus& s = vcs_->status();
+        std::string name = shown ? s.headName() : "";
+        if (shown && s.head.empty() && name.empty())
+            name = "No commits";
+        show("status-branch-name", name);
+    }
+    updateLineChanges();
     renderBreadcrumb();
     updateIslandFocus();
     if (projectView_ == "Open Files" && tools_->visible("project"))

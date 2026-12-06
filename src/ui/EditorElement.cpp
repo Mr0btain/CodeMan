@@ -296,6 +296,11 @@ void EditorElement::setSemanticTokens(std::vector<SemanticSpan> spans, std::vect
     lines_.clear();
 }
 
+void EditorElement::setLineChanges(std::vector<LineChange> changes)
+{
+    lineChanges_ = std::move(changes);
+}
+
 void EditorElement::setBreakpoints(std::vector<GutterBreakpoint> breakpoints)
 {
     if (breakpoints == breakpoints_)
@@ -1946,6 +1951,42 @@ void EditorElement::OnRender()
                 marks.vertices.push_back(Rml::Vertex{p, paint, {0, 0}});
             marks.indices.insert(marks.indices.end(), {base, base + 1, base + 5, base, base + 5, base + 6, base + 2,
                                                        base + 3, base + 4});
+        }
+        if (!marks.vertices.empty())
+            render.MakeGeometry(std::move(marks)).Render({0, 0});
+    }
+
+    // Changed lines: a bar in the gap between the numbers and the fold markers
+    if (!lineChanges_.empty()) {
+        Rml::Mesh marks;
+        const float width = std::max(2.f, std::round(3.f * dp));
+        const float x = origin.x + std::round(float(gutterDigits_ + 1) * cellWidth_ + 2.f * dp);
+        for (const LineChange& change : lineChanges_) {
+            if (change.kind == LineChange::Kind::Deleted) {
+                // A wedge on the boundary where lines went
+                const std::size_t line = std::min(change.line, b.lineCount());
+                if (line + 1 < first || line > last + 1)
+                    continue;
+                const float y = line < b.lineCount() ? lineY(line) : lineY(b.lineCount() - 1) + lineHeight_;
+                const float h = std::round(lineHeight_ * 0.3f);
+                const Paint paint = premultiplied(colors_.textFaint);
+                const int base = int(marks.vertices.size());
+                for (const Rml::Vector2f p : {Rml::Vector2f{x, y - h}, Rml::Vector2f{x + width * 2, y}, Rml::Vector2f{x, y + h}})
+                    marks.vertices.push_back(Rml::Vertex{p, paint, {0, 0}});
+                marks.indices.insert(marks.indices.end(), {base, base + 1, base + 2});
+                continue;
+            }
+            const std::size_t from = std::max(change.line, first);
+            const std::size_t to = std::min(change.line + change.count, last + 1);
+            if (from >= to)
+                continue;
+            const Paint paint = premultiplied(change.kind == LineChange::Kind::Added ? colors_.success.color : colors_.accent.color);
+            for (std::size_t line = from; line < to; ++line) {
+                if (lineHidden(line))
+                    continue;
+                const std::size_t count = mapped() ? std::max<std::size_t>(1, rows_.rows(line)) : 1;
+                quad(marks, x, lineY(line), width, lineHeight_ * float(count), paint);
+            }
         }
         if (!marks.vertices.empty())
             render.MakeGeometry(std::move(marks)).Render({0, 0});

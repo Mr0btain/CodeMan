@@ -16,6 +16,7 @@
 #include "Builds.hpp"
 #include "DebugView.hpp"
 #include "TerminalView.hpp"
+#include "Vcs.hpp"
 #include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
@@ -102,6 +103,7 @@ public:
     Debugs& debugs() { return *debugs_; }
     DebugView& debugView() { return *debugView_; }
     TerminalView& terminalView() { return *terminalView_; }
+    Vcs& vcs() { return *vcs_; }
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -207,6 +209,20 @@ private:
     std::unique_ptr<Debugs> debugs_;
     std::unique_ptr<DebugView> debugView_;
     std::unique_ptr<TerminalView> terminalView_;
+    std::unique_ptr<Vcs> vcs_;
+    int vcsTimer_ = 0;
+    /** Grows when the status or a base text changes, so every tab's markers are found again */
+    std::uint64_t vcsVersion_ = 0;
+    struct LineChangeKey {
+        std::uint64_t state = 0, length = 0, vcs = 0;
+        bool operator==(const LineChangeKey&) const = default;
+    };
+    std::map<const EditorTab*, LineChangeKey> lineChangeKeys_;
+    /** The gutter's changed lines, for tabs whose text or base changed */
+    void updateLineChanges();
+    /** Reads git status again soon */
+    void vcsChanged();
+    std::string vcsClass(const std::filesystem::path& path) const;
     /** Whether the IDE takes a key from the terminal: tool windows, Go to File, Settings; never Escape or Ctrl+letter */
     bool terminalShortcut(Rml::Event& event);
     bool debugRenderPending_ = false;

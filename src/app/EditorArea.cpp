@@ -379,7 +379,8 @@ void EditorArea::renderTab(EditorTab& tab)
     rml += "<svg class=\"cm-tab-icon " + icon.tint + "\" src=\"" + icon.src + "\"/>";
     if (tab.shownDirty)
         rml += "<span class=\"cm-dirty-dot\"/>";
-    rml += "<span class=\"tm-label cm-tab-name\">" + escapeRml(name) + "</span>";
+    const std::string extra = nameClass ? nameClass(tab.path) : std::string();
+    rml += "<span class=\"tm-label cm-tab-name" + (extra.empty() ? "" : " " + extra) + "\">" + escapeRml(name) + "</span>";
     if (!where.empty())
         rml += "<span class=\"tm-caption tm-faint cm-tab-where\">" + escapeRml(where) + "</span>";
     rml += "<svg class=\"cm-tab-close\" src=\"tm://icons/x.svg\"/>";
