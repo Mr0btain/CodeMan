@@ -82,9 +82,14 @@ Status: **in progress**. Parts 1 and 2 are done.
   differences the diff stops looking and marks the rest as one change. Lines are compared without a trailing `\r`,
   so a CRLF checkout doesn't look changed.
 - **Safety.** A folder that came as an archive can have a `.git` whose config makes `git status` run a command. The
-  repository's own config (`.git/config`, `config.worktree`, and a worktree's main config) is read first. If it has a
-  filter command (`filter.*.clean`, `smudge` or `process`, except Git LFS's, which run `git-lfs`) or includes another
-  config file, git isn't run there, and CodeMan says which setting and to check `.git/config`. `core.fsmonitor` is
+  repository's own config (`.git/config`, `config.worktree`, and a worktree's main config) is read first, by git
+  itself (`git config --file … --list --null`, which runs nothing), so what's checked is what git would use; a file
+  git can't read blocks git too. Every command then names that git folder (`--git-dir`, `--work-tree`), so git can't
+  pick up another one (from `GIT_DIR` or a parent folder). If it has a
+  filter command (`filter.*.clean`, `smudge` or `process`, except Git LFS's exactly as `git lfs install` writes
+  them) or includes another config file, git isn't run there, and CodeMan says which setting and to check
+  `.git/config`. Status ignores submodules (`--ignore-submodules=all`): each is a repository with its own config,
+  not checked, so their changes don't show yet. `core.fsmonitor` is
   turned off on every command line instead, and HEAD's text comes from `git cat-file`, which runs no filters.
 
 ## Self-test (199 of 199 pass)
@@ -135,5 +140,8 @@ code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says
 4. **Status mustn't write.** Git's documentation says `git status` may refresh and write `.git/index` in the
    background; the file watcher would report that and status would be read again. `--no-optional-locks` keeps it
    from writing. (Not seen happen here; it's why the option is there.)
-5. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+5. **Read config the way git does.** git takes an unquoted `;` in a value as the start of a comment, so
+   `clean = git-lfs clean -- %f; touch x` is just LFS's command to git, while a quoted one keeps the rest. A
+   home-made parser disagrees with git in cases like this, which is why git reads the config for the check.
+6. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
    compile only there.

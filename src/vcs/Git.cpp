@@ -161,9 +161,6 @@ fs::path findRepository(const fs::path& start)
     return {};
 }
 
-namespace {
-
-/** The repository's git folder: .git itself, or where a worktree's .git file points */
 fs::path gitDir(const fs::path& root)
 {
     const fs::path dotGit = root / ".git";
@@ -183,6 +180,8 @@ fs::path gitDir(const fs::path& root)
     return {};
 }
 
+namespace {
+
 std::string lower(std::string s)
 {
     for (char& c : s)
@@ -198,46 +197,53 @@ std::string trimmed(std::string s)
     return s;
 }
 
-/** Reads a git config file's keys as "section.subsection.name" = value (lowercase section and name) */
-std::vector<std::pair<std::string, std::string>> readConfig(const fs::path& file)
+/**
+ * [file]'s settings as git itself reads them (`git config --file --list --null`, which runs nothing and doesn't
+ * follow includes), so what's checked is what git would use. nullopt if git can't read it
+ */
+std::optional<std::vector<std::pair<std::string, std::string>>> readConfig(const std::string& git, const fs::path& file)
 {
     std::vector<std::pair<std::string, std::string>> out;
-    std::ifstream in(file);
-    std::string line, section;
-    while (std::getline(in, line)) {
-        line = trimmed(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';')
-            continue;
-        if (line[0] == '[') {
-            const std::size_t close = line.find(']');
-            std::string header = line.substr(1, close == std::string::npos ? std::string::npos : close - 1);
-            // [section "sub"] -> section.sub
-            const std::size_t quote = header.find('"');
-            if (quote != std::string::npos) {
-                std::string name = lower(trimmed(header.substr(0, quote)));
-                std::string sub = header.substr(quote + 1);
-                if (!sub.empty() && sub.back() == '"')
-                    sub.pop_back();
-                section = name + "." + sub;
-            } else {
-                section = lower(trimmed(header)); // [section.sub] (old style) stays as written
-            }
-            // A key can follow on the same line: [core] fsmonitor = x
-            line = close == std::string::npos ? "" : trimmed(line.substr(close + 1));
-            if (line.empty())
-                continue;
-        }
-        const std::size_t eq = line.find('=');
-        const std::string name = lower(trimmed(line.substr(0, eq)));
-        const std::string value = eq == std::string::npos ? "true" : trimmed(line.substr(eq + 1));
-        out.emplace_back(section + "." + name, value);
+    std::error_code ec;
+    if (!fs::exists(file, ec))
+        return out;
+    std::vector<std::string> argv = {git, "config", "--file", file.string(), "--list", "--null"};
+    ProcessOptions options;
+    options.environment = {{"LC_ALL", "C"}};
+    std::unique_ptr<Process> process = Process::start(argv, options);
+    if (!process)
+        return std::nullopt;
+    process->closeInput();
+    std::string text;
+    char buffer[16384];
+    for (std::size_t n; (n = process->read(buffer, sizeof(buffer))) > 0;)
+        text.append(buffer, n);
+    if (process->wait() != 0)
+        return std::nullopt;
+    // key\nvalue\0, or key\0 for a key with no value
+    for (std::size_t pos = 0; pos < text.size();) {
+        std::size_t end = text.find('\0', pos);
+        if (end == std::string::npos)
+            end = text.size();
+        const std::string entry = text.substr(pos, end - pos);
+        const std::size_t nl = entry.find('\n');
+        out.emplace_back(lower(entry.substr(0, nl)), nl == std::string::npos ? "true" : entry.substr(nl + 1));
+        pos = end + 1;
     }
     return out;
 }
 
+/** Git LFS's own filter settings, exactly as `git lfs install` writes them: nothing added to the command */
+bool lfsFilter(const std::string& key, const std::string& value)
+{
+    return (key == "filter.lfs.clean" && value == "git-lfs clean -- %f") ||
+           (key == "filter.lfs.smudge" && value == "git-lfs smudge -- %f") ||
+           (key == "filter.lfs.process" && value == "git-lfs filter-process");
+}
+
 } // namespace
 
-std::vector<std::string> repositoryCommands(const fs::path& root)
+std::vector<std::string> repositoryCommands(const std::string& git, const fs::path& root)
 {
     std::vector<std::string> found;
     const fs::path dir = gitDir(root);
@@ -252,7 +258,13 @@ std::vector<std::string> repositoryCommands(const fs::path& root)
         files.push_back((p.is_relative() ? dir / p : p).lexically_normal() / "config");
     }
     for (const fs::path& file : files) {
-        for (const auto& [key, value] : readConfig(file)) {
+        const auto settings = readConfig(git, file);
+        if (!settings) {
+            // What git can't read here can't be checked: don't run it
+            found.push_back(file.filename().string() + " (unreadable)");
+            continue;
+        }
+        for (const auto& [key, value] : *settings) {
             const auto ends = [&](std::string_view suffix) {
                 return key.size() >= suffix.size() && key.compare(key.size() - suffix.size(), suffix.size(), suffix) == 0;
             };
@@ -260,7 +272,7 @@ std::vector<std::string> repositoryCommands(const fs::path& root)
             // drivers and credential helpers don't run for what CodeMan asks of git so far
             bool risky = false;
             if (key.rfind("filter.", 0) == 0 && (ends(".clean") || ends(".smudge") || ends(".process")))
-                risky = !(key.rfind("filter.lfs.", 0) == 0 && value.rfind("git-lfs ", 0) == 0);
+                risky = !lfsFilter(key, value);
             else if (key == "include.path" || key.rfind("includeif.", 0) == 0)
                 risky = true; // another file's settings, not looked at here
             if (risky && std::find(found.begin(), found.end(), key) == found.end())
@@ -274,6 +286,11 @@ GitResult runGit(const std::string& git, const fs::path& root, const std::vector
 {
     GitResult result;
     std::vector<std::string> argv = {git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"};
+    // The git folder whose config was checked, named: not one git would find on its own (GIT_DIR, a parent's)
+    if (const fs::path dir = gitDir(root); !dir.empty()) {
+        argv.push_back("--git-dir=" + dir.string());
+        argv.push_back("--work-tree=" + root.string());
+    }
     argv.insert(argv.end(), args.begin(), args.end());
     ProcessOptions options;
     options.workingDir = root.string();

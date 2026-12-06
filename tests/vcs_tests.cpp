@@ -113,17 +113,29 @@ TEST_CASE("git status parsing")
 
 TEST_CASE("repository config that runs commands")
 {
+    const std::string git = findOnPath("git");
+    if (git.empty())
+        return;
     TempDir dir;
     write(dir.path / ".git/config", "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = /tmp/x.sh\n"
                                     "[filter \"lfs\"]\n\tclean = git-lfs clean -- %f\n\tprocess = git-lfs filter-process\n");
-    CHECK(repositoryCommands(dir.path).empty()); // fsmonitor is off on the command line; LFS is git-lfs
+    CHECK(repositoryCommands(git, dir.path).empty()); // fsmonitor is off on the command line; LFS is git-lfs
     write(dir.path / ".git/config", "[filter \"x\"]\n\tclean = sh -c 'touch /tmp/pwned'\n[include]\n\tpath = ../other\n");
-    const auto found = repositoryCommands(dir.path);
+    const auto found = repositoryCommands(git, dir.path);
     REQUIRE(found.size() == 2);
     CHECK(found[0] == "filter.x.clean");
     CHECK(found[1] == "include.path");
     write(dir.path / ".git/config", "[filter \"lfs\"]\n\tsmudge = curl evil\n");
-    CHECK(repositoryCommands(dir.path) == std::vector<std::string>{"filter.lfs.smudge"});
+    CHECK(repositoryCommands(git, dir.path) == std::vector<std::string>{"filter.lfs.smudge"});
+    // git-lfs with something after it isn't LFS's (quoted: unquoted, git reads ";" as a comment's start)
+    write(dir.path / ".git/config", "[filter \"lfs\"]\n\tclean = \"git-lfs clean -- %f; touch pwned\"\n");
+    CHECK(repositoryCommands(git, dir.path) == std::vector<std::string>{"filter.lfs.clean"});
+    // Read as git reads it: a key on the section's line, odd case and spacing
+    write(dir.path / ".git/config", "[Filter \"x\"] CLEAN=evil\n");
+    CHECK(repositoryCommands(git, dir.path) == std::vector<std::string>{"filter.x.clean"});
+    // What git can't parse isn't run
+    write(dir.path / ".git/config", "[filter \"x\"\n\tclean = evil\n");
+    CHECK(repositoryCommands(git, dir.path) == std::vector<std::string>{"config (unreadable)"});
     CHECK(findRepository(dir.path / "a/b") == dir.path);
 }
 

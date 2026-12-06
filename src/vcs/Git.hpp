@@ -6,8 +6,9 @@
 // Safety: git reads the repository's own .git/config, and some settings there make even `git status` run a command.
 // A folder that came as an archive can carry a .git with such a config. core.fsmonitor is turned off on every command
 // line; a filter's clean command (which status may run to compare a file) and includes of other config files are
-// what repositoryCommands() looks for before git runs. Git LFS's filters are allowed: they run git-lfs. HEAD's
-// version of a file is read with `git cat-file`, which runs no filters.
+// what repositoryCommands() looks for before git runs. Git LFS's filters are allowed only exactly as `git lfs install`
+// writes them. Status ignores submodules, whose own configs aren't checked. HEAD's version of a file is read with
+// `git cat-file`, which runs no filters.
 
 #include <cstdint>
 #include <filesystem>
@@ -57,9 +58,13 @@ std::filesystem::path findRepository(const std::filesystem::path& path);
 
 /**
  * Settings in the repository's own config (.git/config, config.worktree, a worktree's main config) that would have
- * git run a command while CodeMan reads status: "filter.x.clean", "include.path", ... Empty when there are none
+ * git run a command while CodeMan reads status: "filter.x.clean", "include.path", ... Empty when there are none.
+ * The files are read by [git] itself (git config --file), and one it can't read counts as one
  */
-std::vector<std::string> repositoryCommands(const std::filesystem::path& root);
+std::vector<std::string> repositoryCommands(const std::string& git, const std::filesystem::path& root);
+
+/** The repository's git folder: [root]/.git itself, or where a worktree's .git file points; empty if neither */
+std::filesystem::path gitDir(const std::filesystem::path& root);
 
 struct GitResult {
     int exitCode = -1;
@@ -70,7 +75,8 @@ struct GitResult {
 
 /**
  * Runs `git [args]` in [root] and waits: its output (stdout; stderr merged in when [errors]). Optional locks are off
- * (so it never blocks the user's own git), and so are core.fsmonitor and paths quoted as octal
+ * (so it never blocks the user's own git), and so are core.fsmonitor and paths quoted as octal. The git folder is
+ * named (--git-dir, --work-tree) so git uses the one repositoryCommands() checked
  */
 GitResult runGit(const std::string& git, const std::filesystem::path& root, const std::vector<std::string>& args,
                  bool errors = false);

@@ -69,8 +69,8 @@ void Vcs::setRoot(const fs::path& projectRoot)
     const std::string chosen = settings_.getFromUser("git.path", std::string());
     git_ = findOnPath(chosen.empty() ? "git" : chosen);
     repository_ = findRepository(projectRoot);
-    if (!repository_.empty()) {
-        const std::vector<std::string> commands = repositoryCommands(repository_);
+    if (!repository_.empty() && !git_.empty()) {
+        const std::vector<std::string> commands = repositoryCommands(git_, repository_);
         for (const std::string& key : commands)
             blocked_ += (blocked_.empty() ? "" : ", ") + key;
     }
@@ -98,7 +98,9 @@ void Vcs::readStatus()
     const fs::path root = repository_;
     std::weak_ptr<char> alive = alive_;
     run([this, generation, git, root, alive] {
-        GitResult r = runGit(git, root, {"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal"});
+        GitResult r = runGit(git, root, {"status", "--porcelain=v2", "--branch", "-z", "--untracked-files=normal",
+                                              // Submodules are repositories of their own, with configs not checked
+                                              "--ignore-submodules=all"});
         GitStatus status = r.exitCode == 0 ? parseStatus(r.out, root) : GitStatus{};
         const bool ok = r.exitCode == 0;
         app_.post([this, generation, alive, ok, status = std::move(status)]() mutable {
