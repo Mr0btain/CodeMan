@@ -18,8 +18,8 @@ namespace cm {
 
 class OutputView {
 public:
-    /** [input]: a field for the program's input under the output */
-    explicit OutputView(Rml::Element* content, bool input = false);
+    /** [input]: a field for the program's input under the output, saying [placeholder] when empty */
+    explicit OutputView(Rml::Element* content, bool input = false, const std::string& placeholder = {});
 
     void clear();
     /**

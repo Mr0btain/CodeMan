@@ -14,6 +14,8 @@ add_library(codeman-core STATIC
     ext/ServerInstall.cpp
     lsp/Completion.cpp
     lsp/LspClient.cpp
+    dap/DapClient.cpp
+    dap/Debugger.cpp
     lsp/Semantic.cpp
     lsp/Hierarchy.cpp
     lsp/WorkspaceEdit.cpp

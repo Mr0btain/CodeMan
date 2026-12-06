@@ -8,6 +8,7 @@
 
 #include "Workbench.hpp"
 #include "core/Process.hpp"
+#include "dap/Debugger.hpp"
 #include "core/Sha256.hpp"
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
@@ -1269,6 +1270,128 @@ public:
                       document_->GetElementById("build-target")->IsClassSet("cm-hidden"));
             bench_.openProject(project_);
             frames(2);
+        }
+
+        // Phase 5, part 1: debugging with gdb
+        if (cm::findOnPath("cmake").empty() || !cm::findDebugAdapter("gdb", "", false)) {
+            std::printf("[skip] cmake or gdb isn't installed, so the debugger checks didn't run\n");
+        } else {
+            auto& cmake = bench_.cmake();
+            auto& debugs = bench_.debugs();
+            waitFor([&] { return !cmake.busy(); }, 60000);
+            bench_.settings().set("debugger.adapter", "gdb");
+            const fs::path mainFile = project_ / "src/main.cpp";
+            writeFile(mainFile, "#include <cstdio>\n"
+                                "struct Point { int x; int y; };\n"
+                                "int area(const Point& p) {\n"
+                                "    int a = p.x * p.y;\n"
+                                "    return a;\n"
+                                "}\n"
+                                "int main() {\n"
+                                "    Point p{3, 4};\n"
+                                "    int r = area(p);\n"
+                                "    std::printf(\"area %d\\n\", r);\n"
+                                "    return 0;\n"
+                                "}\n");
+            frames(2);
+            cm::EditorTab* tab = bench_.editors().open(mainFile);
+            waitFor([&] { return tab && tab->editor->buffer().lineCount() >= 12; }, 5000);
+            tab->editor->setCaret(tab->editor->buffer().lineStart(8));
+            bench_.commands().run("debug.toggleBreakpoint");
+            frames(1);
+            check("Toggle Line Breakpoint puts a dot in the gutter",
+                  bench_.breakpoints().find(mainFile, 8) && tab->editor->breakpoints().size() == 1 &&
+                      tab->editor->breakpoints()[0].line == 8 && bench_.currentSession().breakpoints.size() == 1);
+
+            check("The top bar has Debug", !document_->GetElementById("debug-button")->IsClassSet("cm-hidden"));
+            bench_.commands().run("debug.debug");
+            const bool stopped = waitFor([&] { return debugs.paused() && debugs.frame() >= 0 && !debugs.rows().empty(); }, 120000);
+            if (!stopped)
+                std::printf("       state %d\n%s\n", int(debugs.state()), debugs.console().c_str());
+            const auto [file, line] = debugs.location();
+            check("Debug builds, starts gdb and stops at the breakpoint, marked in the editor",
+                  stopped && tools.visible("debug") && file == mainFile && line == 9 && debugs.stopReason() == "breakpoint" &&
+                      bench_.editors().active() && bench_.editors().active()->path == mainFile &&
+                      bench_.editors().active()->editor->executionLine() == 8);
+            auto rowOf = [&](const std::string& name) -> std::optional<cm::Debugs::Row> {
+                for (const cm::Debugs::Row& row : debugs.rows())
+                    if (row.variable.name == name)
+                        return row;
+                return std::nullopt;
+            };
+            waitFor([&] { return rowOf("p").has_value(); }, 10000);
+            std::optional<cm::Debugs::Row> p = rowOf("p");
+            check("Locals are read at once, with p and r",
+                  debugs.rows().front().scope && debugs.rows().front().expanded && p && p->variable.reference > 0 &&
+                      rowOf("r"));
+            if (p)
+                debugs.toggle(p->path);
+            waitFor([&] { return rowOf("x").has_value(); }, 10000);
+            frames(2);
+            check("Opening p shows its fields, and the window draws them",
+                  rowOf("x") && rowOf("x")->variable.value == "3" && rowOf("y") && rowOf("y")->depth == 2 &&
+                      bench_.debugView().variableRows() == debugs.rows().size() && bench_.debugView().frameRows() >= 1);
+            snap("debugger.png");
+
+            int stops = debugs.stops();
+            bench_.commands().run("debug.stepInto");
+            waitFor([&] { return debugs.stops() > stops && debugs.paused() && debugs.frame() >= 0; }, 20000);
+            check("Step Into goes into area()",
+                  debugs.frames().size() >= 2 && debugs.frames()[0].name.rfind("area", 0) == 0 && debugs.location().second == 4);
+            debugs.selectFrame(1);
+            frames(1);
+            check("Choosing the caller's frame shows where it called from",
+                  debugs.location().second == 9 && bench_.editors().active()->editor->executionLine() == 8);
+            stops = debugs.stops();
+            bench_.commands().run("debug.stepOut");
+            waitFor([&] { return debugs.stops() > stops && debugs.paused() && debugs.frame() >= 0; }, 20000);
+            check("Step Out comes back to main()", !debugs.frames().empty() && debugs.frames()[0].name == "main");
+            // p opened at the last stop is open again
+            waitFor([&] { return rowOf("x").has_value(); }, 10000);
+            check("What was open stays open from stop to stop", rowOf("x").has_value());
+
+            bench_.debugView().showConsole(true);
+            const std::size_t consoleBefore = debugs.console().size();
+            debugs.evaluate("print p.x + p.y");
+            waitFor([&] { return debugs.console().find(" = 7\n", consoleBefore) != std::string::npos; }, 10000);
+            check("The console runs debugger commands in the chosen frame",
+                  debugs.console().find(" = 7\n", consoleBefore) != std::string::npos);
+            if (debugs.console().find(" = 7\n", consoleBefore) == std::string::npos)
+                std::printf("       %s\n", debugs.console().substr(consoleBefore).c_str());
+            bench_.debugView().showConsole(false);
+
+            const int sessions = debugs.sessions();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.sessions() > sessions; }, 20000);
+            frames(1);
+            check("Resume runs to the end: the program's output, its exit code, and no execution point",
+                  debugs.state() == cm::Debugs::State::Exited && debugs.console().find("area 12") != std::string::npos &&
+                      debugs.console().find("exit code 0") != std::string::npos &&
+                      tab->editor->executionLine() == std::size_t(-1));
+            if (debugs.console().find("area 12") == std::string::npos)
+                std::printf("       %s\n", debugs.console().c_str());
+
+            // Typing a line above moves the breakpoint with its line
+            tab = bench_.editors().find(mainFile);
+            tab->editor->setCaret(0);
+            tab->editor->insertText("// moved\n");
+            frames(1);
+            check("A breakpoint moves with its line as lines are added above it",
+                  bench_.breakpoints().find(mainFile, 9) && tab->editor->breakpoints()[0].line == 9);
+            tab->editor->undo();
+            frames(1);
+            bench_.commands().run("file.save");
+
+            // Stop ends a paused session at once
+            bench_.commands().run("debug.debug");
+            waitFor([&] { return debugs.paused(); }, 120000);
+            const int before = debugs.sessions();
+            bench_.commands().run("run.stop");
+            frames(1);
+            check("Stop ends the session", debugs.sessions() > before && debugs.state() == cm::Debugs::State::Exited &&
+                                               !debugs.busy());
+            tools.hide("debug");
+            frames(1);
         }
 
         // Settings apply as they change

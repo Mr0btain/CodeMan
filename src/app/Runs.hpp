@@ -60,6 +60,10 @@ public:
     bool input(const std::string& line);
     /** The project closed or changed */
     void reset();
+    /** The executable [config] runs, or empty and [why] says what's missing (not built, no target) */
+    std::filesystem::path executable(const RunConfiguration& config, std::string& why) const;
+    /** The environment [config] runs with: the toolchain's, then its own variables */
+    std::vector<std::pair<std::string, std::string>> environment(const RunConfiguration& config) const;
 
     State state() const { return state_; }
     bool busy() const { return state_ == State::Building || state_ == State::Running; }

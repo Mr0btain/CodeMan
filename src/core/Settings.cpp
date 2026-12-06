@@ -46,6 +46,9 @@ const char* const defaults = R"({
     // Makefile projects (a Makefile and no CMakeLists.txt). "path" picks the program (empty: make on PATH). Only your
     // own settings can set it
     "make": { "path": "" },
+    // The debugger. "adapter" is "gdb", "lldb-dap", or empty for whichever is installed (lldb-dap first with a Clang
+    // toolchain or on macOS); "path" picks the program (gdb needs 14 or newer). Only your own settings can set them
+    "debugger": { "adapter": "", "path": "" },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one

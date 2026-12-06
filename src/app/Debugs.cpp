@@ -1,0 +1,670 @@
+#include "Debugs.hpp"
+
+#include "Builds.hpp"
+#include "Runs.hpp"
+
+#include "core/Settings.hpp"
+
+#include <tmui/App.hpp>
+
+namespace cm {
+
+namespace fs = std::filesystem;
+using Json = DapClient::Json;
+
+namespace {
+
+const char kSeparator = '\x1f';
+
+std::string text(const Json& json, const char* key)
+{
+    const auto it = json.find(key);
+    return it != json.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+int number(const Json& json, const char* key, int fallback = 0)
+{
+    const auto it = json.find(key);
+    return it != json.end() && it->is_number_integer() ? it->get<int>() : fallback;
+}
+
+Debugs::Variable variableOf(const Json& v)
+{
+    Debugs::Variable out;
+    out.name = text(v, "name");
+    out.value = v.contains("value") ? text(v, "value") : text(v, "result");
+    out.type = text(v, "type");
+    out.reference = number(v, "variablesReference");
+    // Registers are many and seldom wanted: closed until opened, whether or not the adapter calls them expensive
+    out.expensive = v.value("expensive", false) || text(v, "presentationHint") == "registers";
+    return out;
+}
+
+} // namespace
+
+Debugs::Debugs(tmui::App& app, Builds& builds, Runs& runs, Settings& settings, Breakpoints& breakpoints)
+    : app_(app), builds_(builds), runs_(runs), settings_(settings), breakpoints_(breakpoints)
+{
+}
+
+Debugs::~Debugs()
+{
+    alive_.reset();
+    client_.reset();
+    dying_.reset();
+}
+
+void Debugs::changed()
+{
+    if (onChange)
+        onChange();
+}
+
+void Debugs::post(std::function<void()> work, bool atStop)
+{
+    app_.post([this, alive = std::weak_ptr<char>(alive_), generation = generation_, stop = stops_, atStop,
+               work = std::move(work)] {
+        if (alive.expired() || generation != generation_ || (atStop && stop != stops_))
+            return;
+        work();
+    });
+}
+
+DapClient::ResultHandler Debugs::then(std::function<void(const Json&)> work, bool atStop)
+{
+    // Made on the UI thread, so the generation and stop are this session's and this stop's
+    return [this, alive = std::weak_ptr<char>(alive_), generation = generation_, stop = stops_, atStop,
+            work = std::move(work)](const Json& body) {
+        app_.post([this, alive, generation, stop, atStop, work, body] {
+            if (alive.expired() || generation != generation_ || (atStop && stop != stops_))
+                return;
+            work(body);
+        });
+    };
+}
+
+DapClient::ErrorHandler Debugs::orElse(std::function<void(const std::string&)> work, bool atStop)
+{
+    return [this, alive = std::weak_ptr<char>(alive_), generation = generation_, stop = stops_, atStop,
+            work = std::move(work)](const std::string& why) {
+        app_.post([this, alive, generation, stop, atStop, work, why] {
+            if (alive.expired() || generation != generation_ || (atStop && stop != stops_))
+                return;
+            work(why);
+        });
+    };
+}
+
+void Debugs::line(const std::string& text, const std::string& tone)
+{
+    console_ += text;
+    console_ += '\n';
+    if (onLine)
+        onLine(text, tone);
+}
+
+bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, bool preferLldb)
+{
+    const std::optional<DebugAdapter> adapter =
+        findDebugAdapter(settings_.getFromUser("debugger.adapter", std::string()),
+                         settings_.getFromUser("debugger.path", std::string()), preferLldb);
+    if (!adapter) {
+        if (onMessage)
+            onMessage("No debugger was found. Install gdb (14 or newer) or lldb-dap, or set debugger.path in your "
+                      "settings.");
+        return false;
+    }
+    if (busy())
+        stop();
+    adapter_ = *adapter;
+    config_ = config;
+    current_ = config.name;
+    root_ = projectRoot;
+    preferLldb_ = preferLldb;
+    console_.clear();
+    partial_.clear();
+    exitCode_ = 0;
+    haveExitCode_ = false;
+    if (onStart)
+        onStart();
+    if (config.buildFirst) {
+        if (!builds_.build(config.target, BuildAction::Build)) {
+            state_ = State::Failed;
+            changed();
+            return false;
+        }
+        line("Building " + config.target + " first…", "note");
+        state_ = State::Building;
+        changed();
+        return true;
+    }
+    launch();
+    return true;
+}
+
+void Debugs::buildFinished(bool ok)
+{
+    if (state_ != State::Building)
+        return;
+    if (!ok) {
+        line("The build failed, so " + current_ + " wasn't debugged. Its errors are in the Build window.", "error");
+        ++sessions_;
+        state_ = State::Failed;
+        changed();
+        return;
+    }
+    launch();
+}
+
+void Debugs::launch()
+{
+    auto fail = [&](const std::string& why) {
+        line(why, "error");
+        ++sessions_;
+        state_ = State::Failed;
+        changed();
+    };
+    std::string why;
+    const fs::path executable = runs_.executable(config_, why);
+    if (executable.empty())
+        return fail(why);
+    const fs::path dir = runWorkingDir(config_, root_, executable);
+
+    ++generation_;
+    dying_.reset();
+    threads_.clear();
+    frames_.clear();
+    frame_ = -1;
+    scopes_.clear();
+    children_.clear();
+    loading_.clear();
+    breakpointIds_.clear();
+    configured_ = false;
+    capabilities_ = Json::object();
+
+    std::string shown = "$";
+    for (const std::string& arg : adapter_.command)
+        shown += " " + arg;
+    line(shown, "note");
+    // The handlers run on the reader thread: they post, and drop what an earlier session sends
+    DapClient::Options options;
+    options.command = adapter_.command;
+    options.workingDir = dir.string();
+    const int generation = generation_;
+    const std::weak_ptr<char> alive = alive_;
+    options.onEvent = [this, alive, generation](const std::string& name, const Json& body) {
+        app_.post([this, alive, generation, name, body] {
+            if (!alive.expired() && generation == generation_)
+                event(name, body);
+        });
+    };
+    options.onExit = [this, alive, generation](bool expected) {
+        app_.post([this, alive, generation, expected] {
+            if (alive.expired() || generation != generation_ || expected)
+                return;
+            ended(state_ == State::Starting && !configured_
+                      ? "The debugger exited before the program started. gdb needs version 14 or newer for DAP."
+                      : "The debugger exited.");
+        });
+    };
+    client_ = DapClient::start(std::move(options));
+    if (!client_)
+        return fail(adapter_.command.front() + " didn't start");
+    state_ = State::Starting;
+    changed();
+
+    std::vector<std::string> args = splitArguments(config_.arguments);
+    Json launch = launchArguments(adapter_.kind, executable, args, dir, runs_.environment(config_));
+    std::string command = executable.string();
+    for (const std::string& arg : args)
+        command += " " + (arg.find(' ') == std::string::npos ? arg : "\"" + arg + "\"");
+    client_->request(
+        "initialize", DapClient::initializeArguments(adapter_.id),
+        then([this, launch, command](const Json& body) {
+            capabilities_ = body;
+            line("$ " + command, "note");
+            client_->request("launch", launch,
+                             then([this](const Json&) {
+                                 if (state_ == State::Starting) {
+                                     state_ = State::Running;
+                                     changed();
+                                 }
+                             }),
+                             orElse([this](const std::string& why) { ended("The debugger couldn't start the program: " + why); }));
+        }),
+        orElse([this](const std::string& why) { ended("The debugger didn't initialize: " + why); }));
+}
+
+void Debugs::configure()
+{
+    if (!client_ || configured_)
+        return;
+    configured_ = true;
+    for (const fs::path& file : breakpoints_.files())
+        sendBreakpoints(file);
+    if (capabilities_.contains("exceptionBreakpointFilters"))
+        client_->request("setExceptionBreakpoints", {{"filters", Json::array()}});
+    if (capabilities_.value("supportsConfigurationDoneRequest", false))
+        client_->request("configurationDone", Json::object());
+}
+
+void Debugs::sendBreakpoints(const fs::path& file)
+{
+    if (!client_)
+        return;
+    Json list = Json::array();
+    std::vector<int> lines;
+    for (const LineBreakpoint* b : breakpoints_.in(file))
+        if (b->enabled) {
+            list.push_back({{"line", b->line + 1}});
+            lines.push_back(b->line);
+        }
+    client_->request("setBreakpoints",
+                     {{"source", {{"path", file.string()}, {"name", file.filename().string()}}}, {"breakpoints", list}},
+                     then([this, file, lines](const Json& body) {
+                         std::vector<std::pair<bool, std::string>> results;
+                         const Json list = body.value("breakpoints", Json::array());
+                         for (std::size_t i = 0; i < list.size() && list.is_array(); ++i) {
+                             const Json& b = list[i];
+                             results.emplace_back(b.value("verified", false), text(b, "message"));
+                             if (b.contains("id") && i < lines.size())
+                                 breakpointIds_[number(b, "id")] = {file, lines[i]};
+                         }
+                         breakpoints_.setVerified(file, results);
+                         if (onBreakpoints)
+                             onBreakpoints();
+                     }));
+}
+
+void Debugs::breakpointsChanged(const fs::path& file)
+{
+    if (client_ && configured_ && client_->running())
+        sendBreakpoints(file);
+}
+
+void Debugs::event(const std::string& name, const Json& body)
+{
+    if (name == "initialized") {
+        configure();
+    } else if (name == "stopped") {
+        int thread = number(body, "threadId", thread_);
+        if (thread == 0 && !threads_.empty())
+            thread = threads_.front().id;
+        std::string reason = text(body, "reason");
+        if (reason == "exception" && !text(body, "text").empty())
+            line("Exception: " + text(body, "text"), "error");
+        stopped(thread, reason);
+    } else if (name == "continued") {
+        if (state_ == State::Paused) {
+            state_ = State::Running;
+            frames_.clear();
+            frame_ = -1;
+            scopes_.clear();
+            if (onLocation)
+                onLocation();
+            changed();
+        }
+    } else if (name == "output") {
+        output(text(body, "output"), text(body, "category"));
+    } else if (name == "process") {
+        if (state_ == State::Starting) {
+            state_ = State::Running;
+            changed();
+        }
+    } else if (name == "breakpoint") {
+        const Json b = body.value("breakpoint", Json::object());
+        const auto it = breakpointIds_.find(number(b, "id", -1));
+        if (it == breakpointIds_.end())
+            return;
+        for (const LineBreakpoint* bp : breakpoints_.in(it->second.first))
+            if (bp->line == it->second.second) {
+                const_cast<LineBreakpoint*>(bp)->verified = b.value("verified", false);
+                const_cast<LineBreakpoint*>(bp)->message = text(b, "message");
+            }
+        if (onBreakpoints)
+            onBreakpoints();
+    } else if (name == "exited") {
+        exitCode_ = number(body, "exitCode");
+        haveExitCode_ = true;
+    } else if (name == "terminated") {
+        ended("");
+    }
+}
+
+void Debugs::output(const std::string& chunk, const std::string& category)
+{
+    if (category == "telemetry")
+        return;
+    const std::string tone = category == "stderr" ? "error" : (category == "console" || category == "important") ? "note" : "";
+    partial_ += chunk;
+    std::size_t newline;
+    while ((newline = partial_.find('\n')) != std::string::npos) {
+        std::string text = partial_.substr(0, newline);
+        partial_.erase(0, newline + 1);
+        if (!text.empty() && text.back() == '\r')
+            text.pop_back();
+        // gdb marks its errors with an emoji (U+274C, U+FE0F) that the code font doesn't have
+        static const std::string cross = "\xE2\x9D\x8C\xEF\xB8\x8F";
+        if (text.rfind(cross, 0) == 0) {
+            text.erase(0, cross.size());
+            while (!text.empty() && text.front() == ' ')
+                text.erase(0, 1);
+        }
+        line(text, tone);
+    }
+}
+
+void Debugs::stopped(int thread, const std::string& reason)
+{
+    ++stops_; // what the last stop asked for is dropped from here on
+    state_ = State::Paused;
+    thread_ = thread;
+    stopReason_ = reason;
+    frames_.clear();
+    frame_ = -1;
+    scopes_.clear();
+    children_.clear();
+    loading_.clear();
+    changed();
+    client_->request("threads", Json::object(), then([this](const Json& body) {
+                         threads_.clear();
+                         for (const Json& t : body.value("threads", Json::array()))
+                             threads_.push_back({number(t, "id"), text(t, "name")});
+                         if (thread_ == 0 && !threads_.empty())
+                             thread_ = threads_.front().id;
+                         changed();
+                     }, true));
+    readFrames();
+}
+
+void Debugs::readFrames()
+{
+    if (!client_)
+        return;
+    client_->request("stackTrace", {{"threadId", thread_}, {"startFrame", 0}, {"levels", 200}},
+                     then([this](const Json& body) {
+                         frames_.clear();
+                         for (const Json& f : body.value("stackFrames", Json::array())) {
+                             Frame frame;
+                             frame.id = number(f, "id");
+                             frame.name = text(f, "name");
+                             const Json source = f.value("source", Json::object());
+                             if (!text(source, "path").empty())
+                                 frame.file = fs::path(text(source, "path")).lexically_normal();
+                             frame.line = number(f, "line");
+                             frame.column = number(f, "column");
+                             frames_.push_back(std::move(frame));
+                         }
+                         // The first frame with a source: a stop in a library without one shows its caller
+                         frame_ = frames_.empty() ? -1 : 0;
+                         for (std::size_t i = 0; i < frames_.size(); ++i)
+                             if (!frames_[i].file.empty()) {
+                                 frame_ = int(i);
+                                 break;
+                             }
+                         readScopes();
+                         if (onLocation)
+                             onLocation();
+                         changed();
+                     }, true),
+                     orElse([this](const std::string& why) { line("Couldn't read the stack: " + why, "error"); }, true));
+}
+
+void Debugs::selectFrame(int index)
+{
+    if (index < 0 || index >= int(frames_.size()) || index == frame_ || state_ != State::Paused)
+        return;
+    frame_ = index;
+    scopes_.clear();
+    children_.clear();
+    loading_.clear();
+    readScopes();
+    if (onLocation)
+        onLocation();
+    changed();
+}
+
+void Debugs::readScopes()
+{
+    if (!client_ || frame_ < 0)
+        return;
+    const int frameId = frames_[std::size_t(frame_)].id;
+    client_->request("scopes", {{"frameId", frameId}}, then([this, frameId](const Json& body) {
+                         if (frame_ < 0 || frames_[std::size_t(frame_)].id != frameId)
+                             return; // another frame was chosen meanwhile
+                         scopes_.clear();
+                         for (const Json& s : body.value("scopes", Json::array()))
+                             scopes_.push_back(variableOf(s));
+                         for (const Variable& s : scopes_)
+                             if (s.reference > 0 && (s.expensive ? expanded_.count(s.name) > 0 : !collapsedScopes_.count(s.name)))
+                                 readVariables(s.reference, s.name);
+                         changed();
+                     }, true));
+}
+
+void Debugs::readVariables(int reference, const std::string& path)
+{
+    if (!client_ || reference <= 0 || loading_.count(reference) || children_.count(reference))
+        return;
+    loading_.insert(reference);
+    client_->request("variables", {{"variablesReference", reference}},
+                     then([this, reference, path](const Json& body) {
+                         loading_.erase(reference);
+                         std::vector<Variable>& children = children_[reference];
+                         children.clear();
+                         for (const Json& v : body.value("variables", Json::array()))
+                             children.push_back(variableOf(v));
+                         // What was open at the last stop opens again
+                         for (const Variable& child : children)
+                             if (child.reference > 0 && expanded_.count(path + kSeparator + child.name))
+                                 readVariables(child.reference, path + kSeparator + child.name);
+                         changed();
+                     }, true),
+                     orElse([this, reference](const std::string&) {
+                         loading_.erase(reference);
+                         children_[reference] = {};
+                         changed();
+                     }, true));
+}
+
+std::vector<Debugs::Row> Debugs::rows() const
+{
+    std::vector<Row> out;
+    std::function<void(int, const std::string&, int)> addChildren = [&](int reference, const std::string& path, int depth) {
+        const auto it = children_.find(reference);
+        if (it == children_.end())
+            return;
+        for (const Variable& v : it->second) {
+            Row row;
+            row.path = path + kSeparator + v.name;
+            row.depth = depth;
+            row.variable = v;
+            row.expanded = v.reference > 0 && expanded_.count(row.path) > 0;
+            row.loading = row.expanded && !children_.count(v.reference);
+            const std::string childPath = row.path;
+            const bool open = row.expanded;
+            out.push_back(std::move(row));
+            if (open)
+                addChildren(v.reference, childPath, depth + 1);
+        }
+    };
+    for (const Variable& s : scopes_) {
+        Row row;
+        row.path = s.name;
+        row.variable = s;
+        row.scope = true;
+        row.expanded = s.reference > 0 && (s.expensive ? expanded_.count(s.name) > 0 : !collapsedScopes_.count(s.name));
+        row.loading = row.expanded && !children_.count(s.reference);
+        const bool open = row.expanded;
+        out.push_back(std::move(row));
+        if (open)
+            addChildren(s.reference, s.name, 1);
+    }
+    return out;
+}
+
+void Debugs::toggle(const std::string& path)
+{
+    for (const Row& row : rows()) {
+        if (row.path != path || row.variable.reference <= 0)
+            continue;
+        const bool open = !row.expanded;
+        if (row.scope && !row.variable.expensive) {
+            if (open)
+                collapsedScopes_.erase(path);
+            else
+                collapsedScopes_.insert(path);
+        } else if (open) {
+            expanded_.insert(path);
+        } else {
+            expanded_.erase(path);
+        }
+        if (open)
+            readVariables(row.variable.reference, path);
+        changed();
+        return;
+    }
+}
+
+std::pair<fs::path, int> Debugs::location() const
+{
+    if (state_ != State::Paused || frame_ < 0 || frame_ >= int(frames_.size()))
+        return {};
+    return {frames_[std::size_t(frame_)].file, frames_[std::size_t(frame_)].line};
+}
+
+void Debugs::step(const char* command)
+{
+    if (!client_ || state_ != State::Paused)
+        return;
+    client_->request(command, {{"threadId", thread_}},
+                     {}, orElse([this, command](const std::string& why) { line(std::string(command) + ": " + why, "error"); }));
+    state_ = State::Running;
+    frames_.clear();
+    frame_ = -1;
+    scopes_.clear();
+    if (onLocation)
+        onLocation();
+    changed();
+}
+
+void Debugs::resume() { step("continue"); }
+void Debugs::stepOver() { step("next"); }
+void Debugs::stepInto() { step("stepIn"); }
+void Debugs::stepOut() { step("stepOut"); }
+
+void Debugs::pause()
+{
+    if (!client_ || state_ != State::Running)
+        return;
+    int thread = thread_;
+    if (thread == 0 && !threads_.empty())
+        thread = threads_.front().id;
+    client_->request("pause", {{"threadId", thread == 0 ? 1 : thread}});
+}
+
+void Debugs::evaluate(const std::string& expression)
+{
+    line(expression, "echo");
+    if (!client_ || (state_ != State::Paused && state_ != State::Running)) {
+        line("Nothing is being debugged.", "error");
+        return;
+    }
+    Json args = {{"expression", expression}, {"context", "repl"}};
+    if (state_ == State::Paused && frame_ >= 0)
+        args["frameId"] = frames_[std::size_t(frame_)].id;
+    client_->request("evaluate", args, then([this](const Json& body) {
+                         std::string result = text(body, "result");
+                         while (!result.empty() && result.back() == '\n')
+                             result.pop_back();
+                         for (std::size_t start = 0; !result.empty();) {
+                             const std::size_t end = result.find('\n', start);
+                             line(result.substr(start, end == std::string::npos ? std::string::npos : end - start));
+                             if (end == std::string::npos)
+                                 break;
+                             start = end + 1;
+                         }
+                     }),
+                     orElse([this](const std::string& why) { line(why, "error"); }));
+}
+
+void Debugs::stop()
+{
+    if (state_ == State::Building) {
+        builds_.stop();
+        line("Stopped.", "note");
+        ++sessions_;
+        state_ = State::Exited;
+        changed();
+        return;
+    }
+    if (client_)
+        ended("Stopped.");
+}
+
+void Debugs::ended(const std::string& why)
+{
+    if (!partial_.empty()) {
+        std::string rest;
+        rest.swap(partial_);
+        line(rest);
+    }
+    if (client_) {
+        dying_ = std::move(client_);
+        if (dying_->running()) {
+            // Ask it to end the program and itself; it goes once it answers, or with the next session
+            const std::weak_ptr<char> alive = alive_;
+            DapClient* dying = dying_.get();
+            auto gone = [this, alive, dying] {
+                app_.post([this, alive, dying] {
+                    if (!alive.expired() && dying_.get() == dying)
+                        dying_.reset();
+                });
+            };
+            dying_->request("disconnect", {{"terminateDebuggee", true}}, [gone](const Json&) { gone(); },
+                            [gone](const std::string&) { gone(); });
+        }
+    }
+    ++generation_;
+    const bool wasRunning = state_ != State::Failed;
+    state_ = State::Exited;
+    threads_.clear();
+    frames_.clear();
+    frame_ = -1;
+    scopes_.clear();
+    children_.clear();
+    loading_.clear();
+    breakpointIds_.clear();
+    breakpoints_.clearVerified();
+    ++sessions_;
+    if (!why.empty())
+        line(why, why == "Stopped." ? "note" : "error");
+    if (wasRunning && haveExitCode_) {
+        line("");
+        line("Process finished with exit code " + std::to_string(exitCode_), exitCode_ == 0 ? "note" : "error");
+    }
+    if (onLocation)
+        onLocation();
+    if (onBreakpoints)
+        onBreakpoints();
+    changed();
+}
+
+void Debugs::reset()
+{
+    if (state_ == State::Building)
+        builds_.stop();
+    if (client_)
+        ended("");
+    dying_.reset();
+    state_ = State::Idle;
+    current_.clear();
+    console_.clear();
+    expanded_.clear();
+    collapsedScopes_.clear();
+    if (onStart)
+        onStart();
+    changed();
+}
+
+} // namespace cm

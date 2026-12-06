@@ -57,8 +57,10 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
-    {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "test.runAll", "test.rerunFailed",
-             "test.refresh", "view.toggleRun", "view.toggleTests"}},
+    {"run", {"run.run", "debug.debug", "run.stop", "run.editConfigurations", "build.chooseTarget", "debug.resume",
+             "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.toggleBreakpoint",
+             "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
+             "view.toggleDebug", "view.toggleTests"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -129,11 +131,28 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onTabOpened = [this](EditorTab& tab) {
         servers_->opened(tab);
         diagnosticsChanged(tab.path);
+        // A click on a line number toggles a breakpoint there
+        tab.editor->onGutterClick([this, t = &tab](std::size_t line) {
+            toggleBreakpoint(t->path, line);
+            return true;
+        });
+        showBreakpoints(tab.path);
     };
     editors_->onTabClosing = [this](EditorTab& tab) { servers_->closing(tab); };
     editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
     editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) {
         servers_->changed(tab, change);
+        // Breakpoints move with their lines
+        if (!breakpoints_.in(tab.path).empty()) {
+            const TextBuffer& buffer = tab.editor->buffer();
+            const std::size_t line = buffer.lineOf(change.offset);
+            const int removed = int(std::count(change.removed.begin(), change.removed.end(), '\n'));
+            const int inserted = int(std::count(change.inserted.begin(), change.inserted.end(), '\n'));
+            if (breakpoints_.textChanged(tab.path, int(line), int(change.offset - buffer.lineStart(line)), removed, inserted)) {
+                showBreakpoints(tab.path);
+                debugs_->breakpointsChanged(tab.path);
+            }
+        }
         if (completion_)
             completion_->textChanged(tab, change);
     };
@@ -184,6 +203,20 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             tools_->show("tests", false);
     };
     testsView_->onSelect = [this] { showTests(); };
+    debugs_ = std::make_unique<Debugs>(app_, *builds_, *runs_, settings_, breakpoints_);
+    debugView_ = std::make_unique<DebugView>(document_->GetElementById("debug"));
+    debugs_->onStart = [this] { debugView_->console().clear(); };
+    debugs_->onLine = [this](const std::string& text, const std::string& tone) { debugView_->console().addLine(text, -1, tone, false); };
+    debugs_->onMessage = [this](const std::string& text) { message(text); };
+    debugs_->onChange = [this] {
+        showDebug();
+        showBuildTarget();
+    };
+    debugs_->onLocation = [this] { showExecutionPoint(); };
+    debugs_->onBreakpoints = [this] { showBreakpoints(); };
+    debugView_->onFrame = [this](int index) { debugs_->selectFrame(index); };
+    debugView_->onToggle = [this](const std::string& path) { debugs_->toggle(path); };
+    debugView_->console().onInput = [this](const std::string& text) { debugs_->evaluate(text); };
     testsView_->onRun = [this](const std::vector<std::string>&) { startTests(testsView_->selectedNames(*tests_)); };
     testsView_->onOpen = [this](const BuildProblem& problem) { openProblem(problem); };
     cmake_->onChange = [this] {
@@ -234,6 +267,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             tools_->show("build", false);
         runs_->buildFinished(ok);
         tests_->buildFinished(ok);
+        debugs_->buildFinished(ok);
         // A build can add tests (gtest_discover_tests lists them then)
         if (ok)
             tests_->discover();
@@ -364,6 +398,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     tooltips_->attach(runButton.element(), [this] {
         const RunConfiguration* config = runs_->selected();
         return (config ? "Run '" + config->name + "'" : std::string("Run")) + "   " + keymap_.shortcutText("run.run");
+    }, Tooltips::Side::Below);
+    tmui::IconButton debugButton(run, "codeman://icons/debug.svg", "Debug", small);
+    debugButton.element()->SetId("debug-button");
+    debugButton.onClick([this] { commands_.run("debug.debug"); });
+    tooltips_->attach(debugButton.element(), [this] {
+        const RunConfiguration* config = runs_->selected();
+        return (config ? "Debug '" + config->name + "'" : std::string("Debug")) + "   " + keymap_.shortcutText("debug.debug");
     }, Tooltips::Side::Below);
     tmui::IconButton stopButton(run, "codeman://icons/stop.svg", "Stop", small);
     stopButton.element()->SetId("build-stop-button");
@@ -553,14 +594,44 @@ void Workbench::addCommands()
                    [this] { return hasProject() && cmake_->active() && runs_->selected(); }, "codeman://icons/run.svg"});
     commands_.add({"run.stop", "Stop", "Run",
                    [this] {
-                       if (runs_->busy())
+                       if (debugs_->busy())
+                           debugs_->stop();
+                       else if (runs_->busy())
                            runs_->stop();
                        else if (tests_->busy())
                            tests_->stop();
                        else
                            builds_->stop();
                    },
-                   [this] { return runs_->busy() || tests_->busy() || builds_->busy(); }, "codeman://icons/stop.svg"});
+                   [this] { return debugs_->busy() || runs_->busy() || tests_->busy() || builds_->busy(); },
+                   "codeman://icons/stop.svg"});
+    commands_.add({"debug.debug", "Debug", "Run", [this] { startDebug(); },
+                   [this] { return hasProject() && cmake_->active() && runs_->selected(); }, "codeman://icons/debug.svg"});
+    auto paused = [this] { return debugs_->paused(); };
+    commands_.add({"debug.resume", "Resume Program", "Run", [this] { debugs_->resume(); }, paused, "codeman://icons/resume.svg"});
+    commands_.add({"debug.pause", "Pause Program", "Run", [this] { debugs_->pause(); },
+                   [this] { return debugs_->state() == Debugs::State::Running; }, "codeman://icons/pause.svg"});
+    commands_.add({"debug.stepOver", "Step Over", "Run", [this] { debugs_->stepOver(); }, paused, "codeman://icons/step-over.svg"});
+    commands_.add({"debug.stepInto", "Step Into", "Run", [this] { debugs_->stepInto(); }, paused, "codeman://icons/step-into.svg"});
+    commands_.add({"debug.stepOut", "Step Out", "Run", [this] { debugs_->stepOut(); }, paused, "codeman://icons/step-out.svg"});
+    commands_.add({"debug.toggleBreakpoint", "Toggle Line Breakpoint", "Run",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           toggleBreakpoint(tab->path, tab->editor->caretLine());
+                   },
+                   haveEditor});
+    commands_.add({"debug.removeAllBreakpoints", "Remove All Breakpoints", "Run",
+                   [this] {
+                       const std::vector<fs::path> files = breakpoints_.files();
+                       breakpoints_.clear();
+                       for (const fs::path& file : files)
+                           debugs_->breakpointsChanged(file);
+                       showBreakpoints();
+                       saveSessionNow();
+                   },
+                   [this] { return !breakpoints_.all().empty(); }});
+    commands_.add({"view.toggleDebug", "Debug", "View", [this] { tools_->activate("debug"); }, canBuild,
+                   "codeman://icons/debug.svg"});
     commands_.add({"test.runAll", "Run All Tests", "Run", [this] { startTests({}); }, canBuild, "codeman://icons/test.svg"});
     commands_.add({"test.rerunFailed", "Rerun Failed Tests", "Run",
                    [this] {
@@ -1047,6 +1118,8 @@ bool Workbench::openProject(const fs::path& path)
     builds_->setTarget(session.buildTarget);
     tests_->reset();
     testsListedAfter_ = -1;
+    debugs_->reset();
+    breakpoints_ = Breakpoints::fromJson(session.breakpoints, root_);
     runs_->reset();
     {
         std::vector<RunConfiguration> configs;
@@ -1129,6 +1202,8 @@ void Workbench::closeProject()
     completion_->hideSignature();
     editors_->closeAll();
     tests_->reset();
+    debugs_->reset();
+    breakpoints_.clear();
     runs_->reset();
     builds_->reset();
     cmake_->setRoot({}, {}, false);
@@ -1195,6 +1270,7 @@ Session Workbench::captureSession()
         session.runConfigurations.push_back(c.toJson());
     if (const RunConfiguration* config = runs_->selected())
         session.runConfiguration = config->name;
+    session.breakpoints = breakpoints_.toJson(root_);
     return session;
 }
 
@@ -1238,10 +1314,11 @@ void Workbench::showBuildTarget()
     if (!widget || !builds_ || !runs_)
         return;
     const bool show = hasProject() && cmake_->active();
-    const bool busy = builds_->busy() || runs_->busy() || (tests_ && tests_->busy());
+    const bool busy = builds_->busy() || runs_->busy() || (tests_ && tests_->busy()) || (debugs_ && debugs_->busy());
     widget->SetClass("cm-hidden", !show);
     document_->GetElementById("build-button")->SetClass("cm-hidden", !show || builds_->busy());
     document_->GetElementById("run-button")->SetClass("cm-hidden", !show || !runs_->selected());
+    document_->GetElementById("debug-button")->SetClass("cm-hidden", !show || !runs_->selected());
     document_->GetElementById("build-stop-button")->SetClass("cm-hidden", !show || !busy);
     // "demo | Debug": the run configuration, or the build target; and the profile, when there's a choice
     std::string label;
@@ -1385,6 +1462,88 @@ void Workbench::showTests()
         testsRenderPending_ = false;
         testsView_->show(*tests_);
     });
+}
+
+void Workbench::showDebug()
+{
+    if (debugRenderPending_)
+        return;
+    debugRenderPending_ = true;
+    // Once a frame, however many answers came
+    app_.post([this, alive = std::weak_ptr<char>(alive_)] {
+        if (alive.expired())
+            return;
+        debugRenderPending_ = false;
+        debugView_->show(*debugs_);
+    });
+}
+
+void Workbench::startDebug()
+{
+    if (!hasProject())
+        return;
+    const RunConfiguration* config = runs_->selected();
+    if (!config) {
+        message("Choose a run configuration to debug first");
+        return;
+    }
+    if (cmake_->state() == CMakeProjects::State::Untrusted) {
+        message("Debugging runs this project's code. " + cmake_->trustHint());
+        tools_->show("cmake", false);
+        return;
+    }
+    saveQuietly();
+    // lldb-dap first for code Clang built, and on macOS
+#ifdef __APPLE__
+    const bool preferLldb = true;
+#else
+    const Toolchain* toolchain = cmake_->toolchain();
+    const bool preferLldb = toolchain && toolchain->kind == Toolchain::Kind::Clang;
+#endif
+    // A session opens on the frames and variables; the build's output is in the Build window
+    debugView_->showConsole(false);
+    if (debugs_->debug(*config, root_, preferLldb))
+        tools_->show("debug", false);
+}
+
+void Workbench::toggleBreakpoint(const fs::path& file, std::size_t line)
+{
+    if (file.empty())
+        return;
+    breakpoints_.toggle(file, int(line));
+    showBreakpoints(file);
+    debugs_->breakpointsChanged(file);
+    saveSessionNow();
+}
+
+void Workbench::showBreakpoints(const fs::path& file)
+{
+    const bool session = debugs_ && (debugs_->state() == Debugs::State::Running || debugs_->state() == Debugs::State::Paused);
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g)) {
+            if (!file.empty() && tab->path != file)
+                continue;
+            std::vector<EditorElement::GutterBreakpoint> marks;
+            for (const LineBreakpoint* b : breakpoints_.in(tab->path))
+                marks.push_back({.line = std::size_t(b->line), .enabled = b->enabled, .unverified = session && !b->verified});
+            tab->editor->setBreakpoints(std::move(marks));
+        }
+}
+
+void Workbench::showExecutionPoint()
+{
+    const auto [file, line] = debugs_->location();
+    if (!file.empty() && line > 0) {
+        std::error_code ec;
+        if (fs::is_regular_file(file, ec))
+            goTo(file, {line - 1, 0}, true);
+    }
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            tab->editor->setExecutionLine(!file.empty() && line > 0 && tab->path == file ? std::size_t(line - 1)
+                                                                                         : std::size_t(-1));
+    // Breakpoints drawn hollow while a session runs
+    showBreakpoints();
 }
 
 void Workbench::startTests(const std::vector<std::string>& names)
@@ -1875,6 +2034,8 @@ void Workbench::afterFrame()
                                  : cmake_->busy() ? (cmake_->kind() == CMakeProjects::Kind::Makefile ? "Loading Makefile…" : "Configuring CMake…")
                                  : builds_->busy()           ? builds_->title() + "…"
                                  : runs_->running()          ? "Running " + runs_->current() + "…"
+                                 : debugs_->paused()         ? "Debugging " + debugs_->current() + ": paused"
+                                 : debugs_->state() == Debugs::State::Running ? "Debugging " + debugs_->current() + "…"
                                  : tests_->state() == Tests::State::Running ? "Running tests…"
                                                              : serverProgress;
     if (progress != shownProgress_) {
@@ -2240,6 +2401,23 @@ void Workbench::addToolWindows()
                               }},
                              {"codeman://icons/stop.svg", "Stop", [this] { runs_->stop(); }}},
                  // Its output isn't kept
+                 .restore = false});
+    tools_->add({.id = "debug",
+                 .title = "Debug",
+                 .icon = "codeman://icons/debug.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleDebug",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"debug\"/>"); },
+                 .focus = [this] { debugView_->focus(); },
+                 .actions = {{"codeman://icons/resume.svg", "Resume Program", [this] { commands_.run("debug.resume"); }},
+                             {"codeman://icons/pause.svg", "Pause Program", [this] { commands_.run("debug.pause"); }},
+                             {"codeman://icons/step-over.svg", "Step Over", [this] { commands_.run("debug.stepOver"); }},
+                             {"codeman://icons/step-into.svg", "Step Into", [this] { commands_.run("debug.stepInto"); }},
+                             {"codeman://icons/step-out.svg", "Step Out", [this] { commands_.run("debug.stepOut"); }},
+                             {"codeman://icons/stop.svg", "Stop", [this] { debugs_->stop(); }}},
+                 .views = {"Debugger", "Console"},
+                 .view = [this] { return debugView_ && debugView_->consoleShown() ? std::string("Console") : std::string("Debugger"); },
+                 .setView = [this](const std::string& view) { debugView_->showConsole(view == "Console"); },
                  .restore = false});
     tools_->add({.id = "tests",
                  .title = "Tests",

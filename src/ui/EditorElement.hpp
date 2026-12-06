@@ -113,6 +113,23 @@ public:
     void onCaretMove(std::function<void()> handler) { caretHandler_ = std::move(handler); }
     /** Runs for each change to the text, in order, as the model applies it (language servers want each one) */
     void onTextChange(std::function<void(const TextChange&)> handler) { textChangeHandler_ = std::move(handler); }
+    /** A breakpoint's dot in the gutter, on its line */
+    struct GutterBreakpoint {
+        std::size_t line = 0;
+        bool enabled = true;
+        /** A session runs and the debugger couldn't place it: drawn hollow */
+        bool unverified = false;
+        bool operator==(const GutterBreakpoint&) const = default;
+    };
+    /** The breakpoints to draw; they're the caller's, moved by it as the text changes */
+    void setBreakpoints(std::vector<GutterBreakpoint> breakpoints);
+    const std::vector<GutterBreakpoint>& breakpoints() const { return breakpoints_; }
+    /** The line a debugged program is stopped at, marked in the gutter and behind the text; npos for none */
+    void setExecutionLine(std::size_t line);
+    std::size_t executionLine() const { return executionLine_; }
+    /** A click on a line number (not a fold marker), with the line; true if it did something (a breakpoint) */
+    void onGutterClick(std::function<bool(std::size_t line)> handler) { gutterClickHandler_ = std::move(handler); }
+
     /** Ctrl+click (Cmd+click on macOS) in the text, with the offset clicked; true if it did something */
     void onModifierClick(std::function<bool(std::size_t offset)> handler) { modifierClickHandler_ = std::move(handler); }
     /** Gets each keydown first; true if it ran a command for it */
@@ -322,6 +339,9 @@ private:
     std::function<void()> changeHandler_;
     std::function<void(const TextChange&)> textChangeHandler_;
     std::function<bool(std::size_t)> modifierClickHandler_;
+    std::function<bool(std::size_t)> gutterClickHandler_;
+    std::vector<GutterBreakpoint> breakpoints_;
+    std::size_t executionLine_ = std::size_t(-1);
     std::function<void()> caretHandler_;
     std::function<bool(Rml::Event&)> shortcutHandler_;
     EditorStats stats_;

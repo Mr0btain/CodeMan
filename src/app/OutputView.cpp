@@ -15,7 +15,7 @@ constexpr std::size_t maxLines = 20000;
 
 } // namespace
 
-OutputView::OutputView(Rml::Element* content, bool input)
+OutputView::OutputView(Rml::Element* content, bool input, const std::string& placeholder)
 {
     content->SetInnerRML("<div class=\"cm-output-log tm-scroll\" tabindex=\"0\"/>");
     log_ = content->GetChild(0);
@@ -34,7 +34,7 @@ OutputView::OutputView(Rml::Element* content, bool input)
         Rml::ElementPtr row = content->GetOwnerDocument()->CreateElement("div");
         row->SetClassNames("cm-output-input-row");
         Rml::Element* rowElement = content->AppendChild(std::move(row));
-        tmui::TextField field(rowElement, {.placeholder = "Input for the program: Enter sends a line",
+        tmui::TextField field(rowElement, {.placeholder = placeholder.empty() ? "Input for the program: Enter sends a line" : placeholder,
                                            .size = tmui::Size::Small, .leadingIcon = "chevron-right"});
         input_ = field.element();
         field.onSubmit([this, alive, field](const std::string& text) mutable {

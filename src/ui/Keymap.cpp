@@ -244,6 +244,13 @@ Keymap Keymap::defaults()
     keymap.bind("run.stop", "Mod+F2");
     keymap.bind("run.run", "Shift+F10");
     keymap.bind("view.toggleRun", "Alt+4");
+    keymap.bind("view.toggleDebug", "Alt+5");
+    keymap.bind("debug.debug", "Shift+F9");
+    keymap.bind("debug.resume", "F9");
+    keymap.bind("debug.stepOver", "F8");
+    keymap.bind("debug.stepInto", "F7");
+    keymap.bind("debug.stepOut", "Shift+F8");
+    keymap.bind("debug.toggleBreakpoint", "Mod+F8");
     keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;

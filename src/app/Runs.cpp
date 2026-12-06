@@ -134,15 +134,38 @@ void Runs::buildFinished(bool ok)
 void Runs::launch()
 {
     const RunConfiguration* config = find(current_);
-    const CMakeTarget* target = config ? cmake_.model().target(config->target) : nullptr;
     auto fail = [&](const std::string& why) {
         line(why, false);
         ++runs_;
         state_ = State::Failed;
         changed();
     };
-    if (!target || target->artifacts.empty())
-        return fail("There's no executable for " + (config ? config->target : current_) + ": reload the project.");
+    if (!config)
+        return fail("There's no configuration " + current_ + " any more.");
+    std::string why;
+    const fs::path executable = this->executable(*config, why);
+    if (executable.empty())
+        return fail(why);
+    const fs::path dir = runWorkingDir(*config, cmake_.root(), executable);
+    std::vector<std::string> command = {executable.string()};
+    for (std::string& arg : splitArguments(config->arguments))
+        command.push_back(std::move(arg));
+    parser_ = std::make_unique<BuildOutputParser>(dir);
+    line(showCommand(command), false);
+    started_ = std::chrono::steady_clock::now();
+    if (!runner_->start(command, dir, environment(*config)))
+        return fail("It didn't start. Is " + dir.string() + " a folder?");
+    state_ = State::Running;
+    changed();
+}
+
+fs::path Runs::executable(const RunConfiguration& config, std::string& why) const
+{
+    const CMakeTarget* target = cmake_.model().target(config.target);
+    if (!target || target->artifacts.empty()) {
+        why = "There's no executable for " + config.target + ": reload the project.";
+        return {};
+    }
     // Its executable: a .pdb or import library may be listed beside it
     fs::path executable = target->artifacts.front();
     for (const fs::path& a : target->artifacts)
@@ -151,23 +174,20 @@ void Runs::launch()
             break;
         }
     std::error_code ec;
-    if (!fs::is_regular_file(executable, ec))
-        return fail(executable.string() + " hasn't been built.");
-    const fs::path dir = runWorkingDir(*config, cmake_.root(), executable);
-    std::vector<std::string> command = {executable.string()};
-    for (std::string& arg : splitArguments(config->arguments))
-        command.push_back(std::move(arg));
-    parser_ = std::make_unique<BuildOutputParser>(dir);
-    line(showCommand(command), false);
-    started_ = std::chrono::steady_clock::now();
+    if (!fs::is_regular_file(executable, ec)) {
+        why = executable.string() + " hasn't been built.";
+        return {};
+    }
+    return executable;
+}
+
+std::vector<std::pair<std::string, std::string>> Runs::environment(const RunConfiguration& config) const
+{
     // The configuration's variables over the toolchain's (MSVC's PATH has its runtime libraries)
     Environment environment = cmake_.environment();
-    for (auto& variable : parseEnvironment(config->environment))
+    for (auto& variable : parseEnvironment(config.environment))
         environment.push_back(std::move(variable));
-    if (!runner_->start(command, dir, environment))
-        return fail("It didn't start. Is " + dir.string() + " a folder?");
-    state_ = State::Running;
-    changed();
+    return environment;
 }
 
 void Runs::line(const std::string& text, bool parse)

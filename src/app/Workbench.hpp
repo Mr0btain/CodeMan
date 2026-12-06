@@ -14,6 +14,8 @@
 #include "CMakeProjects.hpp"
 #include "CMakeView.hpp"
 #include "Builds.hpp"
+#include "DebugView.hpp"
+#include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
 #include "Tests.hpp"
@@ -94,6 +96,9 @@ public:
     OutputView& runView() { return *runView_; }
     Tests& tests() { return *tests_; }
     TestsView& testsView() { return *testsView_; }
+    Debugs& debugs() { return *debugs_; }
+    DebugView& debugView() { return *debugView_; }
+    Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
     const std::vector<std::pair<std::string, std::string>>& notifications() const { return notes_; }
@@ -192,6 +197,20 @@ private:
     std::unique_ptr<OutputView> runView_;
     std::unique_ptr<Tests> tests_;
     std::unique_ptr<TestsView> testsView_;
+    Breakpoints breakpoints_;
+    std::unique_ptr<Debugs> debugs_;
+    std::unique_ptr<DebugView> debugView_;
+    bool debugRenderPending_ = false;
+    /** Saves the files and debugs the chosen configuration, showing the Debug window */
+    void startDebug();
+    /** Toggles a breakpoint on [line] of [file] (from 0) */
+    void toggleBreakpoint(const std::filesystem::path& file, std::size_t line);
+    /** Draws [file]'s breakpoints in its editors (all files when empty), and where the debugged program stopped */
+    void showBreakpoints(const std::filesystem::path& file = {});
+    /** Redraws the Debug window after this frame's changes */
+    void showDebug();
+    /** The debugger stopped somewhere, or moved on: open the place and mark it */
+    void showExecutionPoint();
     bool testsRenderPending_ = false;
     /** The configure the tests were last listed after */
     int testsListedAfter_ = -1;

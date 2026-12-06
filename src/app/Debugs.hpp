@@ -1,0 +1,206 @@
+#pragma once
+
+// Debugging a run configuration through a debug adapter (gdb -i=dap, or lldb-dap):
+//
+// - Debug builds the configuration's target first (if it says to), then starts the adapter, initializes it, launches
+//   the executable with the configuration's arguments, folder and environment, sends the breakpoints once the
+//   adapter says it's initialized, and ends the configuration.
+// - When the program stops (a breakpoint, a step, Pause), the threads and the stopped thread's frames are read. The
+//   top frame with a source is chosen; its scopes and the first one's variables (Locals) are read at once, the rest
+//   when they're opened. What was open stays open at the next stop, by its path of names.
+// - Resume, Pause, Step Over, Step Into and Step Out act on the stopped thread. Stop ends the program and the adapter.
+// - Breakpoints changed while a session runs are sent at once; the adapter's word on each (verified or not) is kept.
+// - The adapter's output events go to the console, a line at a time: the program's stdout and stderr, and the
+//   adapter's own messages.
+
+#include "dap/DapClient.hpp"
+#include "dap/Debugger.hpp"
+#include "project/RunConfigs.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace tmui {
+class App;
+} // namespace tmui
+
+namespace cm {
+
+class Builds;
+class Runs;
+class Settings;
+
+class Debugs {
+public:
+    enum class State { Idle, Building, Starting, Running, Paused, Exited, Failed };
+
+    struct Thread {
+        int id = 0;
+        std::string name;
+    };
+    struct Frame {
+        int id = 0;
+        std::string name;
+        /** Empty when the adapter knows no source (a library without debug information) */
+        std::filesystem::path file;
+        /** From 1, as DAP gives them; 0 without a source */
+        int line = 0;
+        int column = 0;
+    };
+    struct Variable {
+        std::string name;
+        std::string value;
+        std::string type;
+        /** Its children's reference; 0 when it has none */
+        int reference = 0;
+        /** A scope that's slow to read (registers): closed until opened */
+        bool expensive = false;
+    };
+    /** A row of the variables tree: scopes at depth 0, their variables below */
+    struct Row {
+        /** Names from the scope down, joined with '\x1f': what stays open from stop to stop */
+        std::string path;
+        int depth = 0;
+        Variable variable;
+        bool scope = false;
+        bool expanded = false;
+        /** Opened, and its children haven't come yet */
+        bool loading = false;
+    };
+
+    Debugs(tmui::App& app, Builds& builds, Runs& runs, Settings& settings, Breakpoints& breakpoints);
+    ~Debugs();
+
+    /** Debugs [config]; false (and onMessage says why) if it can't start */
+    bool debug(const RunConfiguration& config, const std::filesystem::path& projectRoot, bool preferLldb);
+    /** A build finished: starts the session that waited for it */
+    void buildFinished(bool ok);
+
+    void resume();
+    void pause();
+    void stepOver();
+    void stepInto();
+    void stepOut();
+    /** Ends the program and the adapter (or the build it waits for) */
+    void stop();
+    /** The project closed */
+    void reset();
+
+    /** Breakpoints in [file] changed: tells the adapter, if a session runs */
+    void breakpointsChanged(const std::filesystem::path& file);
+    /** Evaluates [expression] in the chosen frame, as the debug console does; the answer goes to the console */
+    void evaluate(const std::string& expression);
+
+    State state() const { return state_; }
+    /** A session runs or waits for its build: Stop applies */
+    bool busy() const { return state_ == State::Building || state_ == State::Starting || state_ == State::Running || state_ == State::Paused; }
+    bool paused() const { return state_ == State::Paused; }
+    /** The configuration's name */
+    const std::string& current() const { return current_; }
+    /** The adapter in use: "gdb" or "lldb-dap" */
+    const std::string& adapter() const { return adapter_.id; }
+
+    const std::vector<Thread>& threads() const { return threads_; }
+    int thread() const { return thread_; }
+    const std::vector<Frame>& frames() const { return frames_; }
+    /** The chosen frame's index in frames(), or -1 */
+    int frame() const { return frame_; }
+    void selectFrame(int index);
+    /** Where the chosen frame is, for the editor: an empty path when it has no source */
+    std::pair<std::filesystem::path, int> location() const;
+
+    /** The variables tree, flattened: scopes, and the children of what's open */
+    std::vector<Row> rows() const;
+    /** Opens or closes the row at [path] */
+    void toggle(const std::string& path);
+
+    /** The console's text so far */
+    const std::string& console() const { return console_; }
+    int exitCode() const { return exitCode_; }
+    /** How many sessions have ended, and how many stops there were, for tests */
+    int sessions() const { return sessions_; }
+    int stops() const { return stops_; }
+    /** Why the program last stopped: "breakpoint", "step", "pause", ... */
+    const std::string& stopReason() const { return stopReason_; }
+
+    /** A session started: clear the console */
+    std::function<void()> onStart;
+    /** A line for the console; [tone] is "", "note", "error", "echo" (what was typed) or "success" */
+    std::function<void(const std::string& line, const std::string& tone)> onLine;
+    std::function<void()> onChange;
+    std::function<void(const std::string&)> onMessage;
+    /** The program stopped, or another frame was chosen: show its place */
+    std::function<void()> onLocation;
+    /** The adapter said something about breakpoints (verified, or moved) */
+    std::function<void()> onBreakpoints;
+
+private:
+    void launch();
+    void event(const std::string& name, const DapClient::Json& body);
+    void configure();
+    void sendBreakpoints(const std::filesystem::path& file);
+    void stopped(int thread, const std::string& reason);
+    void readFrames();
+    void readScopes();
+    void readVariables(int reference, const std::string& path);
+    void ended(const std::string& why);
+    void output(const std::string& text, const std::string& category);
+    void line(const std::string& text, const std::string& tone = {});
+    void changed();
+    /** Handlers for a request that run [then] on the UI thread, if this session (and, with [atStop], this stop) is
+     * still the one going */
+    DapClient::ResultHandler then(std::function<void(const DapClient::Json&)> work, bool atStop = false);
+    DapClient::ErrorHandler orElse(std::function<void(const std::string&)> work, bool atStop = false);
+    void post(std::function<void()> work, bool atStop = false);
+    void step(const char* command);
+
+    tmui::App& app_;
+    Builds& builds_;
+    Runs& runs_;
+    Settings& settings_;
+    Breakpoints& breakpoints_;
+    State state_ = State::Idle;
+    std::string current_;
+    std::filesystem::path root_;
+    bool preferLldb_ = false;
+    DebugAdapter adapter_;
+    RunConfiguration config_;
+    std::unique_ptr<DapClient> client_;
+    // An ended session's adapter, until it answers disconnect
+    std::unique_ptr<DapClient> dying_;
+    // Breakpoint ids from setBreakpoints, for the adapter's breakpoint events: file and line
+    std::unordered_map<int, std::pair<std::filesystem::path, int>> breakpointIds_;
+    bool haveExitCode_ = false;
+    DapClient::Json capabilities_ = DapClient::Json::object();
+    bool configured_ = false;
+    // Each session's posts carry its generation, so a late one from an earlier session is dropped
+    int generation_ = 0;
+
+    std::vector<Thread> threads_;
+    int thread_ = 0;
+    std::vector<Frame> frames_;
+    int frame_ = -1;
+    std::string stopReason_;
+    // The chosen frame's scopes, and the children read for each reference
+    std::vector<Variable> scopes_;
+    std::unordered_map<int, std::vector<Variable>> children_;
+    // References asked for and not answered yet
+    std::set<int> loading_;
+    // Rows open, by path; scopes open by default unless closed
+    std::set<std::string> expanded_;
+    std::set<std::string> collapsedScopes_;
+
+    std::string console_;
+    std::string partial_;
+    int exitCode_ = 0;
+    int sessions_ = 0;
+    int stops_ = 0;
+    std::shared_ptr<char> alive_ = std::make_shared<char>(0);
+};
+
+} // namespace cm

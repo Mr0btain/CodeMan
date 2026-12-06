@@ -294,6 +294,20 @@ void EditorElement::setSemanticTokens(std::vector<SemanticSpan> spans, std::vect
     lines_.clear();
 }
 
+void EditorElement::setBreakpoints(std::vector<GutterBreakpoint> breakpoints)
+{
+    if (breakpoints == breakpoints_)
+        return;
+    breakpoints_ = std::move(breakpoints);
+}
+
+void EditorElement::setExecutionLine(std::size_t line)
+{
+    if (line == executionLine_)
+        return;
+    executionLine_ = line;
+}
+
 void EditorElement::setInlayHints(std::vector<InlayHint> hints)
 {
     inlays_ = std::move(hints);
@@ -1229,6 +1243,12 @@ void EditorElement::onMouse(Rml::Event& event)
                 return;
             }
         }
+        if (area == areaGutter && !shift && gutterClickHandler_ && local.x < textLeft() - 2.f * cellWidth_ &&
+            gutterClickHandler_(lineOfRow(v.row))) {
+            // A breakpoint
+            drag_ = Drag::None;
+            return;
+        }
         if (area == areaGutter) {
             // The gutter selects whole lines
             const std::size_t line = lineOfRow(v.row);
@@ -1630,6 +1650,15 @@ void EditorElement::OnRender()
         quad(behind, origin.x, rowY(row), size.x - bar, lineHeight_ * float(count), premultiplied(colors_.text, 0.05f));
     }
 
+    // A breakpoint's line, and the line a debugged program stopped at
+    for (const GutterBreakpoint& bp : breakpoints_)
+        if (bp.enabled && bp.line >= first && bp.line <= last && !lineHidden(bp.line) && bp.line != executionLine_)
+            quad(behind, origin.x, lineY(bp.line), size.x - bar, lineHeight_, premultiplied(colors_.danger.color, 0.12f));
+    if (executionLine_ >= first && executionLine_ <= last && !lineHidden(executionLine_))
+        quad(behind, origin.x, lineY(executionLine_), size.x - bar,
+             lineHeight_ * float(mapped() ? std::max<std::size_t>(1, rows_.rows(executionLine_)) : 1),
+             premultiplied(colors_.accent.color, 0.22f));
+
     // Inlay hints sit on a faint chip
     if (showInlays()) {
         const Paint chip = premultiplied(colors_.text, 0.07f);
@@ -1789,8 +1818,12 @@ void EditorElement::OnRender()
     Rml::FontEngineInterface* engine = Rml::GetFontEngineInterface();
     static const Rml::String language;
     const Rml::TextShapingContext shaping{language};
+    // A breakpoint's dot stands in for its line's number
+    auto hasDot = [&](std::size_t line) {
+        return std::any_of(breakpoints_.begin(), breakpoints_.end(), [&](const GutterBreakpoint& b) { return b.line == line; });
+    };
     for (std::size_t line = first; line <= last; ++line) {
-        if (lineHidden(line))
+        if (lineHidden(line) || hasDot(line))
             continue;
         const bool current = line == caretLineIndex;
         auto& cached = numbers_[current ? SIZE_MAX - line : line];
@@ -1804,6 +1837,51 @@ void EditorElement::OnRender()
         }
         for (auto& [geometry, texture] : cached.parts)
             geometry.Render({origin.x, lineY(line)}, texture);
+    }
+
+    // Breakpoints: a red dot over the number (hollow when the debugger couldn't place it, faint when turned off); the
+    // execution point: an arrow
+    if (!breakpoints_.empty() || executionLine_ != std::size_t(-1)) {
+        Rml::Mesh marks;
+        const float cx = origin.x + std::round(float(gutterDigits_ + 2) * cellWidth_ / 2);
+        const float radius = std::round(std::min(lineHeight_ * 0.34f, float(gutterDigits_) * cellWidth_ * 0.5f));
+        auto disc = [&](float x, float y, float r, Paint paint) {
+            const int segments = 24;
+            const int base = int(marks.vertices.size());
+            marks.vertices.push_back(Rml::Vertex{{x, y}, paint, {0, 0}});
+            for (int i = 0; i <= segments; ++i) {
+                const float a = float(i) * 6.2831853f / float(segments);
+                marks.vertices.push_back(Rml::Vertex{{x + r * std::cos(a), y + r * std::sin(a)}, paint, {0, 0}});
+            }
+            for (int i = 0; i < segments; ++i)
+                marks.indices.insert(marks.indices.end(), {base, base + 1 + i, base + 2 + i});
+        };
+        const Paint background = premultiplied(colors_.surface);
+        for (const GutterBreakpoint& bp : breakpoints_) {
+            if (bp.line < first || bp.line > last || lineHidden(bp.line))
+                continue;
+            const float cy = lineY(bp.line) + lineHeight_ / 2;
+            const Paint red = premultiplied(colors_.danger.color, bp.enabled ? 1.f : 0.45f);
+            disc(cx, cy, radius, red);
+            if (bp.unverified)
+                disc(cx, cy, radius - std::max(1.5f, std::round(radius * 0.35f)), background);
+        }
+        if (executionLine_ >= first && executionLine_ <= last && !lineHidden(executionLine_)) {
+            // An arrow pointing right: a bar and a head
+            const float cy = lineY(executionLine_) + lineHeight_ / 2;
+            const float h = radius * 0.9f;
+            const float left = cx - radius * 1.1f, mid = cx + radius * 0.15f, tip = cx + radius * 1.2f;
+            const Paint paint = premultiplied(colors_.accent.color);
+            const int base = int(marks.vertices.size());
+            for (const Rml::Vector2f p : {Rml::Vector2f{left, cy - h * 0.45f}, Rml::Vector2f{mid, cy - h * 0.45f},
+                                          Rml::Vector2f{mid, cy - h}, Rml::Vector2f{tip, cy}, Rml::Vector2f{mid, cy + h},
+                                          Rml::Vector2f{mid, cy + h * 0.45f}, Rml::Vector2f{left, cy + h * 0.45f}})
+                marks.vertices.push_back(Rml::Vertex{p, paint, {0, 0}});
+            marks.indices.insert(marks.indices.end(), {base, base + 1, base + 5, base, base + 5, base + 6, base + 2,
+                                                       base + 3, base + 4});
+        }
+        if (!marks.vertices.empty())
+            render.MakeGeometry(std::move(marks)).Render({0, 0});
     }
 
     // Fold markers: a triangle pointing down at a region that can fold, right at one that's collapsed

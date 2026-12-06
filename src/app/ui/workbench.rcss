@@ -652,7 +652,7 @@ cm-editor {
 /* The top bar's build target and Build button */
 #build-target { max-width: 240dp; }
 #build-target-name { overflow: hidden; white-space: nowrap; }
-#build-target.cm-hidden, #build-button.cm-hidden { display: none; }
+#build-target.cm-hidden, #build-button.cm-hidden, #debug-button.cm-hidden, .cm-debug-main.cm-hidden, .cm-debug-console.cm-hidden { display: none; }
 .cm-widget-icon { width: 16dp; height: 16dp; image-color: var(--tm-text-muted); }
 #build-stop-button { image-color: var(--tm-danger); }
 /* Run Configurations */
@@ -682,3 +682,22 @@ cm-editor {
 .cm-toolchain-row { display: flex; flex-direction: column; gap: 2dp; }
 .cm-toolchain-detail { padding-left: 30dp; }
 .cm-toolchain-tools { padding-top: 12dp; white-space: normal; }
+/* Debug: frames and variables, or the console */
+#debug { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-debug-main { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
+.cm-debug-frames-pane { display: flex; flex-direction: column; width: 34%; min-width: 220dp; min-height: 0; border-right: 1dp var(--tm-hairline); }
+.cm-debug-status { padding: 4dp 12dp; white-space: normal; }
+.cm-debug-frames { flex: 1 1 0; min-height: 0; padding: 0 4dp 4dp 4dp; focus: auto; }
+.cm-debug-variables { flex: 1 1 0; min-width: 0; min-height: 0; padding: 4dp; focus: auto; }
+.cm-debug-console { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-debug-row { display: flex; flex-direction: row; align-items: center; gap: 6dp; height: 24dp; padding: 0 8dp; border-radius: var(--tm-radius-chip); cursor: pointer; }
+.cm-debug-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-debug-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-debug-nosource .cm-debug-name { color: var(--tm-text-muted); }
+.cm-debug-name { flex: 0 1 auto; overflow: hidden; white-space: nowrap; }
+.cm-debug-scope .cm-debug-name { font-weight: 600; }
+.cm-debug-variable .cm-debug-name { font-family: var(--tm-font-mono); }
+.cm-debug-value { flex: 1 1 auto; overflow: hidden; white-space: nowrap; font-family: var(--tm-font-mono); color: var(--tm-text-muted); }
+.cm-debug-type { flex: 0 0 auto; white-space: nowrap; }
+.cm-debug-chevron { width: 14dp; height: 14dp; flex: 0 0 auto; image-color: var(--tm-text-muted); }
+.cm-debug-empty { padding: 8dp; white-space: normal; }
