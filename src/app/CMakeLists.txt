@@ -20,6 +20,7 @@ add_executable(codeman
     Runs.cpp
     Debugs.cpp
     DebugView.cpp
+    TerminalView.cpp
     Tests.cpp
     TestsView.cpp
     OutputView.cpp

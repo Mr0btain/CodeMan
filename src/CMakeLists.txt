@@ -31,10 +31,17 @@ add_library(codeman-core STATIC
     project/GitIgnore.cpp
     project/Session.cpp
     syntax/Syntax.cpp
+    terminal/Links.cpp
+    terminal/Pty.cpp
+    terminal/TerminalScreen.cpp
+    terminal/TerminalSession.cpp
 )
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
-                                   PRIVATE cm_grammar_cpp cm_grammar_cmake cm_miniz efsw pcre2-8-static ${CMAKE_DL_LIBS})
+                                   PRIVATE cm_grammar_cpp cm_grammar_cmake cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
+if(UNIX AND NOT APPLE)
+    target_link_libraries(codeman-core PRIVATE util) # forkpty
+endif()
 # The first-party packs (extensions/), built in
 cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")
 
@@ -43,6 +50,7 @@ add_library(codeman-ui STATIC
     ui/EditorElement.cpp
     ui/Keymap.cpp
     ui/Markdown.cpp
+    ui/TerminalElement.cpp
     ui/TextLayout.cpp
 )
 target_link_libraries(codeman-ui PUBLIC codeman-core TmUiKit::tmui)

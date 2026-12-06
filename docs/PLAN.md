@@ -407,6 +407,10 @@ CodeMan and the kit in CodeMan.
 
 ### Phase 6: Terminal, VCS and search (3–4 weeks, can overlap Phases 3–5)
 
+Status: **in progress** ([PHASE6.md](PHASE6.md)). Part 1, the Terminal window, is done: libvterm and a pty, the
+user's shell in tabs, colors, scrollback, the clipboard, and links to `file:line`.
+
+
 - Terminal tool window: libvterm plus a PTY, several tabs, the user's shell, links to `file:line` in output.
 - Git: changed-file gutter markers, a Commit tool window (stage, unstage, commit, amend), a side-by-side diff
   viewer, branches (switch, create), log, blame annotations, and push or pull through the git executable.

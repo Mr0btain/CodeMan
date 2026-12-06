@@ -15,6 +15,7 @@
 #include "CMakeView.hpp"
 #include "Builds.hpp"
 #include "DebugView.hpp"
+#include "TerminalView.hpp"
 #include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
@@ -100,6 +101,7 @@ public:
     TestsView& testsView() { return *testsView_; }
     Debugs& debugs() { return *debugs_; }
     DebugView& debugView() { return *debugView_; }
+    TerminalView& terminalView() { return *terminalView_; }
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -204,6 +206,9 @@ private:
     Breakpoints breakpoints_;
     std::unique_ptr<Debugs> debugs_;
     std::unique_ptr<DebugView> debugView_;
+    std::unique_ptr<TerminalView> terminalView_;
+    /** Whether the IDE takes a key from the terminal: tool windows, Go to File, Settings; never Escape or Ctrl+letter */
+    bool terminalShortcut(Rml::Event& event);
     bool debugRenderPending_ = false;
     /** Saves the files and debugs the chosen configuration, showing the Debug window */
     void startDebug();

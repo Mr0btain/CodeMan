@@ -245,6 +245,7 @@ Keymap Keymap::defaults()
     keymap.bind("run.run", "Shift+F10");
     keymap.bind("view.toggleRun", "Alt+4");
     keymap.bind("view.toggleDebug", "Alt+5");
+    keymap.bind("view.toggleTerminal", "Alt+F12");
     keymap.bind("debug.debug", "Shift+F9");
     keymap.bind("debug.resume", "F9");
     keymap.bind("debug.stepOver", "F8");

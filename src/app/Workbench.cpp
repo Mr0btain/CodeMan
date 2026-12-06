@@ -48,7 +48,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleTerminal", "terminal.newTab", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
@@ -228,6 +228,34 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     testsView_->onSelect = [this] { showTests(); };
     debugs_ = std::make_unique<Debugs>(app_, *builds_, *runs_, settings_, breakpoints_);
     debugView_ = std::make_unique<DebugView>(document_->GetElementById("debug"));
+    terminalView_ = std::make_unique<TerminalView>(app_, document_->GetElementById("terminal"));
+    terminalView_->folder = [this] { return root_; };
+    terminalView_->shell = [this] {
+        // Only the user's own settings: a cloned project's mustn't pick what runs
+        const nlohmann::json value = settings_.userValue("terminal.shell");
+        std::vector<std::string> argv;
+        if (value.is_string() && !value.get<std::string>().empty())
+            argv.push_back(value.get<std::string>());
+        else if (value.is_array())
+            for (const nlohmann::json& arg : value)
+                if (arg.is_string())
+                    argv.push_back(arg.get<std::string>());
+        return argv;
+    };
+    terminalView_->onShortcut = [this](Rml::Event& event) { return terminalShortcut(event); };
+    terminalView_->onOpenFile = [this](const fs::path& file, int line, int column) {
+        BuildProblem place;
+        place.file = file;
+        place.line = line;
+        place.column = column;
+        openProblem(place);
+    };
+    terminalView_->onOpenUrl = [this](const std::string& url) { app_.platform().openUrl(url); };
+    terminalView_->onEmpty = [this] {
+        if (tools_->visible("terminal"))
+            tools_->hide("terminal");
+    };
+    terminalView_->setColors(app_.theme().terminalColors());
     debugs_->onStart = [this] { debugView_->console().clear(); };
     debugs_->onLine = [this](const std::string& text, const std::string& tone) { debugView_->console().addLine(text, -1, tone, false); };
     debugs_->onMessage = [this](const std::string& text) { message(text); };
@@ -762,6 +790,12 @@ void Workbench::addCommands()
                    [this] { return hasProject() && cmake_->active() && !runs_->configurations().empty(); }});
     commands_.add({"view.toggleRun", "Run", "View", [this] { tools_->activate("run"); }, canBuild,
                    "codeman://icons/run.svg"});
+    commands_.add({"view.toggleTerminal", "Terminal", "View", [this] { tools_->activate("terminal"); }, {},
+                   "codeman://icons/terminal.svg"});
+    commands_.add({"terminal.newTab", "New Terminal Tab", "View", [this] {
+                       tools_->show("terminal", false);
+                       terminalView_->newTab(root_);
+                   }, {}, "codeman://icons/terminal.svg"});
     commands_.add({"view.toggleCMake", "CMake", "View", [this] { tools_->activate("cmake"); },
                    [this] { return hasProject() && cmake_->active(); }, "codeman://icons/file-cmake.svg"});
     commands_.add({"view.toggleHierarchy", "Hierarchy", "View", [this] { tools_->activate("hierarchy"); }, haveProject,
@@ -1019,6 +1053,31 @@ void Workbench::onKeyDown(Rml::Event& event)
         event.StopPropagation();
 }
 
+bool Workbench::terminalShortcut(Rml::Event& event)
+{
+    const KeyChord chord = KeyChord::fromEvent(event);
+    const std::string id = keymap_.commandFor(chord);
+    if (id.empty() || id == "view.focusEditor")
+        return false; // Escape is vim's
+#ifndef __APPLE__
+    // Ctrl+letter is the shell's (Ctrl+P is its history, Ctrl+R its search), whatever the keymap says
+    const bool ctrl = event.GetParameter<int>("ctrl_key", 0) != 0;
+    const bool shift = event.GetParameter<int>("shift_key", 0) != 0;
+    const bool alt = event.GetParameter<int>("alt_key", 0) != 0;
+    const int key = event.GetParameter<int>("key_identifier", 0);
+    if (ctrl && !shift && !alt && key >= Rml::Input::KI_A && key <= Rml::Input::KI_Z)
+        return false;
+#endif
+    static const char* const taken[] = {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoClass",
+                                        "navigate.gotoSymbol", "app.settings", "app.quit", "terminal.newTab"};
+    if (id.rfind("view.", 0) == 0)
+        return true;
+    for (const char* t : taken)
+        if (id == t)
+            return true;
+    return false;
+}
+
 bool Workbench::runEditorShortcut(Rml::Event& event)
 {
     const std::string id = keymap_.commandFor(KeyChord::fromEvent(event));
@@ -1042,7 +1101,11 @@ void Workbench::applySettings()
         app_.theme().setSettings(theme);
         app_.applyTheme();
         editors_->setColors(app_.theme().colors());
+        if (terminalView_)
+            terminalView_->setColors(app_.theme().terminalColors());
     }
+    if (terminalView_)
+        terminalView_->scrollback = std::size_t(std::clamp(settings_.get("terminal.scrollback", 10000), 100, 1000000));
     applyLayoutSettings();
     if (annotations_)
         annotations_->settingsChanged();
@@ -1319,6 +1382,7 @@ void Workbench::closeProject()
     editors_->closeAll();
     tests_->reset();
     debugs_->reset();
+    terminalView_->closeAll();
     debugs_->setWatches({});
     breakpoints_.clear();
     runs_->reset();
@@ -3007,6 +3071,15 @@ void Workbench::addToolWindows()
                      debugView_->showPane(view);
                      showDebug();
                  },
+                 .restore = false});
+    tools_->add({.id = "terminal",
+                 .title = "Terminal",
+                 .icon = "codeman://icons/terminal.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleTerminal",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"terminal\"/>"); },
+                 .focus = [this] { terminalView_->focus(); },
+                 // Its shells aren't kept
                  .restore = false});
     tools_->add({.id = "tests",
                  .title = "Tests",

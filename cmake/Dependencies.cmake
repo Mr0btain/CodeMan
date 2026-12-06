@@ -125,6 +125,35 @@ FetchContent_Declare(efsw
 )
 FetchContent_MakeAvailable(efsw)
 
+# --- libvterm: terminal emulation for the Terminal window (MIT; Neovim's too). The release tarball has its
+# generated encoding tables, so no Perl is needed ---
+FetchContent_Declare(libvterm
+    URL https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz
+    URL_HASH SHA256=09156f43dd2128bd347cbeebe50d9a571d32c64e0cf18d211197946aff7226e0
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SOURCE_SUBDIR do-not-build   # its own build is a Makefile with libtool; built below
+)
+FetchContent_MakeAvailable(libvterm)
+add_library(cm_vterm STATIC
+    "${libvterm_SOURCE_DIR}/src/encoding.c"
+    "${libvterm_SOURCE_DIR}/src/keyboard.c"
+    "${libvterm_SOURCE_DIR}/src/mouse.c"
+    "${libvterm_SOURCE_DIR}/src/parser.c"
+    "${libvterm_SOURCE_DIR}/src/pen.c"
+    "${libvterm_SOURCE_DIR}/src/screen.c"
+    "${libvterm_SOURCE_DIR}/src/state.c"
+    "${libvterm_SOURCE_DIR}/src/unicode.c"
+    "${libvterm_SOURCE_DIR}/src/vterm.c")
+target_include_directories(cm_vterm SYSTEM PUBLIC "${libvterm_SOURCE_DIR}/include")
+target_include_directories(cm_vterm PRIVATE "${libvterm_SOURCE_DIR}/src")
+set_target_properties(cm_vterm PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+if(MSVC)
+    target_compile_options(cm_vterm PRIVATE /O2 /w)
+else()
+    target_compile_definitions(cm_vterm PRIVATE _XOPEN_SOURCE=600 _DEFAULT_SOURCE)
+    target_compile_options(cm_vterm PRIVATE -O2 -w)
+endif()
+
 # --- doctest: unit tests (the kit only fetches it when it builds its own tests) ---
 if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
     FetchContent_Declare(doctest

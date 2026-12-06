@@ -17,6 +17,10 @@
 #include "Refactoring.hpp"
 
 #include "ui/EditorElement.hpp"
+#include "terminal/TerminalSession.hpp"
+#include "ui/TerminalElement.hpp"
+
+#include <tmui/components/Snackbar.hpp>
 
 #include <tmui/tmui.hpp>
 
@@ -1795,6 +1799,88 @@ public:
             frames(1);
         }
 
+        // Phase 6, part 1: the Terminal window
+        {
+            cm::TerminalView& terminal = bench_.terminalView();
+            // A plain sh with a short prompt, so it's the same everywhere and the screenshot shows nobody's prompt
+            terminal.shell = [] { return std::vector<std::string>{"sh"}; };
+            terminal.environment = {{"PS1", "$ "}, {"ENV", ""}};
+            withModifier(SDL_KMOD_LALT, [&] { key(SDLK_F12); });
+            frames(2);
+            cm::TerminalSession* session = terminal.session(terminal.current());
+            const bool prompt = session && waitFor([&] { return session->screen().screenText().rfind("$", 0) == 0; }, 5000);
+            check("Alt+F12 opens the Terminal with a shell in the project's folder, the keys going to it",
+                  tools.visible("terminal") && terminal.count() == 1 && prompt && terminal.element()->IsPseudoClassSet("focus") &&
+                      session->currentDirectory() == fs::canonical(project_));
+            auto screen = [&] { return session ? session->screen().screenText() : std::string(); };
+            text("echo hello-$((6*7))");
+            key(SDLK_RETURN);
+            check("What's typed runs in the shell", waitFor([&] { return screen().find("\nhello-42") != std::string::npos; }, 5000));
+            text("printf '\\033[31mred\\033[0m %s\\n' src/main.cpp:1");
+            key(SDLK_RETURN);
+            const bool printed = waitFor([&] { return screen().find("red src/main.cpp:1\n") != std::string::npos; }, 5000);
+            std::size_t redLine = 0;
+            for (std::size_t i = 0; i < session->screen().lineCount(); ++i)
+                if (session->screen().lineText(i).rfind("red src/main.cpp", 0) == 0)
+                    redLine = i;
+            const cm::TermLine colored = session->screen().line(redLine);
+            check("Colors come through: ANSI red is the theme's", printed && colored.cells[0].fg.kind == cm::TermColor::Kind::Indexed &&
+                                                                      colored.cells[0].fg.index == 1 &&
+                                                                      colored.cells[4].fg.kind == cm::TermColor::Kind::Default);
+            // Clicking the file reference opens it
+            const int row = int(redLine - session->screen().scrollback());
+            mouseMove(terminal.element()->cellCentre(row, 8));
+            frames(1);
+            const bool underlined = terminal.element()->IsClassSet("cm-terminal-link");
+            mouseButton(true);
+            mouseButton(false);
+            frames(2);
+            cm::EditorTab* opened = bench_.editors().active();
+            check("A file:line in the output is a link that opens the file", underlined && opened &&
+                                                                                 opened->path == fs::canonical(project_ / "src/main.cpp"));
+            tools.show("terminal");
+            frames(1);
+            // Ctrl+C is the shell's interrupt, and Ctrl+P (Go to File elsewhere) its own too
+            text("sleep 30");
+            key(SDLK_RETURN);
+            frames(5);
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_C); });
+            text("echo after");
+            key(SDLK_RETURN);
+            check("Ctrl+C interrupts the program", waitFor([&] { return screen().find("\nafter") != std::string::npos; }, 3000));
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_P); });
+            frames(1);
+            check("Ctrl+P stays in the terminal: Go to File doesn't open", !bench_.quickOpen().isOpen());
+            key(SDLK_ESCAPE); // and Escape too: the editor doesn't take the focus
+            frames(1);
+            check("Escape stays in the terminal", terminal.element()->IsPseudoClassSet("focus"));
+            // Ctrl+U clears the line
+            withModifier(SDL_KMOD_LCTRL, [&] { key(SDLK_U); });
+            // A second tab, and exit closes it
+            bench_.commands().run("terminal.newTab");
+            frames(2);
+            check("New Tab starts another shell", terminal.count() == 2 && terminal.current() == 1 &&
+                                                       terminal.tabName(0) == "Local" && terminal.tabName(1) == "Local (2)");
+            cm::TerminalSession* second = terminal.session(1);
+            waitFor([&] { return second->screen().screenText().rfind("$", 0) == 0; }, 5000);
+            text("exit");
+            key(SDLK_RETURN);
+            check("exit closes the tab", waitFor([&] { return terminal.count() == 1; }, 5000) && terminal.current() == 0);
+            // Something to look at
+            session = terminal.session(0);
+            text("clear; printf '\\033[1;32mok\\033[0m  3 tests passed  \\033[33mwarn\\033[0m src/main.cpp:1  \\033[7m reverse \\033[0m\\n'; ls");
+            key(SDLK_RETURN);
+            waitFor([&] { return screen().find("CMakeLists.txt") != std::string::npos; }, 5000);
+            tmui::dismissSnackbar(app_.context());
+            frames(2);
+            snap("terminal.png");
+            // Alt+F12 in the focused terminal hides it
+            withModifier(SDL_KMOD_LALT, [&] { key(SDLK_F12); });
+            frames(1);
+            check("Alt+F12 again hides it, the shell still there", !tools.visible("terminal") && terminal.count() == 1);
+            terminal.closeAll();
+        }
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);
@@ -2094,6 +2180,7 @@ int main(int argc, char** argv)
         return 1;
     Rml::Debugger::Initialise(app->context());
     cm::EditorElement::registerElement();
+    cm::TerminalElement::registerElement();
     // RmlUi's SDL backend has no key for "=" (only SDLK_PLUS, which no US keyboard sends), so Ctrl+= wouldn't reach
     // the keymap. SDL runs this filter on each event before queueing it, and queues the event as the filter leaves it
     SDL_SetEventFilter(

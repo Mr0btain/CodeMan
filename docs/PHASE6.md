@@ -1,0 +1,85 @@
+# Phase 6: Terminal, VCS and search
+
+Status: **in progress**. Part 1 is done.
+
+- **Part 1: the Terminal window.** libvterm and a pseudo-terminal, the user's shell in tabs, colors, scrollback,
+  selection and the clipboard, and links to `file:line` in the output.
+- **Part 2: git status.** Changed-line markers in the gutter, file colors in the project tree, and the branch in the
+  status bar.
+- **Part 3: committing.** A Commit window (stage, unstage, commit, amend) and a side-by-side diff viewer.
+- **Part 4: branches and history.** Switching and creating branches, the log, blame annotations, push and pull.
+- **Part 5: getting around.** Go to class and symbol, and recent locations.
+
+## The Terminal window (part 1)
+
+![The Terminal window](phase6/terminal.png)
+
+- **The pseudo-terminal** (`src/terminal/Pty.cpp`). `forkpty` on Linux and macOS; ConPTY (`CreatePseudoConsole`,
+  Windows 10 1809 and later) on Windows. The program sees `TERM=xterm-256color`, `COLORTERM=truecolor` and
+  `TERM_PROGRAM=CodeMan`. A resize sends the new size (SIGWINCH). Closing a tab hangs up its shell (SIGHUP) and
+  kills it if it's still there half a second later. The shell's current folder is read from `/proc/<pid>/cwd` on
+  Linux and `proc_pidinfo` on macOS, so links resolve after a `cd`; Windows uses the folder it started in.
+- **The emulation** (`src/terminal/TerminalScreen.cpp`). libvterm 0.3.3 (MIT, the one Neovim uses), built from its
+  release tarball at a pinned SHA-256. It keeps the screen, the alternate screen of full-screen programs, and
+  reflows text on a resize. CodeMan keeps the scrollback: lines that scroll off the top, without their trailing
+  blanks, up to `terminal.scrollback` (10,000). Keys, pasted text (bracketed when the program asks), the mouse, and
+  the answers to a program's queries go back to it.
+- **A session** (`TerminalSession`). A thread reads what the program writes and wakes the UI once until it's taken,
+  so a flood of output costs one frame, not one wake-up per read.
+- **Drawing** (`<cm-terminal>`, `src/ui/TerminalElement.cpp`). A grid of cells in the code font. A row's glyphs are
+  made once and cached by the row's content, so scrolling output only builds the new row. Backgrounds, reverse
+  video, underline and strike-through are quads. ANSI colors 0–15 come from the kit's terminal palette (red is its
+  danger color, green success, yellow warning, blue accent); 16–255 are xterm's, and 24-bit colors are drawn as
+  given. Bold is the bright version of its color. The cursor is a block when the terminal has the focus and an
+  outline when it doesn't.
+- **Keys.** The terminal takes keys before the IDE: Escape is vim's, and Ctrl+letter is the shell's (Ctrl+P is its
+  history, not Go to File), whatever the keymap says. The IDE keeps tool-window shortcuts (Alt+F12, Alt+1...),
+  Search Everywhere, Go to File, Settings and Quit, and every Cmd shortcut on macOS. AltGr (Ctrl+Alt) types its
+  character.
+- **The clipboard.** Dragging selects; a double click selects a word, a triple click a line. Ctrl+Shift+C copies and
+  Ctrl+Shift+V or Shift+Insert pastes (Cmd+C and Cmd+V on macOS). Ctrl+C copies when there's a selection, and is the
+  interrupt otherwise. A wrapped line copies as one line.
+- **Scrolling.** The wheel and Shift+Page Up or Down scroll back. Scrolled back, the view stays on the same text as
+  output comes; typing goes back to the bottom. With a full-screen program up, the wheel goes to the program, as
+  mouse buttons 4 and 5 if it asked for the mouse, or as arrow keys if not (less and man scroll).
+- **Links** (`src/terminal/Links.cpp`). `path:line:column`, `path(line,column)` (MSVC), plain file names with a folder
+  or an extension, and `http`, `https` and `file` addresses. A file reference is a link only if the file exists,
+  relative to the shell's folder now. Under the mouse it's underlined and the cursor is a hand; a click opens the
+  file at the line, or the address in the browser.
+- **Tabs.** Alt+F12 (and View > Terminal) shows the window and starts a shell in the project's folder. `+` in the tab
+  row, or View > New Terminal Tab, starts another: "Local", "Local (2)". A tab's name becomes the title its shell
+  sets. A tab closes when its shell exits, as in IntelliJ, and the window hides when the last one does; a middle
+  click closes a tab too. Closing the project ends its shells.
+- **Settings.** `terminal.shell`: the program and its arguments (empty: `$SHELL`, or `-l` on macOS so the profile's
+  PATH is there; on Windows `pwsh`, then `powershell`, then `%COMSPEC%`). Only the user's own settings can set it, as
+  with every setting that says what runs. `terminal.scrollback`: lines kept, 100 to 1,000,000.
+
+## Self-test (189 of 189 pass)
+
+The Phase 5 checks pass. These are new in part 1. They use a plain `sh` with a `$ ` prompt, so they're the same on
+every machine and the screenshot shows nobody's prompt.
+
+- Alt+F12 opens the Terminal with one shell, in the project's folder, with the keyboard focus.
+- What's typed runs in the shell (`echo hello-$((6*7))` prints `hello-42`).
+- Colors come through: `\033[31m` is ANSI red, and the text after a reset has the default color.
+- `src/main.cpp:1` in the output is underlined under the mouse, and a click opens the file.
+- Ctrl+C interrupts `sleep 30`. Ctrl+P stays in the terminal (Go to File doesn't open), and so does Escape.
+- New Terminal Tab starts a second shell, "Local (2)"; `exit` in it closes the tab.
+- Alt+F12 in the focused terminal hides the window, and its shell keeps running.
+
+The unit tests (`tests/terminal_tests.cpp`) cover the screen (text, 256 and 24-bit colors, the title, scrollback
+and its limit, the alternate screen, wide characters, resizing), keys to bytes (application cursor keys, bracketed
+paste, Ctrl+C, a cursor position query), link finding (GCC, MSVC, web addresses, `ls -l`, things that aren't
+files), and a real pty: a program sees a terminal and `TERM`, starts in its folder, reads typed input, and its exit
+code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says so.
+
+## Findings
+
+1. **libvterm's release tarball builds without its Makefile.** The repository needs Perl to generate the encoding
+   tables; the 0.3.3 tarball has them, so CodeMan compiles its nine C files directly.
+2. **RmlUi sends Enter as text too.** After the Enter key, RmlUi sends a text event with `"\n"`. The terminal has sent
+   the key already, so it drops that text. Ctrl and Alt keys come with no text in SDL, so nothing else is dropped.
+3. **A bold face by weight isn't safe.** Drawing with the face the font engine gave for the code font's family at weight
+   700 showed garbled glyphs (the cause isn't known yet). Bold is drawn as the bright color in the regular face for now.
+4. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+   compile only there.
