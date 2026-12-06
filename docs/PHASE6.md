@@ -38,14 +38,17 @@ Status: **in progress**. Part 1 is done.
   character.
 - **The clipboard.** Dragging selects; a double click selects a word, a triple click a line. Ctrl+Shift+C copies and
   Ctrl+Shift+V or Shift+Insert pastes (Cmd+C and Cmd+V on macOS). Ctrl+C copies when there's a selection, and is the
-  interrupt otherwise. A wrapped line copies as one line.
+  interrupt otherwise. A wrapped line copies as one line. Pasted text loses its control characters other than tab
+  and line breaks, so an ESC in copied text can't end a bracketed paste early and have the shell run the rest.
 - **Scrolling.** The wheel and Shift+Page Up or Down scroll back. Scrolled back, the view stays on the same text as
   output comes; typing goes back to the bottom. With a full-screen program up, the wheel goes to the program, as
   mouse buttons 4 and 5 if it asked for the mouse, or as arrow keys if not (less and man scroll).
 - **Links** (`src/terminal/Links.cpp`). `path:line:column`, `path(line,column)` (MSVC), plain file names with a folder
   or an extension, and `http`, `https` and `file` addresses. A file reference is a link only if the file exists,
-  relative to the shell's folder now. Under the mouse it's underlined and the cursor is a hand; a click opens the
-  file at the line, or the address in the browser.
+  relative to the shell's folder now. Network paths (`\\server\share`, `//server/share`) are never links: looking one up on
+  hover would contact the server, and on Windows send it the user's credentials. Under the mouse it's underlined and the cursor is a hand; a click opens the
+  file at the line. Only `http` and `https` addresses go to the browser; a `file://` address opens in the editor
+  if it names an existing local file, and is never handed to the system's opener, which could run a program.
 - **Tabs.** Alt+F12 (and View > Terminal) shows the window and starts a shell in the project's folder. `+` in the tab
   row, or View > New Terminal Tab, starts another: "Local", "Local (2)". A tab's name becomes the title its shell
   sets. A tab closes when its shell exits, as in IntelliJ, and the window hides when the last one does; a middle

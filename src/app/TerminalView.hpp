@@ -65,6 +65,8 @@ public:
 
     /** [link]'s file, relative to [session]'s folder now, if it exists */
     static std::filesystem::path resolve(const TextLink& link, const std::filesystem::path& folder);
+    /** The local file a file:// address names, if it's on this machine and exists; empty otherwise */
+    static std::filesystem::path localFile(const std::string& url);
 
 private:
     struct Tab;

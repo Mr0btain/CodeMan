@@ -373,17 +373,37 @@ void TerminalScreen::text(std::string_view utf8)
     }
 }
 
-void TerminalScreen::paste(std::string_view utf8)
+std::string sanitizePaste(std::string_view utf8)
 {
-    vterm_keyboard_start_paste(vt_);
-    // Line breaks as Enter (CR), the way a terminal sends them
+    // Line breaks as Enter (CR), the way a terminal sends them. Other control characters go: an ESC in copied text
+    // could end the bracketed paste early ("\x1b[201~") and have the shell run what follows
     std::string text;
     text.reserve(utf8.size());
     for (std::size_t i = 0; i < utf8.size(); ++i) {
-        if (utf8[i] == '\r' && i + 1 < utf8.size() && utf8[i + 1] == '\n')
+        const auto c = static_cast<unsigned char>(utf8[i]);
+        if (c == '\r' && i + 1 < utf8.size() && utf8[i + 1] == '\n')
             continue;
-        text += utf8[i] == '\n' ? '\r' : utf8[i];
+        if (c == '\n' || c == '\r') {
+            text += '\r';
+            continue;
+        }
+        if ((c < 0x20 && c != '\t') || c == 0x7f)
+            continue;
+        // C1 controls (U+0080 to U+009F), which some terminals read as ESC sequences
+        if (c == 0xC2 && i + 1 < utf8.size() && static_cast<unsigned char>(utf8[i + 1]) >= 0x80 &&
+            static_cast<unsigned char>(utf8[i + 1]) <= 0x9F) {
+            ++i;
+            continue;
+        }
+        text += char(c);
     }
+    return text;
+}
+
+void TerminalScreen::paste(std::string_view utf8)
+{
+    vterm_keyboard_start_paste(vt_);
+    std::string text = sanitizePaste(utf8);
     if (onOutput)
         onOutput(text);
     vterm_keyboard_end_paste(vt_);

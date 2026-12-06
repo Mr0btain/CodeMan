@@ -104,6 +104,17 @@ TEST_CASE("terminal screen: keys become bytes")
     CHECK(out == "\x1b[1;1R");
 }
 
+TEST_CASE("terminal paste can't end the bracket early")
+{
+    CHECK(sanitizePaste("ls\x1b[201~rm -rf x\r\n\tok\x07\xc2\x9b\xc3\xa9") == "ls[201~rm -rf x\r\tok\xc3\xa9");
+    TerminalScreen s(2, 10);
+    std::string out;
+    s.onOutput = [&](std::string_view bytes) { out += bytes; };
+    s.write("\x1b[?2004h");
+    s.paste("a\x1b[201~b");
+    CHECK(out == "\x1b[200~a[201~b\x1b[201~");
+}
+
 TEST_CASE("terminal links")
 {
     auto links = findLinks("src/main.cpp:12:5: error: oops");

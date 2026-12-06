@@ -127,6 +127,9 @@ private:
     std::uint64_t version_ = 0;
 };
 
+/** Pasted text as it's sent: line breaks as CR, other control characters (ESC, C1) taken out */
+std::string sanitizePaste(std::string_view utf8);
+
 /** The color of xterm's 256-color index [index] (16 and up; 0-15 are the theme's) */
 void xtermColor(int index, std::uint8_t& r, std::uint8_t& g, std::uint8_t& b);
 

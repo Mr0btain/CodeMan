@@ -9,6 +9,7 @@
 
 #include <tmui/App.hpp>
 
+#include <cctype>
 #include <cstdlib>
 
 namespace cm {
@@ -39,8 +40,14 @@ TerminalView::TerminalView(tmui::App& app, Rml::Element* content) : app_(app)
     };
     element_->onLink = [this](const TextLink& link) {
         if (link.url) {
-            if (onOpenUrl)
-                onOpenUrl(link.target);
+            // Only web addresses go to the system's opener: a file:// link from a program's output could name a
+            // program or a .desktop file, which the opener would run. A local file opens in the editor instead
+            if (link.target.rfind("https://", 0) == 0 || link.target.rfind("http://", 0) == 0) {
+                if (onOpenUrl)
+                    onOpenUrl(link.target);
+            } else if (const fs::path file = localFile(link.target); !file.empty() && onOpenFile) {
+                onOpenFile(file, 0, 0);
+            }
             return;
         }
         TerminalSession* s = session(current_);
@@ -95,9 +102,47 @@ TerminalView::~TerminalView()
         element_->setSession(nullptr);
 }
 
+fs::path TerminalView::localFile(const std::string& url)
+{
+    // file:///path or file://localhost/path; another host isn't this machine
+    std::string_view rest = url;
+    if (rest.rfind("file://", 0) != 0)
+        return {};
+    rest.remove_prefix(7);
+    if (rest.rfind("localhost/", 0) == 0)
+        rest.remove_prefix(9);
+    if (rest.empty() || rest.front() != '/' || rest.rfind("//", 0) == 0)
+        return {};
+    std::string path;
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        if (rest[i] == '%' && i + 2 < rest.size() && std::isxdigit(static_cast<unsigned char>(rest[i + 1])) &&
+            std::isxdigit(static_cast<unsigned char>(rest[i + 2]))) {
+            path += char(std::stoi(std::string(rest.substr(i + 1, 2)), nullptr, 16));
+            i += 2;
+        } else {
+            path += rest[i];
+        }
+    }
+#ifdef _WIN32
+    if (path.size() > 2 && path[2] == ':')
+        path.erase(0, 1); // file:///C:/x
+#endif
+    // Decoding mustn't make it a network path either
+    if (path.rfind("//", 0) == 0 || path.rfind("\\\\", 0) == 0 || path.find('\0') != std::string::npos)
+        return {};
+    std::error_code ec;
+    if (!fs::is_regular_file(path, ec))
+        return {};
+    return fs::weakly_canonical(path, ec);
+}
+
 fs::path TerminalView::resolve(const TextLink& link, const fs::path& folder)
 {
     if (link.url || link.target.empty())
+        return {};
+    // Network paths (\\server\share, //server/share) aren't links: looking one up on hover would reach out to the
+    // server (and on Windows send it the user's credentials)
+    if (link.target.rfind("\\\\", 0) == 0 || link.target.rfind("//", 0) == 0)
         return {};
     fs::path path = fs::path(link.target);
     if (link.target.rfind("~/", 0) == 0) {
