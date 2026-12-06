@@ -16,6 +16,33 @@ namespace cm {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+bool separator(char c) { return c == '/' || c == '\\'; }
+
+/**
+ * A path that would reach another machine (or a device) when looked up: two separators of either kind first
+ * (\\server, //server, /\server, \\?\, \\.\), or on Windows a root that isn't a drive letter
+ */
+bool networkPath(const std::string& path)
+{
+    if (path.size() >= 2 && separator(path[0]) && separator(path[1]))
+        return true;
+    if (path.find('\0') != std::string::npos)
+        return true;
+#ifdef _WIN32
+    const fs::path p(path);
+    if (p.has_root_name()) {
+        const std::string root = p.root_name().string();
+        if (!(root.size() == 2 && std::isalpha(static_cast<unsigned char>(root[0])) && root[1] == ':'))
+            return true;
+    }
+#endif
+    return false;
+}
+
+} // namespace
+
 struct TerminalView::Tab {
     std::unique_ptr<TerminalSession> session;
     /** Local, Local (2), ... */
@@ -111,7 +138,7 @@ fs::path TerminalView::localFile(const std::string& url)
     rest.remove_prefix(7);
     if (rest.rfind("localhost/", 0) == 0)
         rest.remove_prefix(9);
-    if (rest.empty() || rest.front() != '/' || rest.rfind("//", 0) == 0)
+    if (rest.empty() || rest.front() != '/' || networkPath(std::string(rest)))
         return {};
     std::string path;
     for (std::size_t i = 0; i < rest.size(); ++i) {
@@ -128,7 +155,7 @@ fs::path TerminalView::localFile(const std::string& url)
         path.erase(0, 1); // file:///C:/x
 #endif
     // Decoding mustn't make it a network path either
-    if (path.rfind("//", 0) == 0 || path.rfind("\\\\", 0) == 0 || path.find('\0') != std::string::npos)
+    if (networkPath(path))
         return {};
     std::error_code ec;
     if (!fs::is_regular_file(path, ec))
@@ -142,7 +169,7 @@ fs::path TerminalView::resolve(const TextLink& link, const fs::path& folder)
         return {};
     // Network paths (\\server\share, //server/share) aren't links: looking one up on hover would reach out to the
     // server (and on Windows send it the user's credentials)
-    if (link.target.rfind("\\\\", 0) == 0 || link.target.rfind("//", 0) == 0)
+    if (networkPath(link.target))
         return {};
     fs::path path = fs::path(link.target);
     if (link.target.rfind("~/", 0) == 0) {
@@ -159,6 +186,9 @@ fs::path TerminalView::resolve(const TextLink& link, const fs::path& folder)
             return {};
         path = folder / path;
     }
+    // Checked again as joined: the shell's folder or $HOME could be on a share
+    if (networkPath(path.string()))
+        return {};
     std::error_code ec;
     if (!fs::is_regular_file(path, ec))
         return {};

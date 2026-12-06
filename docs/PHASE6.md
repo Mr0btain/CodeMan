@@ -45,7 +45,7 @@ Status: **in progress**. Part 1 is done.
   mouse buttons 4 and 5 if it asked for the mouse, or as arrow keys if not (less and man scroll).
 - **Links** (`src/terminal/Links.cpp`). `path:line:column`, `path(line,column)` (MSVC), plain file names with a folder
   or an extension, and `http`, `https` and `file` addresses. A file reference is a link only if the file exists,
-  relative to the shell's folder now. Network paths (`\\server\share`, `//server/share`) are never links: looking one up on
+  relative to the shell's folder now. Network and device paths (two separators of either kind first, as `\\server\share`, `//server`, `/\server`, `\\?\`; on Windows any root that isn't a drive letter), checked again after joining with the shell's folder, are never links: looking one up on
   hover would contact the server, and on Windows send it the user's credentials. Under the mouse it's underlined and the cursor is a hand; a click opens the
   file at the line. Only `http` and `https` addresses go to the browser; a `file://` address opens in the editor
   if it names an existing local file, and is never handed to the system's opener, which could run a program.
