@@ -8,6 +8,8 @@
 #include <RmlUi/Core/Element.h>
 #include <RmlUi/Core/ElementDocument.h>
 
+#include <tmui/components/Button.hpp>
+
 namespace cm {
 
 namespace {
@@ -54,7 +56,61 @@ std::string describe(const Debugs& debugs)
     return {};
 }
 
+/** Whether [element] or one of its parents up to [list] has [className] */
+bool within(Rml::Element* element, Rml::Element* list, const char* className)
+{
+    for (Rml::Element* e = element; e && e != list; e = e->GetParentNode())
+        if (e->IsClassSet(className))
+            return true;
+    return false;
+}
+
+/** What a breakpoint says, for its row: "if x > 3 · from hit 3 · logs …" */
+std::string details(const std::string& condition, const std::string& hitCondition, const std::string& logMessage)
+{
+    std::string out;
+    auto add = [&](const std::string& part) { out += (out.empty() ? "" : " · ") + part; };
+    if (!condition.empty())
+        add("if " + condition);
+    if (!hitCondition.empty())
+        add("from hit " + hitCondition);
+    if (!logMessage.empty())
+        add("logs \u201C" + logMessage + "\u201D");
+    return out;
+}
+
+/** A breakpoint's row */
+std::string breakpointRow(const std::string& key, bool enabled, const std::string& mark, const std::string& name,
+                          const std::string& place, const std::string& said, const std::string& problem, bool actions)
+{
+    std::string rml = "<div class=\"cm-debug-row cm-bp-row" + std::string(enabled ? "" : " cm-off") + "\" data-key=\"" +
+                      escapeRml(key) + "\">";
+    rml += "<span class=\"cm-bp-check" + std::string(enabled ? " cm-on" : "") + "\">" +
+           (enabled ? "<svg src=\"tm://icons/check.svg\"/>" : "") + "</span>";
+    if (!mark.empty())
+        rml += "<span class=\"cm-bp-mark " + mark + "\"/>";
+    rml += "<span class=\"tm-body cm-debug-name\">" + escapeRml(name) + "</span>";
+    if (!place.empty())
+        rml += "<span class=\"tm-caption tm-faint cm-bp-place\">" + escapeRml(place) + "</span>";
+    if (!said.empty())
+        rml += "<span class=\"tm-caption tm-muted cm-bp-details\">" + escapeRml(said) + "</span>";
+    if (!problem.empty())
+        rml += "<span class=\"tm-caption cm-bp-problem\">" + escapeRml(problem) + "</span>";
+    rml += "<span class=\"cm-bp-fill\"/>";
+    if (actions)
+        rml += "<svg class=\"cm-bp-action cm-bp-edit\" src=\"tm://icons/edit-2.svg\"/>"
+               "<svg class=\"cm-bp-action cm-bp-remove\" src=\"tm://icons/x.svg\"/>";
+    return rml + "</div>";
+}
+
 } // namespace
+
+std::vector<std::string> DebugView::paneNames() { return {"Debugger", "Console", "Breakpoints"}; }
+
+std::string DebugView::lineKey(const std::filesystem::path& file, int line)
+{
+    return "L" + std::to_string(line) + ":" + file.string();
+}
 
 DebugView::DebugView(Rml::Element* content)
 {
@@ -62,12 +118,16 @@ DebugView::DebugView(Rml::Element* content)
                          "<div class=\"cm-debug-frames-pane\"><div class=\"cm-debug-status tm-caption tm-muted\"/>"
                          "<div class=\"cm-debug-frames tm-scroll\" tabindex=\"0\"/></div>"
                          "<div class=\"cm-debug-variables tm-scroll\" tabindex=\"0\"/></div>"
-                         "<div class=\"cm-debug-console cm-hidden\"/>");
+                         "<div class=\"cm-debug-console cm-hidden\"/>"
+                         "<div class=\"cm-debug-breakpoints cm-hidden\"><div class=\"cm-bp-toolbar\"/>"
+                         "<div class=\"cm-bp-list tm-scroll\" tabindex=\"0\"/></div>");
     main_ = content->GetChild(0);
     status_ = main_->GetChild(0)->GetChild(0);
     frames_ = main_->GetChild(0)->GetChild(1);
     variables_ = main_->GetChild(1);
     consolePane_ = content->GetChild(1);
+    breakpointsPane_ = content->GetChild(2);
+    breakpointList_ = breakpointsPane_->GetChild(1);
     console_ = std::make_unique<OutputView>(consolePane_, true, "A debugger command, in the chosen frame (print x): Enter runs it");
     const std::weak_ptr<char> alive = alive_;
     listen(frames_, Rml::EventId::Click, [this, alive](Rml::Event& event) {
@@ -84,24 +144,77 @@ DebugView::DebugView(Rml::Element* content)
         if (!path.empty() && onToggle)
             onToggle(path);
     });
+
+    Rml::Element* toolbar = breakpointsPane_->GetChild(0);
+    tmui::Button(toolbar, "Add Function Breakpoint\u2026", {.variant = tmui::Variant::Secondary, .size = tmui::Size::Small})
+        .onClick([this, alive] {
+            if (!alive.expired() && onAddFunctionBreakpoint)
+                onAddFunctionBreakpoint();
+        });
+    tmui::Button(toolbar, "Remove All", {.variant = tmui::Variant::Ghost, .size = tmui::Size::Small}).onClick([this, alive] {
+        if (!alive.expired() && onRemoveAllBreakpoints)
+            onRemoveAllBreakpoints();
+    });
+    listen(breakpointList_, Rml::EventId::Click, [this, alive](Rml::Event& event) {
+        if (alive.expired())
+            return;
+        const std::string key = rowAttribute(event, breakpointList_, "data-key");
+        if (key.empty())
+            return;
+        Rml::Element* target = event.GetTargetElement();
+        if (within(target, breakpointList_, "cm-bp-check")) {
+            if (onBreakpointEnable)
+                onBreakpointEnable(key, within(target, breakpointList_, "cm-off")); // off: turn it on
+        } else if (within(target, breakpointList_, "cm-bp-edit")) {
+            if (onBreakpointEdit)
+                onBreakpointEdit(key);
+        } else if (within(target, breakpointList_, "cm-bp-remove")) {
+            if (onBreakpointRemove)
+                onBreakpointRemove(key);
+        } else if (onBreakpointOpen) {
+            onBreakpointOpen(key);
+        }
+    });
+    listen(breakpointList_, Rml::EventId::Dblclick, [this, alive](Rml::Event& event) {
+        if (alive.expired())
+            return;
+        const std::string key = rowAttribute(event, breakpointList_, "data-key");
+        Rml::Element* target = event.GetTargetElement();
+        if (!key.empty() && key[0] != 'X' && !within(target, breakpointList_, "cm-bp-check") &&
+            !within(target, breakpointList_, "cm-bp-action") && onBreakpointEdit)
+            onBreakpointEdit(key);
+    });
 }
 
 DebugView::~DebugView() = default;
 
 void DebugView::focus()
 {
-    if (console_shown_)
+    if (pane_ == Pane::Console)
         console_->focusInput();
+    else if (pane_ == Pane::Breakpoints)
+        breakpointList_->Focus();
     else
         frames_->Focus();
 }
 
-void DebugView::showConsole(bool console)
+void DebugView::showPane(Pane pane)
 {
-    console_shown_ = console;
-    main_->SetClass("cm-hidden", console);
-    consolePane_->SetClass("cm-hidden", !console);
+    pane_ = pane;
+    main_->SetClass("cm-hidden", pane != Pane::Debugger);
+    consolePane_->SetClass("cm-hidden", pane != Pane::Console);
+    breakpointsPane_->SetClass("cm-hidden", pane != Pane::Breakpoints);
 }
+
+void DebugView::showPane(const std::string& name)
+{
+    const std::vector<std::string> names = paneNames();
+    for (std::size_t i = 0; i < names.size(); ++i)
+        if (names[i] == name)
+            showPane(Pane(i));
+}
+
+std::string DebugView::paneName() const { return paneNames()[std::size_t(pane_)]; }
 
 void DebugView::show(const Debugs& debugs)
 {
@@ -151,6 +264,45 @@ void DebugView::show(const Debugs& debugs)
     if (rml != shownVariables_) {
         shownVariables_ = rml;
         variables_->SetInnerRML(rml);
+    }
+
+    // The breakpoints: while a session runs, one the debugger couldn't place says why
+    const Breakpoints& breakpoints = debugs.breakpoints();
+    const bool session = debugs.state() == Debugs::State::Running || debugs.state() == Debugs::State::Paused;
+    auto problem = [&](bool enabled, bool verified, const std::string& message) -> std::string {
+        if (!session || !enabled || verified)
+            return {};
+        return message.empty() ? "not placed" : message;
+    };
+    rml.clear();
+    breakpointRows_ = 0;
+    rml += "<div class=\"tm-caption tm-muted cm-bp-section\">Lines</div>";
+    for (const LineBreakpoint& b : breakpoints.all()) {
+        const std::string mark = std::string(b.logpoint() ? "cm-bp-diamond" : "cm-bp-dot") + (b.conditional() ? " cm-bp-if" : "");
+        rml += breakpointRow(lineKey(b.file, b.line), b.enabled, mark,
+                             b.file.filename().string() + ":" + std::to_string(b.line + 1),
+                             b.file.parent_path().filename().string(), details(b.condition, b.hitCondition, b.logMessage),
+                             problem(b.enabled, b.verified, b.message), true);
+        ++breakpointRows_;
+    }
+    if (breakpoints.all().empty())
+        rml += "<div class=\"tm-caption tm-faint cm-bp-hint\">A click on a line number adds one; a right click, one with "
+               "a condition or a log message.</div>";
+    rml += "<div class=\"tm-caption tm-muted cm-bp-section\">Functions</div>";
+    for (const FunctionBreakpoint& b : breakpoints.functions()) {
+        rml += breakpointRow("F" + b.name, b.enabled, std::string("cm-bp-dot") + (!b.condition.empty() || !b.hitCondition.empty() ? " cm-bp-if" : ""),
+                             b.name, {}, details(b.condition, b.hitCondition, {}), problem(b.enabled, b.verified, b.message), true);
+        ++breakpointRows_;
+    }
+    if (breakpoints.functions().empty())
+        rml += "<div class=\"tm-caption tm-faint cm-bp-hint\">Stops in every function of a name, wherever it is.</div>";
+    rml += "<div class=\"tm-caption tm-muted cm-bp-section\">C++ exceptions</div>";
+    rml += breakpointRow("Xthrown", breakpoints.exceptionsThrown(), {}, "When thrown", {}, {}, {}, false);
+    rml += breakpointRow("Xcaught", breakpoints.exceptionsCaught(), {}, "When caught", {}, {}, {}, false);
+    breakpointRows_ += 2;
+    if (rml != shownBreakpoints_) {
+        shownBreakpoints_ = rml;
+        breakpointList_->SetInnerRML(rml);
     }
 }
 

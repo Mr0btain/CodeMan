@@ -5,6 +5,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -26,8 +27,8 @@ TEST_CASE("breakpoints: toggling, order, and the session file")
     b.add({.file = "/elsewhere/c.cpp", .line = 0, .enabled = false});
 
     const Json json = b.toJson("/p");
-    CHECK(json[0]["file"] == "/elsewhere/c.cpp");
-    CHECK(json[1]["file"] == "a.cpp");
+    CHECK(json["lines"][0]["file"] == "/elsewhere/c.cpp");
+    CHECK(json["lines"][1]["file"] == "a.cpp");
     const cm::Breakpoints back = cm::Breakpoints::fromJson(json, "/p");
     REQUIRE(back.all().size() == 3);
     CHECK(back.find("/p/a.cpp", 9));
@@ -64,6 +65,76 @@ TEST_CASE("breakpoints move with their lines")
     CHECK(b.find("/p/a.cpp", 6)->verified);
     b.clearVerified();
     CHECK_FALSE(b.find("/p/a.cpp", 6)->verified);
+}
+
+TEST_CASE("breakpoints: conditions, logpoints, functions and exceptions")
+{
+    cm::Breakpoints b;
+    b.add({.file = "/p/a.cpp", .line = 4, .condition = "i == 3", .hitCondition = "2"});
+    b.add({.file = "/p/a.cpp", .line = 9, .logMessage = "i is {i}"});
+    CHECK(b.find("/p/a.cpp", 4)->conditional());
+    CHECK(b.find("/p/a.cpp", 9)->logpoint());
+    CHECK_FALSE(b.find("/p/a.cpp", 9)->conditional());
+    // Adding on a line that has one replaces it
+    b.add({.file = "/p/a.cpp", .line = 9, .logMessage = "i = {i}"});
+    REQUIRE(b.in("/p/a.cpp").size() == 2);
+    CHECK(b.find("/p/a.cpp", 9)->logMessage == "i = {i}");
+    CHECK(b.setEnabled("/p/a.cpp", 9, false));
+    CHECK_FALSE(b.setEnabled("/p/a.cpp", 5, false));
+
+    // The second hit: gdb lets one go by, lldb-dap ignores one fewer than it's told
+    using Kind = cm::DebugAdapter::Kind;
+    CHECK(cm::breakpointArguments(*b.find("/p/a.cpp", 4), Kind::Gdb) == Json{{"line", 5}, {"condition", "i == 3"}, {"hitCondition", "1"}});
+    CHECK(cm::breakpointArguments(*b.find("/p/a.cpp", 4), Kind::LldbDap)["hitCondition"] == "2");
+    CHECK(cm::breakpointArguments(*b.find("/p/a.cpp", 9), Kind::Gdb) == Json{{"line", 10}, {"logMessage", "i = {i}"}});
+    // The first hit is every hit
+    CHECK_FALSE(cm::breakpointArguments(cm::LineBreakpoint{.hitCondition = "1"}, Kind::Gdb).contains("hitCondition"));
+
+    b.addFunction({.name = "area"});
+    b.addFunction({.name = "Shape::draw", .condition = "n > 1"});
+    b.addFunction({.name = "area", .hitCondition = "3"}); // replaces
+    REQUIRE(b.functions().size() == 2);
+    CHECK(b.findFunction("area")->hitCondition == "3");
+    CHECK(cm::breakpointArguments(b.functions()[1], Kind::Gdb) == Json{{"name", "Shape::draw"}, {"condition", "n > 1"}});
+    CHECK(b.setFunctionEnabled("area", false));
+    b.setFunctionsVerified({{true, ""}}); // only the enabled one was sent
+    CHECK(b.findFunction("Shape::draw")->verified);
+    CHECK_FALSE(b.findFunction("area")->verified);
+    b.setExceptions(true, false);
+
+    // The session file keeps all of it
+    const cm::Breakpoints back = cm::Breakpoints::fromJson(b.toJson("/p"), "/p");
+    REQUIRE(back.all().size() == 2);
+    CHECK(back.find("/p/a.cpp", 4)->condition == "i == 3");
+    CHECK(back.find("/p/a.cpp", 4)->hitCondition == "2");
+    CHECK(back.find("/p/a.cpp", 9)->logMessage == "i = {i}");
+    CHECK_FALSE(back.find("/p/a.cpp", 9)->enabled);
+    REQUIRE(back.functions().size() == 2);
+    CHECK_FALSE(back.findFunction("area")->enabled);
+    CHECK(back.functions()[1].condition == "n > 1");
+    CHECK(back.exceptionsThrown());
+    CHECK_FALSE(back.exceptionsCaught());
+    // And reads the plain list that came before
+    CHECK(cm::Breakpoints::fromJson(Json::array({{{"file", "a.cpp"}, {"line", 2}}}), "/p").find("/p/a.cpp", 2));
+
+    // Remove All leaves the exceptions
+    b.clear();
+    CHECK_FALSE(b.any());
+    CHECK(b.exceptionsThrown());
+    b.removeFunction("nothing");
+
+    CHECK(cm::validHitCondition("3"));
+    CHECK_FALSE(cm::validHitCondition("0"));
+    CHECK_FALSE(cm::validHitCondition("> 3"));
+    CHECK_FALSE(cm::validHitCondition(""));
+
+    // Exception filters: the adapter's own names
+    const Json gdb = Json::parse(R"([{"filter":"assert"},{"filter":"throw"},{"filter":"rethrow"},{"filter":"catch"}])");
+    CHECK(cm::exceptionFilters(gdb, true, false) == std::vector<std::string>{"throw", "rethrow"});
+    CHECK(cm::exceptionFilters(gdb, false, true) == std::vector<std::string>{"catch"});
+    CHECK(cm::exceptionFilters(gdb, false, false).empty());
+    const Json lldb = Json::parse(R"([{"filter":"cpp_catch"},{"filter":"cpp_throw"},{"filter":"objc_throw"}])");
+    CHECK(cm::exceptionFilters(lldb, true, true) == std::vector<std::string>{"cpp_catch", "cpp_throw"});
 }
 
 TEST_CASE("debug adapters and launching")
@@ -204,6 +275,131 @@ TEST_CASE("a debug session with gdb")
     REQUIRE(exited >= 0);
     CHECK(inbox.body(exited)["exitCode"] == 3);
     CHECK(inbox.wait("terminated") >= 0);
+    ask("disconnect", Json::object());
+    inbox.wait("<disconnect");
+    client.reset();
+}
+
+TEST_CASE("breakpoint kinds with gdb")
+{
+    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", false);
+    if (!gdb || cm::findOnPath("c++").empty()) {
+        MESSAGE("gdb or c++ isn't installed: skipped");
+        return;
+    }
+    TempDir dir;
+    const fs::path source = dir.write("main.cpp", "#include <stdexcept>\n"
+                                                  "int twice(int n) {\n"
+                                                  "    int r = n * 2;\n"
+                                                  "    return r;\n"
+                                                  "}\n"
+                                                  "void boom(int i) {\n"
+                                                  "    if (i == 2) throw std::runtime_error(\"two\");\n"
+                                                  "}\n"
+                                                  "int main() {\n"
+                                                  "    int sum = 0;\n"
+                                                  "    for (int i = 0; i < 5; ++i)\n"
+                                                  "        sum += twice(i);\n"
+                                                  "    try { for (int i = 0; i < 3; ++i) boom(i); } catch (...) {}\n"
+                                                  "    return sum;\n"
+                                                  "}\n");
+    const fs::path program = dir.path / "demo";
+    auto compiler = cm::Process::start({"c++", "-g", "-O0", source.string(), "-o", program.string()}, dir.path.string(), true);
+    REQUIRE(compiler);
+    char sink[4096];
+    while (compiler->read(sink, sizeof sink)) {
+    }
+    REQUIRE(compiler->wait() == 0);
+
+    Inbox inbox;
+    cm::DapClient::Options options;
+    options.command = gdb->command;
+    options.workingDir = dir.path.string();
+    options.onEvent = [&](const std::string& name, const Json& body) { inbox.add(name, body); };
+    options.onExit = [&](bool) {
+        std::lock_guard lock(inbox.mutex);
+        inbox.exited = true;
+        inbox.changed.notify_all();
+    };
+    auto client = cm::DapClient::start(options);
+    REQUIRE(client);
+    auto ask = [&](const std::string& command, Json args) {
+        client->request(command, std::move(args), [&, command](const Json& body) { inbox.add("<" + command, body); },
+                        [&, command](const std::string& why) { inbox.add("!" + command, {{"why", why}}); });
+    };
+
+    ask("initialize", cm::DapClient::initializeArguments("gdb"));
+    const int init = inbox.wait("<initialize");
+    REQUIRE(init >= 0);
+    const Json capabilities = inbox.body(init);
+    CHECK(capabilities.value("supportsLogPoints", false));
+    CHECK(capabilities.value("supportsHitConditionalBreakpoints", false));
+    CHECK(capabilities.value("supportsFunctionBreakpoints", false));
+    const std::vector<std::string> filters =
+        cm::exceptionFilters(capabilities.value("exceptionBreakpointFilters", Json::array()), true, false);
+    CHECK(std::find(filters.begin(), filters.end(), "throw") != filters.end());
+
+    ask("launch", cm::launchArguments(gdb->kind, program, {}, dir.path, {}));
+    REQUIRE(inbox.wait("initialized") >= 0);
+    // A logpoint in twice(); a breakpoint in the loop from its third hit; boom() when i is 1; C++ throws
+    cm::Breakpoints b;
+    b.add({.file = source, .line = 2, .logMessage = "twice n={n}"});
+    b.add({.file = source, .line = 11, .hitCondition = "3"});
+    b.addFunction({.name = "boom", .condition = "i == 1"});
+    Json lines = Json::array();
+    for (const cm::LineBreakpoint* line : b.in(source))
+        lines.push_back(cm::breakpointArguments(*line, gdb->kind));
+    ask("setBreakpoints", {{"source", {{"path", source.string()}}}, {"breakpoints", lines}});
+    ask("setFunctionBreakpoints", {{"breakpoints", Json::array({cm::breakpointArguments(b.functions()[0], gdb->kind)})}});
+    ask("setExceptionBreakpoints", {{"filters", filters}});
+    REQUIRE(inbox.wait("<setExceptionBreakpoints") >= 0);
+    ask("configurationDone", Json::object());
+
+    auto stopLine = [&](int stop) {
+        const int thread = inbox.body(stop).value("threadId", 1);
+        ask("stackTrace", {{"threadId", thread}, {"levels", 5}});
+        const int trace = inbox.wait("<stackTrace", std::size_t(stop));
+        REQUIRE(trace >= 0);
+        // The first frame with a source, as Debugs chooses
+        const Json frames = inbox.body(trace)["stackFrames"];
+        for (const Json& f : frames)
+            if (f.contains("source"))
+                return f.value("line", 0);
+        return 0;
+    };
+    // The third time round the loop: two logpoint lines came first, and gdb didn't stop for them
+    int stop = inbox.wait("stopped");
+    REQUIRE(stop >= 0);
+    CHECK(stopLine(stop) == 12);
+    int logged = 0;
+    {
+        std::lock_guard lock(inbox.mutex);
+        for (std::size_t i = 0; i < std::size_t(stop); ++i)
+            if (inbox.events[i].first == "output" && inbox.events[i].second.value("output", "").rfind("twice n=", 0) == 0)
+                ++logged;
+    }
+    CHECK(logged == 2);
+    // The loop's breakpoint goes; boom(1) stops, then the throw in boom(2)
+    ask("setBreakpoints", {{"source", {{"path", source.string()}}}, {"breakpoints", Json::array()}});
+    inbox.wait("<setBreakpoints", std::size_t(stop));
+    ask("continue", {{"threadId", 1}});
+    stop = inbox.wait("stopped", std::size_t(stop) + 1);
+    REQUIRE(stop >= 0);
+    CHECK(stopLine(stop) == 7);
+    const Json hit = inbox.body(stop).value("hitBreakpointIds", Json::array());
+    ask("evaluate", {{"expression", "i"}, {"context", "watch"}, {"frameId", 0}});
+    const int value = inbox.wait("<evaluate", std::size_t(stop));
+    REQUIRE(value >= 0);
+    CHECK(inbox.body(value)["result"] == "1");
+    ask("continue", {{"threadId", 1}});
+    const int thrown = inbox.wait("stopped", std::size_t(stop) + 1);
+    REQUIRE(thrown >= 0);
+    CHECK(inbox.body(thrown).value("hitBreakpointIds", Json::array()) != hit); // the exception's, not boom's
+    CHECK(stopLine(thrown) == 7);
+    ask("continue", {{"threadId", 1}});
+    const int exited = inbox.wait("exited", std::size_t(thrown));
+    REQUIRE(exited >= 0);
+    CHECK(inbox.body(exited)["exitCode"] == 20);
     ask("disconnect", Json::object());
     inbox.wait("<disconnect");
     client.reset();

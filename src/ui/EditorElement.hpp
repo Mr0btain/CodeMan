@@ -119,6 +119,10 @@ public:
         bool enabled = true;
         /** A session runs and the debugger couldn't place it: drawn hollow */
         bool unverified = false;
+        /** It has a condition or a hit count: a bar across the dot */
+        bool conditional = false;
+        /** A logpoint, which logs instead of stopping: a diamond */
+        bool log = false;
         bool operator==(const GutterBreakpoint&) const = default;
     };
     /** The breakpoints to draw; they're the caller's, moved by it as the text changes */
@@ -129,6 +133,8 @@ public:
     std::size_t executionLine() const { return executionLine_; }
     /** A click on a line number (not a fold marker), with the line; true if it did something (a breakpoint) */
     void onGutterClick(std::function<bool(std::size_t line)> handler) { gutterClickHandler_ = std::move(handler); }
+    /** A right click on a line number, with the line; true if it did something (edit the breakpoint there) */
+    void onGutterContextClick(std::function<bool(std::size_t line)> handler) { gutterContextHandler_ = std::move(handler); }
 
     /** Ctrl+click (Cmd+click on macOS) in the text, with the offset clicked; true if it did something */
     void onModifierClick(std::function<bool(std::size_t offset)> handler) { modifierClickHandler_ = std::move(handler); }
@@ -340,6 +346,7 @@ private:
     std::function<void(const TextChange&)> textChangeHandler_;
     std::function<bool(std::size_t)> modifierClickHandler_;
     std::function<bool(std::size_t)> gutterClickHandler_;
+    std::function<bool(std::size_t)> gutterContextHandler_;
     std::vector<GutterBreakpoint> breakpoints_;
     std::size_t executionLine_ = std::size_t(-1);
     std::function<void()> caretHandler_;

@@ -89,6 +89,66 @@ nlohmann::json launchArguments(DebugAdapter::Kind kind, const fs::path& program,
     return json;
 }
 
+namespace {
+
+void putConditions(nlohmann::json& json, const std::string& condition, const std::string& hitCondition,
+                   DebugAdapter::Kind kind)
+{
+    if (!condition.empty())
+        json["condition"] = condition;
+    if (!validHitCondition(hitCondition))
+        return;
+    // gdb makes it the ignore count; lldb-dap ignores one fewer
+    const int hit = std::stoi(hitCondition);
+    if (kind == DebugAdapter::Kind::LldbDap)
+        json["hitCondition"] = hitCondition;
+    else if (hit > 1)
+        json["hitCondition"] = std::to_string(hit - 1);
+}
+
+} // namespace
+
+nlohmann::json breakpointArguments(const LineBreakpoint& b, DebugAdapter::Kind kind)
+{
+    nlohmann::json json = {{"line", b.line + 1}};
+    putConditions(json, b.condition, b.hitCondition, kind);
+    if (!b.logMessage.empty())
+        json["logMessage"] = b.logMessage;
+    return json;
+}
+
+nlohmann::json breakpointArguments(const FunctionBreakpoint& b, DebugAdapter::Kind kind)
+{
+    nlohmann::json json = {{"name", b.name}};
+    putConditions(json, b.condition, b.hitCondition, kind);
+    return json;
+}
+
+std::vector<std::string> exceptionFilters(const nlohmann::json& available, bool thrown, bool caught)
+{
+    std::vector<std::string> out;
+    if (!available.is_array())
+        return out;
+    for (const nlohmann::json& f : available) {
+        const std::string id = f.is_object() ? f.value("filter", std::string()) : std::string();
+        const bool isThrow = id == "throw" || id == "rethrow" || id == "cpp_throw";
+        const bool isCatch = id == "catch" || id == "cpp_catch";
+        if ((thrown && isThrow) || (caught && isCatch))
+            out.push_back(id);
+    }
+    return out;
+}
+
+bool validHitCondition(const std::string& text)
+{
+    if (text.empty() || text.size() > 9)
+        return false;
+    for (char c : text)
+        if (c < '0' || c > '9')
+            return false;
+    return std::stoi(text) >= 1;
+}
+
 std::vector<const LineBreakpoint*> Breakpoints::in(const fs::path& file) const
 {
     std::vector<const LineBreakpoint*> out;
@@ -137,8 +197,54 @@ void Breakpoints::add(LineBreakpoint breakpoint)
 {
     if (breakpoint.line < 0)
         return;
+    remove(breakpoint.file, breakpoint.line);
     all_.push_back(std::move(breakpoint));
     sort();
+}
+
+bool Breakpoints::setEnabled(const fs::path& file, int line, bool enabled)
+{
+    for (LineBreakpoint& b : all_)
+        if (b.file == file && b.line == line) {
+            b.enabled = enabled;
+            return true;
+        }
+    return false;
+}
+
+const FunctionBreakpoint* Breakpoints::findFunction(const std::string& name) const
+{
+    for (const FunctionBreakpoint& b : functions_)
+        if (b.name == name)
+            return &b;
+    return nullptr;
+}
+
+void Breakpoints::addFunction(FunctionBreakpoint breakpoint)
+{
+    if (breakpoint.name.empty())
+        return;
+    for (FunctionBreakpoint& b : functions_)
+        if (b.name == breakpoint.name) {
+            b = std::move(breakpoint);
+            return;
+        }
+    functions_.push_back(std::move(breakpoint));
+}
+
+void Breakpoints::removeFunction(const std::string& name)
+{
+    std::erase_if(functions_, [&](const FunctionBreakpoint& b) { return b.name == name; });
+}
+
+bool Breakpoints::setFunctionEnabled(const std::string& name, bool enabled)
+{
+    for (FunctionBreakpoint& b : functions_)
+        if (b.name == name) {
+            b.enabled = enabled;
+            return true;
+        }
+    return false;
 }
 
 void Breakpoints::remove(const fs::path& file, int line)
@@ -186,37 +292,127 @@ void Breakpoints::setVerified(const fs::path& file, const std::vector<std::pair<
         }
 }
 
+void Breakpoints::setVerified(const fs::path& file, int line, bool verified, const std::string& message)
+{
+    for (LineBreakpoint& b : all_)
+        if (b.file == file && b.line == line) {
+            b.verified = verified;
+            b.message = message;
+        }
+}
+
+void Breakpoints::setFunctionsVerified(const std::vector<std::pair<bool, std::string>>& results)
+{
+    std::size_t i = 0;
+    for (FunctionBreakpoint& b : functions_)
+        if (b.enabled) {
+            if (i < results.size()) {
+                b.verified = results[i].first;
+                b.message = results[i].second;
+            }
+            ++i;
+        }
+}
+
+void Breakpoints::setFunctionVerified(const std::string& name, bool verified, const std::string& message)
+{
+    for (FunctionBreakpoint& b : functions_)
+        if (b.name == name) {
+            b.verified = verified;
+            b.message = message;
+        }
+}
+
 void Breakpoints::clearVerified()
 {
     for (LineBreakpoint& b : all_) {
         b.verified = false;
         b.message.clear();
     }
+    for (FunctionBreakpoint& b : functions_) {
+        b.verified = false;
+        b.message.clear();
+    }
 }
+
+namespace {
+
+/** A breakpoint's conditions, for the session file: only those it has */
+void writeConditions(nlohmann::json& json, const std::string& condition, const std::string& hitCondition)
+{
+    if (!condition.empty())
+        json["condition"] = condition;
+    if (!hitCondition.empty())
+        json["hitCondition"] = hitCondition;
+}
+
+std::string stringOf(const nlohmann::json& json, const char* key)
+{
+    const auto it = json.find(key);
+    return it != json.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+bool boolOf(const nlohmann::json& json, const char* key, bool fallback)
+{
+    const auto it = json.find(key);
+    return it != json.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+
+} // namespace
 
 nlohmann::json Breakpoints::toJson(const fs::path& root) const
 {
-    nlohmann::json out = nlohmann::json::array();
+    nlohmann::json lines = nlohmann::json::array();
     for (const LineBreakpoint& b : all_) {
         const fs::path relative = b.file.lexically_relative(root);
         const bool inside = !relative.empty() && *relative.begin() != "..";
-        out.push_back({{"file", (inside ? relative : b.file).generic_string()}, {"line", b.line}, {"enabled", b.enabled}});
+        nlohmann::json json = {{"file", (inside ? relative : b.file).generic_string()}, {"line", b.line}, {"enabled", b.enabled}};
+        writeConditions(json, b.condition, b.hitCondition);
+        if (!b.logMessage.empty())
+            json["logMessage"] = b.logMessage;
+        lines.push_back(std::move(json));
     }
-    return out;
+    nlohmann::json functions = nlohmann::json::array();
+    for (const FunctionBreakpoint& b : functions_) {
+        nlohmann::json json = {{"name", b.name}, {"enabled", b.enabled}};
+        writeConditions(json, b.condition, b.hitCondition);
+        functions.push_back(std::move(json));
+    }
+    return {{"lines", std::move(lines)},
+            {"functions", std::move(functions)},
+            {"exceptions", {{"thrown", thrown_}, {"caught", caught_}}}};
 }
 
 Breakpoints Breakpoints::fromJson(const nlohmann::json& json, const fs::path& root)
 {
     Breakpoints out;
-    if (!json.is_array())
+    // Before function breakpoints, the session kept a plain list of line breakpoints
+    const nlohmann::json* lines = json.is_array() ? &json : nullptr;
+    if (json.is_object()) {
+        if (const auto it = json.find("lines"); it != json.end() && it->is_array())
+            lines = &*it;
+        if (const auto it = json.find("functions"); it != json.end() && it->is_array())
+            for (const nlohmann::json& f : *it)
+                if (f.is_object() && !stringOf(f, "name").empty())
+                    out.addFunction({.name = stringOf(f, "name"),
+                                     .enabled = boolOf(f, "enabled", true),
+                                     .condition = stringOf(f, "condition"),
+                                     .hitCondition = stringOf(f, "hitCondition")});
+        if (const auto it = json.find("exceptions"); it != json.end() && it->is_object())
+            out.setExceptions(boolOf(*it, "thrown", false), boolOf(*it, "caught", false));
+    }
+    if (!lines)
         return out;
-    for (const nlohmann::json& b : json) {
-        if (!b.is_object() || !b.contains("file") || !b["file"].is_string())
+    for (const nlohmann::json& b : *lines) {
+        if (!b.is_object() || stringOf(b, "file").empty())
             continue;
-        const fs::path file(b["file"].get<std::string>());
+        const fs::path file(stringOf(b, "file"));
         out.all_.push_back({.file = (file.is_absolute() ? file : root / file).lexically_normal(),
-                            .line = b.value("line", -1),
-                            .enabled = b.value("enabled", true)});
+                            .line = b.contains("line") && b["line"].is_number_integer() ? b["line"].get<int>() : -1,
+                            .enabled = boolOf(b, "enabled", true),
+                            .condition = stringOf(b, "condition"),
+                            .hitCondition = stringOf(b, "hitCondition"),
+                            .logMessage = stringOf(b, "logMessage")});
     }
     std::erase_if(out.all_, [](const LineBreakpoint& b) { return b.line < 0; });
     out.sort();

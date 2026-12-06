@@ -1,6 +1,6 @@
 # Phase 5: Debugger
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 - **Part 1: a first debug session.** A DAP client, gdb's DAP mode and lldb-dap, Debug from a run configuration,
   line breakpoints in the gutter, the execution point, stepping, and a Debug window with frames, a lazy variables
@@ -68,9 +68,65 @@ Status: **in progress**. Part 1 is done.
 - Not yet: the program's input. gdb and lldb-dap read it from where they run, and CodeMan doesn't give them a
   terminal (`runInTerminal`).
 
-## Self-test (146 of 146 pass)
+## More breakpoints (part 2)
 
-The Phase 4 checks pass. These are new, and run when cmake and gdb are installed:
+![The Breakpoints view](phase5/breakpoints.png)
+
+- **What a line breakpoint can say** (`LineBreakpoint`), set in its dialog: a right click on a line number, or **Edit
+  Breakpoint** (Ctrl+Shift+F8) at the caret. On a line without one, the dialog adds one.
+  - **Condition**: stops only when the expression is true, in the program's language (`i == 3`).
+  - **Hit count**: stops at that hit and after it; 3 lets two go by. With a condition, only the hits where it's true
+    count.
+  - **Log message**: a logpoint. It logs to the console instead of stopping, with `{expressions}` replaced by their
+    values (`area of {p.x}`).
+  - **Enabled**: one turned off stays where it is, and the debugger isn't told about it. **Enable or Disable
+    Breakpoint** at the caret does the same.
+
+  ![Editing a breakpoint](phase5/breakpoint-dialog.png)
+- **In the gutter**:
+  - A logpoint is a diamond.
+  - A breakpoint with a condition or a hit count has a bar across its dot.
+  - One turned off is grey, and its line has no red background.
+  - While a session runs, one the debugger couldn't place is still hollow.
+- **Function breakpoints** (`FunctionBreakpoint`): **Add Function Breakpoint…** (the Run menu, and the Breakpoints
+  view) asks for a name (`area`, `Shape::area`), with a condition and a hit count. They stop in every function of
+  that name, each overload, even without its source. They're sent with `setFunctionBreakpoints` when the adapter can.
+- **C++ exceptions**:
+  - *When thrown* and *When caught* are switched on in the Breakpoints view. They're sent as the adapter's own
+    filters: gdb's `throw` and `rethrow`, or `catch`; lldb-dap's `cpp_throw` or `cpp_catch`.
+  - A throw stops in the runtime (`__cxa_throw`), which has no source, so the first frame with a source is shown:
+    the `throw`.
+- **Which one stopped it**: gdb says `breakpoint` for every kind, so the stop's `hitBreakpointIds` are matched with the
+  ids each request answered. The status then says "Paused at an exception", or names a function breakpoint.
+- **The Breakpoints view**, the Debug window's third (**View Breakpoints** in the Run menu):
+  - The rows are grouped under Lines (by file and line, with their folder), Functions and C++ exceptions.
+  - Each row has a box to turn it on or off, what it says (`if i >= 1 · from hit 2`, `logs "…"`), and, while a
+    session runs, why the debugger couldn't place it.
+  - Clicking a line breakpoint shows its line. Double-clicking a row, or its pencil, edits it. Its cross removes it.
+  - **Remove All** (also in the Run menu) removes the line and function breakpoints. The exception switches stay as
+    they are.
+- **Changes during a session**, of any kind, are sent at once. A breakpoint removed while the program is paused
+  doesn't stop it again.
+- **Logpoint lines**: gdb sends each logpoint line without a line break. The debugger's own messages (the `console`
+  category) are now taken whole, so logpoint lines don't run together.
+- **The session file** keeps all of it: `breakpoints` is now `{lines, functions, exceptions}`. The plain list of line
+  breakpoints that part 1 saved is still read.
+
+## Self-test (155 of 155 pass)
+
+The Phase 4 checks pass. These are new in part 2, and run when cmake and gdb are installed:
+
+- Remove All Breakpoints empties the gutter.
+- Edit Breakpoint adds one with a condition and a hit count, drawn with a bar, and the session keeps it.
+- A log message makes a logpoint, drawn as a diamond.
+- Add Function Breakpoint adds one, and shows the Breakpoints view.
+- The list has every breakpoint and the exception switches. One turned off is grey in the gutter.
+- Debugging stops at the conditional breakpoint's hit: `i` is 2, after two logpoint lines.
+- A breakpoint removed while paused doesn't stop again. The function breakpoint stops in `check()` when `i` is 1.
+- A thrown exception stops the program, shown at the `throw`.
+- A breakpoint turned off doesn't stop, and the logpoint logged on every call.
+
+Part 1's checks, which run when cmake and gdb are installed:
 
 - Toggle Line Breakpoint puts a dot in the gutter, and the session keeps it.
 - The top bar has Debug. Debug builds, starts gdb and stops at the breakpoint; the editor shows main.cpp with the
@@ -83,10 +139,17 @@ The Phase 4 checks pass. These are new, and run when cmake and gdb are installed
 - A breakpoint moves down a line when a line is typed above it.
 - Stop ends a paused session at once.
 
-The unit tests cover breakpoints (toggling, order, the session file, moving with edits, what the adapter verified),
-finding an adapter and launch arguments for both, and a whole session with the real gdb when it's installed:
-initialize, launch, a breakpoint, the stack, an evaluation and a failing one, continue, the exit code and
-`terminated`.
+The unit tests cover:
+
+- Breakpoints:
+  - toggling, order, moving with edits, and what the adapter verified;
+  - conditions, logpoints, function breakpoints and the exception switches;
+  - the session file, in both its forms.
+- The request arguments for each adapter, the exception filters for each, finding an adapter, and launch arguments.
+- Two sessions with the real gdb, when it's installed:
+  - initialize, launch, a breakpoint, the stack, an evaluation and a failing one, continue, the exit code and
+    `terminated`;
+  - a logpoint, a hit count, a function breakpoint with a condition, and a C++ throw.
 
 ## Findings
 
@@ -101,3 +164,11 @@ initialize, launch, a breakpoint, the stack, an evaluation and a failing one, co
    come as `stdout` output while breakpoints wait for the program's symbols, prefixed with an emoji the code font
    doesn't have. CodeMan drops the emoji. Telling them from the program's output would need gdb to label them.
 4. **Frame ids start at 0 in gdb.** Nothing may treat 0 as "no frame".
+5. **gdb's hit count is an ignore count.** gdb's DAP mode makes `hitCondition` the breakpoint's ignore count, so "3"
+   lets three hits go by and stops at the fourth. lldb-dap's source ignores one fewer, so "3" stops at the third
+   (not tried here: lldb-dap isn't installed). CodeMan's
+   hit count means "stop at this hit": gdb is sent one less, and "1" isn't sent at all.
+6. **A logpoint line has no line break.** gdb sends each logpoint line as `console` output without a line break.
+   Joining output into lines, as the program's output needs, ran them together.
+7. **gdb reports a breakpoint stop for every kind.** Function, exception and line breakpoints all stop with
+   `reason: "breakpoint"`. Telling them apart needs the ids from each request's answer.

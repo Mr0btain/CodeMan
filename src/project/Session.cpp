@@ -98,7 +98,7 @@ Json Session::toJson() const
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
             {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"buildTarget", buildTarget},
             {"runConfigurations", runConfigurations}, {"runConfiguration", runConfiguration},
-            {"breakpoints", breakpoints.is_array() ? breakpoints : nlohmann::json::array()}};
+            {"breakpoints", breakpoints.is_array() || breakpoints.is_object() ? breakpoints : nlohmann::json::array()}};
 }
 
 Session Session::fromJson(const Json& json)
@@ -126,7 +126,7 @@ Session Session::fromJson(const Json& json)
         if (json.contains("runConfigurations") && json["runConfigurations"].is_array())
             session.runConfigurations = json["runConfigurations"];
         session.runConfiguration = json.value("runConfiguration", std::string());
-        if (json.contains("breakpoints") && json["breakpoints"].is_array())
+        if (json.contains("breakpoints") && (json["breakpoints"].is_array() || json["breakpoints"].is_object()))
             session.breakpoints = json["breakpoints"];
     } catch (const Json::exception&) {
         return Session{};

@@ -392,7 +392,8 @@ and Makefile and plain compile_commands.json projects.
 ### Phase 5: Debugger (4–6 weeks)
 
 Status: in progress; see [PHASE5.md](PHASE5.md). Part 1 (a DAP client, gdb and lldb-dap, line breakpoints, stepping,
-frames, variables and the console) is done.
+frames, variables and the console) and part 2 (conditions, hit counts, logpoints, function and exception breakpoints,
+and a list of them all) are done.
 
 - A DAP client, plus lldb-dap and `gdb -i=dap` adapters, chosen per toolchain (LLDB on macOS; GDB or LLDB on Linux;
   on Windows, lldb-dap for Clang and MinGW builds. MSVC-built code needs a separate decision: see open questions).

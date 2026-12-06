@@ -1,8 +1,8 @@
 #pragma once
 
 // Debugging, as data: which debug adapter runs (gdb's DAP mode, or lldb-dap), what launching a program asks it, and
-// the line breakpoints the gutter sets, which move with the lines they're on as the text changes. Talking to the
-// adapter is DapClient's; a session is the app's (Debugs).
+// the breakpoints: on lines (the gutter's, which move with their lines as the text changes), on functions, and on C++
+// exceptions. Talking to the adapter is DapClient's; a session is the app's (Debugs).
 
 #include <nlohmann/json.hpp>
 
@@ -46,13 +46,51 @@ struct LineBreakpoint {
     /** From 0 */
     int line = 0;
     bool enabled = true;
+    /** Stops only when this expression is true */
+    std::string condition;
+    /** Stops at this hit and after: a number from 1 ("3" lets two go by) */
+    std::string hitCondition;
+    /** A logpoint: logs this to the console instead of stopping; {expressions} in it are replaced by their values */
+    std::string logMessage;
     // What the adapter said, while a session runs: verified, or why not
     bool verified = false;
     std::string message;
+    bool conditional() const { return !condition.empty() || !hitCondition.empty(); }
+    bool logpoint() const { return !logMessage.empty(); }
     bool operator==(const LineBreakpoint& other) const { return file == other.file && line == other.line; }
 };
 
-/** The line breakpoints of a project, in files and lines order */
+/** A breakpoint on a function's name: every function of that name (each overload), wherever it is */
+struct FunctionBreakpoint {
+    std::string name;
+    bool enabled = true;
+    std::string condition;
+    std::string hitCondition;
+    bool verified = false;
+    std::string message;
+};
+
+/**
+ * The setBreakpoints (or setFunctionBreakpoints) entry for [b] under [kind]: its line (from 1) and what it says. The
+ * hit count is the adapter's own: gdb takes how many hits to let go by, lldb-dap the hit to stop at
+ */
+nlohmann::json breakpointArguments(const LineBreakpoint& b, DebugAdapter::Kind kind);
+nlohmann::json breakpointArguments(const FunctionBreakpoint& b, DebugAdapter::Kind kind);
+
+/**
+ * The exception filters to send, of the adapter's [available] ones (initialize's exceptionBreakpointFilters): C++
+ * exceptions when [thrown] (gdb's "throw" and "rethrow", lldb-dap's "cpp_throw"), and when [caught] ("catch",
+ * "cpp_catch")
+ */
+std::vector<std::string> exceptionFilters(const nlohmann::json& available, bool thrown, bool caught);
+
+/** A hit count is a number from 1 */
+bool validHitCondition(const std::string& text);
+
+/**
+ * A project's breakpoints: on lines, in files and lines order; on functions, in the order they were added; and
+ * whether C++ exceptions stop the program when thrown or caught
+ */
 class Breakpoints {
 public:
     const std::vector<LineBreakpoint>& all() const { return all_; }
@@ -64,9 +102,35 @@ public:
 
     /** Adds one on [line], or takes the one there away; true if it added */
     bool toggle(const std::filesystem::path& file, int line);
+    /** Adds [breakpoint], or replaces what's on its line */
     void add(LineBreakpoint breakpoint);
     void remove(const std::filesystem::path& file, int line);
-    void clear() { all_.clear(); }
+    /** Turns the one on [line] on or off; false if there's none */
+    bool setEnabled(const std::filesystem::path& file, int line, bool enabled);
+    /** No line or function breakpoints any more; the exceptions stay as they are */
+    void clear()
+    {
+        all_.clear();
+        functions_.clear();
+    }
+
+    const std::vector<FunctionBreakpoint>& functions() const { return functions_; }
+    const FunctionBreakpoint* findFunction(const std::string& name) const;
+    /** Adds [breakpoint], or replaces the one of its name */
+    void addFunction(FunctionBreakpoint breakpoint);
+    void removeFunction(const std::string& name);
+    bool setFunctionEnabled(const std::string& name, bool enabled);
+
+    bool exceptionsThrown() const { return thrown_; }
+    bool exceptionsCaught() const { return caught_; }
+    void setExceptions(bool thrown, bool caught)
+    {
+        thrown_ = thrown;
+        caught_ = caught;
+    }
+
+    /** Any line or function breakpoint: Remove All applies */
+    bool any() const { return !all_.empty() || !functions_.empty(); }
 
     /**
      * The text of [file] changed at [line], [column] (both from 0): [removed] line breaks went and [inserted] came.
@@ -77,16 +141,25 @@ public:
 
     /** What the adapter said about each of [file]'s enabled breakpoints, in the order setBreakpoints sent them */
     void setVerified(const std::filesystem::path& file, const std::vector<std::pair<bool, std::string>>& results);
+    /** The same for the line breakpoint on [line], from a breakpoint event */
+    void setVerified(const std::filesystem::path& file, int line, bool verified, const std::string& message);
+    /** The same for the enabled function breakpoints, in order, and for the one called [name] */
+    void setFunctionsVerified(const std::vector<std::pair<bool, std::string>>& results);
+    void setFunctionVerified(const std::string& name, bool verified, const std::string& message);
     /** A session ended: none is verified any more */
     void clearVerified();
 
     /** For the session file: paths relative to [root] */
     nlohmann::json toJson(const std::filesystem::path& root) const;
+    /** Reads toJson's object, and the plain list of line breakpoints that came before it */
     static Breakpoints fromJson(const nlohmann::json& json, const std::filesystem::path& root);
 
 private:
     void sort();
     std::vector<LineBreakpoint> all_;
+    std::vector<FunctionBreakpoint> functions_;
+    bool thrown_ = false;
+    bool caught_ = false;
 };
 
 } // namespace cm

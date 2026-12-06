@@ -9,7 +9,8 @@
 //   top frame with a source is chosen; its scopes and the first one's variables (Locals) are read at once, the rest
 //   when they're opened. What was open stays open at the next stop, by its path of names.
 // - Resume, Pause, Step Over, Step Into and Step Out act on the stopped thread. Stop ends the program and the adapter.
-// - Breakpoints changed while a session runs are sent at once; the adapter's word on each (verified or not) is kept.
+// - Breakpoints (on lines, on functions, on C++ exceptions) changed while a session runs are sent at once; the
+//   adapter's word on each (verified or not) is kept. A stop says which kind stopped it.
 // - The adapter's output events go to the console, a line at a time: the program's stdout and stderr, and the
 //   adapter's own messages.
 
@@ -93,6 +94,10 @@ public:
 
     /** Breakpoints in [file] changed: tells the adapter, if a session runs */
     void breakpointsChanged(const std::filesystem::path& file);
+    /** The function breakpoints changed, or which exceptions stop the program */
+    void functionBreakpointsChanged();
+    void exceptionBreakpointsChanged();
+    const Breakpoints& breakpoints() const { return breakpoints_; }
     /** Evaluates [expression] in the chosen frame, as the debug console does; the answer goes to the console */
     void evaluate(const std::string& expression);
 
@@ -144,6 +149,10 @@ private:
     void event(const std::string& name, const DapClient::Json& body);
     void configure();
     void sendBreakpoints(const std::filesystem::path& file);
+    void sendFunctionBreakpoints();
+    void sendExceptionBreakpoints();
+    /** A session runs and has been configured: breakpoints changed now are sent at once */
+    bool configured() const;
     void stopped(int thread, const std::string& reason);
     void readFrames();
     void readScopes();
@@ -175,6 +184,9 @@ private:
     std::unique_ptr<DapClient> dying_;
     // Breakpoint ids from setBreakpoints, for the adapter's breakpoint events: file and line
     std::unordered_map<int, std::pair<std::filesystem::path, int>> breakpointIds_;
+    // The same for function breakpoints (their names), and the exception breakpoints' ids, to tell their stops
+    std::unordered_map<int, std::string> functionIds_;
+    std::set<int> exceptionIds_;
     bool haveExitCode_ = false;
     DapClient::Json capabilities_ = DapClient::Json::object();
     bool configured_ = false;

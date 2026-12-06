@@ -205,6 +205,19 @@ private:
     void startDebug();
     /** Toggles a breakpoint on [line] of [file] (from 0) */
     void toggleBreakpoint(const std::filesystem::path& file, std::size_t line);
+    /** Edits the breakpoint on [line] of [file]: its condition, hit count and log message; adds one if there's none */
+    void editBreakpoint(const std::filesystem::path& file, std::size_t line);
+    /** Edits the function breakpoint [name], or adds one when it's empty */
+    void editFunctionBreakpoint(const std::string& name);
+    /** [file]'s line breakpoints changed (all kinds when empty): redraw, tell the debugger, and keep them */
+    void breakpointsEdited(const std::filesystem::path& file);
+    void functionBreakpointsEdited();
+    /** The Debug window's breakpoint rows, by DebugView's keys */
+    void openBreakpoint(const std::string& key);
+    void enableBreakpoint(const std::string& key, bool enabled);
+    void editBreakpoint(const std::string& key);
+    void removeBreakpoint(const std::string& key);
+    void removeAllBreakpoints();
     /** Draws [file]'s breakpoints in its editors (all files when empty), and where the debugged program stopped */
     void showBreakpoints(const std::filesystem::path& file = {});
     /** Redraws the Debug window after this frame's changes */

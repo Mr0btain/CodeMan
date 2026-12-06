@@ -1301,7 +1301,7 @@ public:
             frames(1);
             check("Toggle Line Breakpoint puts a dot in the gutter",
                   bench_.breakpoints().find(mainFile, 8) && tab->editor->breakpoints().size() == 1 &&
-                      tab->editor->breakpoints()[0].line == 8 && bench_.currentSession().breakpoints.size() == 1);
+                      tab->editor->breakpoints()[0].line == 8 && bench_.currentSession().breakpoints["lines"].size() == 1);
 
             check("The top bar has Debug", !document_->GetElementById("debug-button")->IsClassSet("cm-hidden"));
             bench_.commands().run("debug.debug");
@@ -1350,7 +1350,7 @@ public:
             waitFor([&] { return rowOf("x").has_value(); }, 10000);
             check("What was open stays open from stop to stop", rowOf("x").has_value());
 
-            bench_.debugView().showConsole(true);
+            bench_.debugView().showPane(cm::DebugView::Pane::Console);
             const std::size_t consoleBefore = debugs.console().size();
             debugs.evaluate("print p.x + p.y");
             waitFor([&] { return debugs.console().find(" = 7\n", consoleBefore) != std::string::npos; }, 10000);
@@ -1358,7 +1358,7 @@ public:
                   debugs.console().find(" = 7\n", consoleBefore) != std::string::npos);
             if (debugs.console().find(" = 7\n", consoleBefore) == std::string::npos)
                 std::printf("       %s\n", debugs.console().substr(consoleBefore).c_str());
-            bench_.debugView().showConsole(false);
+            bench_.debugView().showPane(cm::DebugView::Pane::Debugger);
 
             const int sessions = debugs.sessions();
             bench_.commands().run("debug.resume");
@@ -1390,6 +1390,141 @@ public:
             frames(1);
             check("Stop ends the session", debugs.sessions() > before && debugs.state() == cm::Debugs::State::Exited &&
                                                !debugs.busy());
+
+            // Phase 5, part 2: more breakpoints
+            auto& breakpoints = bench_.breakpoints();
+            bench_.commands().run("debug.removeAllBreakpoints");
+            frames(1);
+            check("Remove All Breakpoints empties the gutter", !breakpoints.any() && tab->editor->breakpoints().empty());
+            writeFile(mainFile, "#include <cstdio>\n"
+                                "#include <stdexcept>\n"
+                                "struct Point { int x; int y; };\n"
+                                "int area(const Point& p) {\n"
+                                "    int a = p.x * p.y;\n"
+                                "    return a;\n"
+                                "}\n"
+                                "void check(int i) {\n"
+                                "    if (i == 3) throw std::runtime_error(\"three\");\n"
+                                "}\n"
+                                "int main() {\n"
+                                "    int total = 0;\n"
+                                "    for (int i = 0; i < 5; ++i) {\n"
+                                "        Point p{i, 2};\n"
+                                "        total += area(p);\n"
+                                "    }\n"
+                                "    try { for (int i = 0; i < 5; ++i) check(i); } catch (...) {}\n"
+                                "    std::printf(\"total %d\\n\", total);\n"
+                                "    return 0;\n"
+                                "}\n");
+            tab = bench_.editors().find(mainFile);
+            waitFor([&] { return tab && tab->editor->buffer().lineCount() >= 20; }, 10000);
+            // A breakpoint dialog's fields, and its last action (Add or Save)
+            auto breakpointDialog = [&]() -> std::pair<Rml::Element*, Rml::Element*> {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                    Rml::ElementList found;
+                    doc->GetElementsByClassName(found, "cm-breakpoint-fields");
+                    Rml::Element* actions = doc->GetElementById("tm-dialog-actions");
+                    if (!found.empty() && actions && actions->GetNumChildren() > 0)
+                        return {found.front(), actions->GetChild(actions->GetNumChildren() - 1)};
+                }
+                return {nullptr, nullptr};
+            };
+            // A condition and a hit count on the loop's line: the second time i >= 1, so when i is 2
+            tab->editor->setCaret(tab->editor->buffer().lineStart(14));
+            bench_.commands().run("debug.editBreakpoint");
+            frames(2);
+            auto [fields, save] = breakpointDialog();
+            if (fields && save && fields->GetNumChildren() >= 4) {
+                tmui::TextField(fields->GetChild(1)).setValue("i >= 1");
+                tmui::TextField(fields->GetChild(2)).setValue("2");
+                frames(1);
+                snap("breakpoint-dialog.png");
+                click(save);
+                frames(1);
+            }
+            const cm::LineBreakpoint* conditional = breakpoints.find(mainFile, 14);
+            check("Edit Breakpoint adds one with a condition and a hit count, marked in the gutter",
+                  conditional && conditional->condition == "i >= 1" && conditional->hitCondition == "2" &&
+                      tab->editor->breakpoints().size() == 1 && tab->editor->breakpoints()[0].conditional &&
+                      bench_.currentSession().breakpoints["lines"][0].value("condition", "") == "i >= 1");
+            // A logpoint in area()
+            tab->editor->setCaret(tab->editor->buffer().lineStart(4));
+            bench_.commands().run("debug.editBreakpoint");
+            frames(2);
+            std::tie(fields, save) = breakpointDialog();
+            if (fields && save && fields->GetNumChildren() >= 4) {
+                tmui::TextField(fields->GetChild(3)).setValue("area of {p.x}");
+                click(save);
+                frames(1);
+            }
+            check("A log message makes a logpoint, a diamond in the gutter",
+                  breakpoints.find(mainFile, 4) && breakpoints.find(mainFile, 4)->logpoint() &&
+                      tab->editor->breakpoints().size() == 2 && tab->editor->breakpoints()[0].log);
+            // A function breakpoint on check(), when i is 1
+            bench_.debugView().onAddFunctionBreakpoint();
+            frames(2);
+            std::tie(fields, save) = breakpointDialog();
+            if (fields && save && fields->GetNumChildren() >= 4) {
+                tmui::TextField(fields->GetChild(0)).setValue("check");
+                tmui::TextField(fields->GetChild(2)).setValue("i == 1");
+                click(save);
+                frames(1);
+            }
+            check("Add Function Breakpoint adds one, and shows the list",
+                  breakpoints.functions().size() == 1 && breakpoints.functions()[0].name == "check" &&
+                      breakpoints.functions()[0].condition == "i == 1" && tools.visible("debug") &&
+                      bench_.debugView().pane() == cm::DebugView::Pane::Breakpoints);
+            // C++ exceptions when thrown; a breakpoint on printf(), turned off
+            bench_.debugView().onBreakpointEnable("Xthrown", true);
+            tab->editor->setCaret(tab->editor->buffer().lineStart(17));
+            bench_.commands().run("debug.toggleBreakpoint");
+            bench_.commands().run("debug.toggleBreakpointEnabled");
+            frames(2);
+            check("The list has each breakpoint, and the exceptions; one can be turned off",
+                  breakpoints.exceptionsThrown() && breakpoints.find(mainFile, 17) && !breakpoints.find(mainFile, 17)->enabled &&
+                      !tab->editor->breakpoints().back().enabled && bench_.debugView().breakpointRows() == 6 &&
+                      bench_.currentSession().breakpoints["exceptions"].value("thrown", false));
+            snap("breakpoints.png");
+
+            bench_.commands().run("debug.debug");
+            auto localValue = [&](const std::string& name) {
+                for (const cm::Debugs::Row& row : debugs.rows())
+                    if (row.variable.name == name && row.depth == 1)
+                        return row.variable.value;
+                return std::string();
+            };
+            waitFor([&] { return debugs.paused() && debugs.frame() >= 0 && !localValue("i").empty(); }, 120000);
+            check("A conditional breakpoint stops at its hit: i is 2, after two logpoint lines",
+                  debugs.paused() && debugs.location().second == 15 && localValue("i") == "2" &&
+                      debugs.console().find("area of 1\n") != std::string::npos &&
+                      debugs.console().find("area of 2\n") == std::string::npos);
+            if (localValue("i") != "2")
+                std::printf("       %s\n", debugs.console().c_str());
+            // Removed while paused: the loop doesn't stop again
+            bench_.debugView().onBreakpointRemove(cm::DebugView::lineKey(mainFile, 14));
+            frames(1);
+            int stops5 = debugs.stops();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.stops() > stops5 && debugs.paused() && debugs.frame() >= 0; }, 20000);
+            check("A function breakpoint stops in check() when i is 1",
+                  debugs.stopReason() == "function breakpoint" && !debugs.frames().empty() &&
+                      debugs.frames()[0].name.rfind("check", 0) == 0 && debugs.location().second == 9);
+            stops5 = debugs.stops();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.stops() > stops5 && debugs.paused() && debugs.frame() >= 0; }, 20000);
+            check("A thrown exception stops the program, shown where it was thrown",
+                  debugs.stopReason() == "exception" && debugs.location().first == mainFile && debugs.location().second == 9);
+            const int sessions5 = debugs.sessions();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.sessions() > sessions5; }, 20000);
+            check("A breakpoint turned off doesn't stop; the logpoint logged each time",
+                  debugs.state() == cm::Debugs::State::Exited && debugs.console().find("total 20") != std::string::npos &&
+                      debugs.console().find("area of 4\n") != std::string::npos);
+
+            bench_.debugView().onBreakpointEnable("Xthrown", false);
+            bench_.commands().run("debug.removeAllBreakpoints");
+            bench_.debugView().showPane(cm::DebugView::Pane::Debugger);
             tools.hide("debug");
             frames(1);
         }

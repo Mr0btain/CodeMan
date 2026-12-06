@@ -179,6 +179,8 @@ void Debugs::launch()
     children_.clear();
     loading_.clear();
     breakpointIds_.clear();
+    functionIds_.clear();
+    exceptionIds_.clear();
     configured_ = false;
     capabilities_ = Json::object();
 
@@ -242,11 +244,28 @@ void Debugs::configure()
     configured_ = true;
     for (const fs::path& file : breakpoints_.files())
         sendBreakpoints(file);
+    if (!breakpoints_.functions().empty())
+        sendFunctionBreakpoints();
     if (capabilities_.contains("exceptionBreakpointFilters"))
-        client_->request("setExceptionBreakpoints", {{"filters", Json::array()}});
+        sendExceptionBreakpoints();
     if (capabilities_.value("supportsConfigurationDoneRequest", false))
         client_->request("configurationDone", Json::object());
 }
+
+namespace {
+
+/** Each breakpoint's verified and message, from a setBreakpoints-like answer */
+std::vector<std::pair<bool, std::string>> verifiedOf(const Json& list)
+{
+    std::vector<std::pair<bool, std::string>> out;
+    if (!list.is_array())
+        return out;
+    for (const Json& b : list)
+        out.emplace_back(b.value("verified", false), text(b, "message"));
+    return out;
+}
+
+} // namespace
 
 void Debugs::sendBreakpoints(const fs::path& file)
 {
@@ -256,30 +275,91 @@ void Debugs::sendBreakpoints(const fs::path& file)
     std::vector<int> lines;
     for (const LineBreakpoint* b : breakpoints_.in(file))
         if (b->enabled) {
-            list.push_back({{"line", b->line + 1}});
+            list.push_back(breakpointArguments(*b, adapter_.kind));
             lines.push_back(b->line);
         }
     client_->request("setBreakpoints",
                      {{"source", {{"path", file.string()}, {"name", file.filename().string()}}}, {"breakpoints", list}},
                      then([this, file, lines](const Json& body) {
-                         std::vector<std::pair<bool, std::string>> results;
                          const Json list = body.value("breakpoints", Json::array());
-                         for (std::size_t i = 0; i < list.size() && list.is_array(); ++i) {
-                             const Json& b = list[i];
-                             results.emplace_back(b.value("verified", false), text(b, "message"));
-                             if (b.contains("id") && i < lines.size())
-                                 breakpointIds_[number(b, "id")] = {file, lines[i]};
-                         }
-                         breakpoints_.setVerified(file, results);
+                         for (std::size_t i = 0; i < list.size() && list.is_array() && i < lines.size(); ++i)
+                             if (list[i].contains("id"))
+                                 breakpointIds_[number(list[i], "id")] = {file, lines[i]};
+                         breakpoints_.setVerified(file, verifiedOf(list));
                          if (onBreakpoints)
                              onBreakpoints();
-                     }));
+                     }),
+                     orElse([this](const std::string& why) { line("Couldn't set breakpoints: " + why, "error"); }));
+}
+
+void Debugs::sendFunctionBreakpoints()
+{
+    if (!client_)
+        return;
+    if (!capabilities_.value("supportsFunctionBreakpoints", false)) {
+        if (!breakpoints_.functions().empty())
+            line(adapter_.id + " can't stop at functions by name: the function breakpoints are left out.", "error");
+        return;
+    }
+    Json list = Json::array();
+    std::vector<std::string> names;
+    for (const FunctionBreakpoint& b : breakpoints_.functions())
+        if (b.enabled) {
+            list.push_back(breakpointArguments(b, adapter_.kind));
+            names.push_back(b.name);
+        }
+    client_->request("setFunctionBreakpoints", {{"breakpoints", list}}, then([this, names](const Json& body) {
+                         const Json list = body.value("breakpoints", Json::array());
+                         functionIds_.clear();
+                         for (std::size_t i = 0; i < list.size() && list.is_array() && i < names.size(); ++i)
+                             if (list[i].contains("id"))
+                                 functionIds_[number(list[i], "id")] = names[i];
+                         breakpoints_.setFunctionsVerified(verifiedOf(list));
+                         if (onBreakpoints)
+                             onBreakpoints();
+                     }),
+                     orElse([this](const std::string& why) { line("Couldn't set function breakpoints: " + why, "error"); }));
+}
+
+void Debugs::sendExceptionBreakpoints()
+{
+    if (!client_)
+        return;
+    const Json available = capabilities_.value("exceptionBreakpointFilters", Json::array());
+    const std::vector<std::string> filters =
+        exceptionFilters(available, breakpoints_.exceptionsThrown(), breakpoints_.exceptionsCaught());
+    if (filters.empty() && (breakpoints_.exceptionsThrown() || breakpoints_.exceptionsCaught()))
+        line(adapter_.id + " can't stop at C++ exceptions.", "error");
+    client_->request("setExceptionBreakpoints", {{"filters", filters}}, then([this](const Json& body) {
+                         exceptionIds_.clear();
+                         for (const Json& b : body.value("breakpoints", Json::array()))
+                             if (b.contains("id"))
+                                 exceptionIds_.insert(number(b, "id"));
+                     }),
+                     orElse([this](const std::string& why) { line("Couldn't set exception breakpoints: " + why, "error"); }));
+}
+
+bool Debugs::configured() const
+{
+    return client_ && configured_ && client_->running();
 }
 
 void Debugs::breakpointsChanged(const fs::path& file)
 {
-    if (client_ && configured_ && client_->running())
+    if (configured())
         sendBreakpoints(file);
+}
+
+void Debugs::functionBreakpointsChanged()
+{
+    if (configured())
+        sendFunctionBreakpoints();
+}
+
+void Debugs::exceptionBreakpointsChanged()
+{
+    if (configured() && capabilities_.contains("exceptionBreakpointFilters"))
+        sendExceptionBreakpoints();
 }
 
 void Debugs::event(const std::string& name, const Json& body)
@@ -291,6 +371,14 @@ void Debugs::event(const std::string& name, const Json& body)
         if (thread == 0 && !threads_.empty())
             thread = threads_.front().id;
         std::string reason = text(body, "reason");
+        // gdb says "breakpoint" for all of them: which one was hit tells
+        for (const Json& id : body.value("hitBreakpointIds", Json::array()))
+            if (id.is_number_integer()) {
+                if (exceptionIds_.count(id.get<int>()))
+                    reason = "exception";
+                else if (functionIds_.count(id.get<int>()) && reason == "breakpoint")
+                    reason = "function breakpoint";
+            }
         if (reason == "exception" && !text(body, "text").empty())
             line("Exception: " + text(body, "text"), "error");
         stopped(thread, reason);
@@ -313,14 +401,13 @@ void Debugs::event(const std::string& name, const Json& body)
         }
     } else if (name == "breakpoint") {
         const Json b = body.value("breakpoint", Json::object());
-        const auto it = breakpointIds_.find(number(b, "id", -1));
-        if (it == breakpointIds_.end())
+        const int id = number(b, "id", -1);
+        if (const auto it = breakpointIds_.find(id); it != breakpointIds_.end())
+            breakpoints_.setVerified(it->second.first, it->second.second, b.value("verified", false), text(b, "message"));
+        else if (const auto f = functionIds_.find(id); f != functionIds_.end())
+            breakpoints_.setFunctionVerified(f->second, b.value("verified", false), text(b, "message"));
+        else
             return;
-        for (const LineBreakpoint* bp : breakpoints_.in(it->second.first))
-            if (bp->line == it->second.second) {
-                const_cast<LineBreakpoint*>(bp)->verified = b.value("verified", false);
-                const_cast<LineBreakpoint*>(bp)->message = text(b, "message");
-            }
         if (onBreakpoints)
             onBreakpoints();
     } else if (name == "exited") {
@@ -336,6 +423,21 @@ void Debugs::output(const std::string& chunk, const std::string& category)
     if (category == "telemetry")
         return;
     const std::string tone = category == "stderr" ? "error" : (category == "console" || category == "important") ? "note" : "";
+    if (tone == "note") {
+        // The debugger's own messages are whole: a logpoint's comes without a line break
+        std::string whole = chunk;
+        if (!whole.empty() && whole.back() != '\n')
+            whole += '\n';
+        for (std::size_t start = 0; start < whole.size();) {
+            const std::size_t end = whole.find('\n', start);
+            std::string text = whole.substr(start, end - start);
+            if (!text.empty() && text.back() == '\r')
+                text.pop_back();
+            line(text, tone);
+            start = end + 1;
+        }
+        return;
+    }
     partial_ += chunk;
     std::size_t newline;
     while ((newline = partial_.find('\n')) != std::string::npos) {
@@ -635,6 +737,8 @@ void Debugs::ended(const std::string& why)
     children_.clear();
     loading_.clear();
     breakpointIds_.clear();
+    functionIds_.clear();
+    exceptionIds_.clear();
     breakpoints_.clearVerified();
     ++sessions_;
     if (!why.empty())

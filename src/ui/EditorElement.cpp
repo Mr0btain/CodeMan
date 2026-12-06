@@ -1193,6 +1193,12 @@ void EditorElement::onMouse(Rml::Event& event)
     }
     case Rml::EventId::Mousedown: {
         const int button = event.GetParameter<int>("button", 0);
+        if (button == 1 && gutterContextHandler_ && areaAt(local) == areaGutter && local.x < textLeft() - 2.f * cellWidth_) {
+            // A right click on a line number: its breakpoint's details
+            if (gutterContextHandler_(lineOfRow(visualAt(local).row)))
+                event.StopPropagation();
+            return;
+        }
         if (button != 0)
             return;
         Focus(true);
@@ -1856,15 +1862,42 @@ void EditorElement::OnRender()
             for (int i = 0; i < segments; ++i)
                 marks.indices.insert(marks.indices.end(), {base, base + 1 + i, base + 2 + i});
         };
+        auto diamond = [&](float x, float y, float r, Paint paint) {
+            const int base = int(marks.vertices.size());
+            for (const Rml::Vector2f p : {Rml::Vector2f{x, y - r}, Rml::Vector2f{x + r, y}, Rml::Vector2f{x, y + r},
+                                          Rml::Vector2f{x - r, y}})
+                marks.vertices.push_back(Rml::Vertex{p, paint, {0, 0}});
+            marks.indices.insert(marks.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        };
+        auto bar = [&](float x, float y, float halfWidth, float halfHeight, Paint paint) {
+            const int base = int(marks.vertices.size());
+            for (const Rml::Vector2f p : {Rml::Vector2f{x - halfWidth, y - halfHeight}, Rml::Vector2f{x + halfWidth, y - halfHeight},
+                                          Rml::Vector2f{x + halfWidth, y + halfHeight}, Rml::Vector2f{x - halfWidth, y + halfHeight}})
+                marks.vertices.push_back(Rml::Vertex{p, paint, {0, 0}});
+            marks.indices.insert(marks.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        };
         const Paint background = premultiplied(colors_.surface);
         for (const GutterBreakpoint& bp : breakpoints_) {
             if (bp.line < first || bp.line > last || lineHidden(bp.line))
                 continue;
             const float cy = lineY(bp.line) + lineHeight_ / 2;
-            const Paint red = premultiplied(colors_.danger.color, bp.enabled ? 1.f : 0.45f);
-            disc(cx, cy, radius, red);
-            if (bp.unverified)
-                disc(cx, cy, radius - std::max(1.5f, std::round(radius * 0.35f)), background);
+            // Turned off: grey; a logpoint: a diamond; hollow when the debugger couldn't place it
+            const Paint paint = bp.enabled ? premultiplied(colors_.danger.color) : premultiplied(colors_.textFaint);
+            const float inner = radius - std::max(1.5f, std::round(radius * 0.35f));
+            if (bp.log) {
+                const float r = std::round(radius * 1.2f);
+                diamond(cx, cy, r, paint);
+                if (bp.unverified)
+                    diamond(cx, cy, r - std::max(2.f, std::round(r * 0.4f)), background);
+            } else {
+                disc(cx, cy, radius, paint);
+                if (bp.unverified)
+                    disc(cx, cy, inner, background);
+            }
+            if (bp.conditional && !bp.unverified) {
+                // A bar across it, as an "if"
+                bar(cx, cy, std::round(radius * 0.55f), std::max(1.f, std::round(radius * 0.16f)), background);
+            }
         }
         if (executionLine_ >= first && executionLine_ <= last && !lineHidden(executionLine_)) {
             // An arrow pointing right: a bar and a head

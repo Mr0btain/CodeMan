@@ -62,7 +62,7 @@ struct Session {
     // Run configurations, and the one chosen
     nlohmann::json runConfigurations;
     std::string runConfiguration;
-    // Line breakpoints (Breakpoints::toJson)
+    // Line, function and exception breakpoints (Breakpoints::toJson)
     nlohmann::json breakpoints;
 
     nlohmann::json toJson() const;

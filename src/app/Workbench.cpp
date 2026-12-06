@@ -59,10 +59,20 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
                "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "debug.debug", "run.stop", "run.editConfigurations", "build.chooseTarget", "debug.resume",
              "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.toggleBreakpoint",
-             "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
+             "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
+             "debug.viewBreakpoints", "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
              "view.toggleDebug", "view.toggleTests"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
+
+/** [text] without the spaces around it */
+std::string trim(const std::string& text)
+{
+    const std::size_t from = text.find_first_not_of(" \t\r\n");
+    if (from == std::string::npos)
+        return {};
+    return text.substr(from, text.find_last_not_of(" \t\r\n") - from + 1);
+}
 
 Rml::Element* addDiv(Rml::Element* parent, const char* classes)
 {
@@ -134,6 +144,16 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         // A click on a line number toggles a breakpoint there
         tab.editor->onGutterClick([this, t = &tab](std::size_t line) {
             toggleBreakpoint(t->path, line);
+            return true;
+        });
+        // A right click, its details: a condition, a hit count, a log message
+        tab.editor->onGutterContextClick([this, t = &tab](std::size_t line) {
+            const fs::path file = t->path;
+            // After this event: the dialog takes the focus
+            app_.post([this, file, line, alive = std::weak_ptr<char>(alive_)] {
+                if (!alive.expired())
+                    editBreakpoint(file, line);
+            });
             return true;
         });
         showBreakpoints(tab.path);
@@ -216,6 +236,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     debugs_->onBreakpoints = [this] { showBreakpoints(); };
     debugView_->onFrame = [this](int index) { debugs_->selectFrame(index); };
     debugView_->onToggle = [this](const std::string& path) { debugs_->toggle(path); };
+    debugView_->onBreakpointOpen = [this](const std::string& key) { openBreakpoint(key); };
+    debugView_->onBreakpointEdit = [this](const std::string& key) { editBreakpoint(key); };
+    debugView_->onBreakpointEnable = [this](const std::string& key, bool enabled) { enableBreakpoint(key, enabled); };
+    debugView_->onBreakpointRemove = [this](const std::string& key) { removeBreakpoint(key); };
+    debugView_->onAddFunctionBreakpoint = [this] { editFunctionBreakpoint({}); };
+    debugView_->onRemoveAllBreakpoints = [this] { removeAllBreakpoints(); };
     debugView_->console().onInput = [this](const std::string& text) { debugs_->evaluate(text); };
     testsView_->onRun = [this](const std::vector<std::string>&) { startTests(testsView_->selectedNames(*tests_)); };
     testsView_->onOpen = [this](const BuildProblem& problem) { openProblem(problem); };
@@ -620,16 +646,33 @@ void Workbench::addCommands()
                            toggleBreakpoint(tab->path, tab->editor->caretLine());
                    },
                    haveEditor});
-    commands_.add({"debug.removeAllBreakpoints", "Remove All Breakpoints", "Run",
+    commands_.add({"debug.editBreakpoint", "Edit Breakpoint\u2026", "Run",
                    [this] {
-                       const std::vector<fs::path> files = breakpoints_.files();
-                       breakpoints_.clear();
-                       for (const fs::path& file : files)
-                           debugs_->breakpointsChanged(file);
-                       showBreakpoints();
-                       saveSessionNow();
+                       if (EditorTab* tab = editors_->active())
+                           editBreakpoint(tab->path, tab->editor->caretLine());
                    },
-                   [this] { return !breakpoints_.all().empty(); }});
+                   haveEditor});
+    commands_.add({"debug.toggleBreakpointEnabled", "Enable or Disable Breakpoint", "Run",
+                   [this] {
+                       if (EditorTab* tab = editors_->active())
+                           if (const LineBreakpoint* b = breakpoints_.find(tab->path, int(tab->editor->caretLine())))
+                               enableBreakpoint(DebugView::lineKey(b->file, b->line), !b->enabled);
+                   },
+                   [this] {
+                       const EditorTab* tab = editors_->active();
+                       return tab && breakpoints_.find(tab->path, int(tab->editor->caretLine()));
+                   }});
+    commands_.add({"debug.addFunctionBreakpoint", "Add Function Breakpoint\u2026", "Run", [this] { editFunctionBreakpoint({}); },
+                   [this] { return hasProject(); }});
+    commands_.add({"debug.viewBreakpoints", "View Breakpoints", "Run",
+                   [this] {
+                       debugView_->showPane(DebugView::Pane::Breakpoints);
+                       showDebug();
+                       tools_->activate("debug");
+                   },
+                   [this] { return hasProject(); }});
+    commands_.add({"debug.removeAllBreakpoints", "Remove All Breakpoints", "Run", [this] { removeAllBreakpoints(); },
+                   [this] { return breakpoints_.any(); }});
     commands_.add({"view.toggleDebug", "Debug", "View", [this] { tools_->activate("debug"); }, canBuild,
                    "codeman://icons/debug.svg"});
     commands_.add({"test.runAll", "Run All Tests", "Run", [this] { startTests({}); }, canBuild, "codeman://icons/test.svg"});
@@ -1501,7 +1544,7 @@ void Workbench::startDebug()
     const bool preferLldb = toolchain && toolchain->kind == Toolchain::Kind::Clang;
 #endif
     // A session opens on the frames and variables; the build's output is in the Build window
-    debugView_->showConsole(false);
+    debugView_->showPane(DebugView::Pane::Debugger);
     if (debugs_->debug(*config, root_, preferLldb))
         tools_->show("debug", false);
 }
@@ -1525,9 +1568,230 @@ void Workbench::showBreakpoints(const fs::path& file)
                 continue;
             std::vector<EditorElement::GutterBreakpoint> marks;
             for (const LineBreakpoint* b : breakpoints_.in(tab->path))
-                marks.push_back({.line = std::size_t(b->line), .enabled = b->enabled, .unverified = session && !b->verified});
+                marks.push_back({.line = std::size_t(b->line),
+                                 .enabled = b->enabled,
+                                 .unverified = session && b->enabled && !b->verified,
+                                 .conditional = b->conditional(),
+                                 .log = b->logpoint()});
             tab->editor->setBreakpoints(std::move(marks));
         }
+    // The Debug window lists them
+    if (debugView_)
+        showDebug();
+}
+
+void Workbench::breakpointsEdited(const fs::path& file)
+{
+    showBreakpoints(file);
+    if (!file.empty())
+        debugs_->breakpointsChanged(file);
+    saveSessionNow();
+}
+
+void Workbench::functionBreakpointsEdited()
+{
+    debugs_->functionBreakpointsChanged();
+    showDebug();
+    saveSessionNow();
+}
+
+namespace {
+
+/** A line breakpoint's key ("L12:/p/a.cpp"): its file and line, or line -1 */
+std::pair<fs::path, int> lineOfKey(const std::string& key)
+{
+    const std::size_t colon = key.find(':');
+    if (key.size() < 3 || key[0] != 'L' || colon == std::string::npos)
+        return {{}, -1};
+    try {
+        return {fs::path(key.substr(colon + 1)), std::stoi(key.substr(1, colon - 1))};
+    } catch (const std::exception&) {
+        return {{}, -1};
+    }
+}
+
+} // namespace
+
+void Workbench::openBreakpoint(const std::string& key)
+{
+    const auto [file, line] = lineOfKey(key);
+    if (line >= 0)
+        goTo(file, {line, 0}, true);
+}
+
+void Workbench::enableBreakpoint(const std::string& key, bool enabled)
+{
+    if (key == "Xthrown" || key == "Xcaught") {
+        breakpoints_.setExceptions(key == "Xthrown" ? enabled : breakpoints_.exceptionsThrown(),
+                                   key == "Xcaught" ? enabled : breakpoints_.exceptionsCaught());
+        debugs_->exceptionBreakpointsChanged();
+        showDebug();
+        saveSessionNow();
+    } else if (!key.empty() && key[0] == 'F') {
+        if (breakpoints_.setFunctionEnabled(key.substr(1), enabled))
+            functionBreakpointsEdited();
+    } else if (const auto [file, line] = lineOfKey(key); line >= 0 && breakpoints_.setEnabled(file, line, enabled)) {
+        breakpointsEdited(file);
+    }
+}
+
+void Workbench::editBreakpoint(const std::string& key)
+{
+    if (!key.empty() && key[0] == 'F')
+        editFunctionBreakpoint(key.substr(1));
+    else if (const auto [file, line] = lineOfKey(key); line >= 0)
+        editBreakpoint(file, std::size_t(line));
+}
+
+void Workbench::removeBreakpoint(const std::string& key)
+{
+    if (!key.empty() && key[0] == 'F') {
+        breakpoints_.removeFunction(key.substr(1));
+        functionBreakpointsEdited();
+    } else if (const auto [file, line] = lineOfKey(key); line >= 0) {
+        breakpoints_.remove(file, line);
+        breakpointsEdited(file);
+    }
+}
+
+void Workbench::removeAllBreakpoints()
+{
+    const std::vector<fs::path> files = breakpoints_.files();
+    const bool functions = !breakpoints_.functions().empty();
+    breakpoints_.clear();
+    for (const fs::path& file : files)
+        debugs_->breakpointsChanged(file);
+    if (functions)
+        debugs_->functionBreakpointsChanged();
+    showBreakpoints();
+    saveSessionNow();
+}
+
+void Workbench::editBreakpoint(const fs::path& file, std::size_t line)
+{
+    if (file.empty())
+        return;
+    const LineBreakpoint* found = breakpoints_.find(file, int(line));
+    const LineBreakpoint was = found ? *found : LineBreakpoint{.file = file, .line = int(line)};
+    struct Form {
+        tmui::Checkbox enabled;
+        tmui::TextField condition, hitCondition, logMessage;
+    };
+    auto form = std::make_shared<Form>();
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(), {.title = (found ? "Breakpoint on " : "Add a Breakpoint on ") + file.filename().string() + ":" +
+                                  std::to_string(line + 1),
+                         .description = "Leave a field empty for a plain breakpoint.",
+                         .maxWidth = 520.f,
+                         .dismissOnOutsideClick = false});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* fields = addDiv(content, "cm-run-config-fields cm-breakpoint-fields");
+    form->enabled = tmui::Checkbox(fields, "Enabled", was.enabled);
+    form->condition = tmui::TextField(fields, {.label = "Condition",
+                                               .placeholder = "i == 3",
+                                               .supportingText = "Stops only when this is true, in the program's language",
+                                               .value = was.condition});
+    form->hitCondition = tmui::TextField(fields, {.label = "Hit count",
+                                                  .placeholder = "1",
+                                                  .supportingText = "Stops at this hit and after: 3 lets two go by",
+                                                  .value = was.hitCondition});
+    form->logMessage = tmui::TextField(fields, {.label = "Log message",
+                                                .placeholder = "i is {i}",
+                                                .supportingText = "Logs this to the console instead of stopping; {expressions} "
+                                                                  "are replaced by their values",
+                                                .value = was.logMessage});
+    if (found)
+        dialog.addAction("Remove", {.variant = tmui::Variant::Ghost}, [this, file, line, dialog]() mutable {
+            dialog.close();
+            breakpoints_.remove(file, int(line));
+            breakpointsEdited(file);
+        });
+    dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog]() mutable { dialog.close(); });
+    dialog.addAction(found ? "Save" : "Add", {.variant = tmui::Variant::Primary}, [this, form, was, dialog]() mutable {
+        LineBreakpoint b = was;
+        b.enabled = form->enabled.checked();
+        b.condition = trim(form->condition.value());
+        b.hitCondition = trim(form->hitCondition.value());
+        b.logMessage = trim(form->logMessage.value());
+        if (!b.hitCondition.empty() && !validHitCondition(b.hitCondition)) {
+            form->hitCondition.setError("A number from 1");
+            return;
+        }
+        dialog.close();
+        breakpoints_.add(b);
+        breakpointsEdited(b.file);
+    });
+    form->condition.focus();
+}
+
+void Workbench::editFunctionBreakpoint(const std::string& name)
+{
+    const FunctionBreakpoint* found = name.empty() ? nullptr : breakpoints_.findFunction(name);
+    const FunctionBreakpoint was = found ? *found : FunctionBreakpoint{};
+    struct Form {
+        tmui::TextField name, condition, hitCondition;
+        tmui::Checkbox enabled;
+    };
+    auto form = std::make_shared<Form>();
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(), {.title = found ? "Function Breakpoint" : "Add a Function Breakpoint",
+                         .description = "Stops in every function of this name (each overload), wherever it is, even "
+                                        "in code without its source.",
+                         .maxWidth = 520.f,
+                         .dismissOnOutsideClick = false});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* fields = addDiv(content, "cm-run-config-fields cm-breakpoint-fields");
+    form->name = tmui::TextField(fields, {.label = "Function",
+                                          .placeholder = "area, or Shape::area",
+                                          .value = was.name});
+    form->enabled = tmui::Checkbox(fields, "Enabled", was.enabled);
+    form->condition = tmui::TextField(fields, {.label = "Condition",
+                                               .placeholder = "n > 3",
+                                               .supportingText = "Stops only when this is true",
+                                               .value = was.condition});
+    form->hitCondition = tmui::TextField(fields, {.label = "Hit count",
+                                                  .placeholder = "1",
+                                                  .supportingText = "Stops at this hit and after",
+                                                  .value = was.hitCondition});
+    if (found)
+        dialog.addAction("Remove", {.variant = tmui::Variant::Ghost}, [this, name, dialog]() mutable {
+            dialog.close();
+            breakpoints_.removeFunction(name);
+            functionBreakpointsEdited();
+        });
+    dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog]() mutable { dialog.close(); });
+    dialog.addAction(found ? "Save" : "Add", {.variant = tmui::Variant::Primary}, [this, form, name, dialog]() mutable {
+        FunctionBreakpoint b;
+        b.name = trim(form->name.value());
+        b.enabled = form->enabled.checked();
+        b.condition = trim(form->condition.value());
+        b.hitCondition = trim(form->hitCondition.value());
+        if (b.name.empty()) {
+            form->name.setError("Name a function");
+            return;
+        }
+        if (b.name != name && breakpoints_.findFunction(b.name)) {
+            form->name.setError("There's one on this function already");
+            return;
+        }
+        if (!b.hitCondition.empty() && !validHitCondition(b.hitCondition)) {
+            form->hitCondition.setError("A number from 1");
+            return;
+        }
+        dialog.close();
+        if (!name.empty() && name != b.name)
+            breakpoints_.removeFunction(name);
+        breakpoints_.addFunction(b);
+        functionBreakpointsEdited();
+        // It shows in the Debug window's list
+        debugView_->showPane(DebugView::Pane::Breakpoints);
+        tools_->show("debug", false);
+    });
+    (found ? form->condition : form->name).focus();
 }
 
 void Workbench::showExecutionPoint()
@@ -2415,9 +2679,12 @@ void Workbench::addToolWindows()
                              {"codeman://icons/step-into.svg", "Step Into", [this] { commands_.run("debug.stepInto"); }},
                              {"codeman://icons/step-out.svg", "Step Out", [this] { commands_.run("debug.stepOut"); }},
                              {"codeman://icons/stop.svg", "Stop", [this] { debugs_->stop(); }}},
-                 .views = {"Debugger", "Console"},
-                 .view = [this] { return debugView_ && debugView_->consoleShown() ? std::string("Console") : std::string("Debugger"); },
-                 .setView = [this](const std::string& view) { debugView_->showConsole(view == "Console"); },
+                 .views = DebugView::paneNames(),
+                 .view = [this] { return debugView_ ? debugView_->paneName() : std::string("Debugger"); },
+                 .setView = [this](const std::string& view) {
+                     debugView_->showPane(view);
+                     showDebug();
+                 },
                  .restore = false});
     tools_->add({.id = "tests",
                  .title = "Tests",
