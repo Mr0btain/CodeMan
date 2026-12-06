@@ -22,6 +22,7 @@ add_library(codeman-core STATIC
     project/CTest.cpp
     project/RunConfigs.cpp
     project/Toolchains.cpp
+    project/Make.cpp
     project/FileTree.cpp
     project/FindInFiles.cpp
     project/GitIgnore.cpp

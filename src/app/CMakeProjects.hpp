@@ -12,6 +12,15 @@
 //
 // Configuring runs the project's own CMake code, which can run any command. So nothing runs until the project is
 // trusted: CodeMan asks once, and Reload counts as yes. Trust is kept in CodeMan's data folder, never the project's.
+//
+// Projects without CMake (Phase 4, part 6):
+//
+// - A Makefile project (a Makefile, no CMakeLists.txt) has one profile, "Makefile", building in its root. Loading it
+//   (its "configure") runs make twice: its database for the targets, and a dry run for compile_commands.json, which
+//   goes in the project's session folder unless the project has its own. Make runs $(shell …) and $(MAKE) lines even
+//   then, so it waits for trust too.
+// - A folder with only a compile_commands.json (in it, or in one of its folders) points language servers at it.
+//   Nothing runs, so there's nothing to trust, build or run.
 
 #include "project/CMake.hpp"
 #include "project/Toolchains.hpp"
@@ -22,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -39,6 +49,8 @@ class Settings;
 class CMakeProjects {
 public:
     enum class State { None, Untrusted, Configuring, Ready, Failed };
+    /** What the open folder is: CMake and Makefile projects build; CompileCommands only has compile_commands.json */
+    enum class Kind { None, CMake, Makefile, CompileCommands };
 
     CMakeProjects(tmui::App& app, Settings& settings);
     ~CMakeProjects();
@@ -51,8 +63,16 @@ public:
     bool trusted() const { return trusted_; }
     /** Trusts the project and configures it */
     void trust();
-    bool active() const { return !root_.empty(); }
+    /** A project that builds: CMake or Makefile */
+    bool active() const { return kind_ == Kind::CMake || kind_ == Kind::Makefile; }
+    Kind kind() const { return kind_; }
+    /** "CMake" or "Makefile": the tool window's title, and what messages call the project */
+    std::string kindName() const { return kind_ == Kind::Makefile ? "Makefile" : "CMake"; }
+    /** How to trust the project, for messages that refuse to run its code */
+    std::string trustHint() const;
     const std::filesystem::path& root() const { return root_; }
+    /** The project's folder in CodeMan's data folder, where a Makefile project's compile_commands.json goes */
+    void setStateFolder(const std::filesystem::path& folder) { stateFolder_ = folder; }
 
     const std::vector<CMakeProfile>& profiles() const { return profiles_; }
     /** The chosen profile, or null without a CMake project */
@@ -69,6 +89,8 @@ public:
 
     /** The cmake program: cmake.path from the user's settings, or "cmake" */
     std::string program() const;
+    /** The make program: make.path from the user's settings, or make (mingw32-make when there's only that) */
+    std::string makeProgram() const;
 
     /** The toolchains on this system, found the first time they're asked for ([refresh]: again) */
     const std::vector<Toolchain>& toolchains(bool refresh = false);
@@ -100,6 +122,11 @@ public:
 
 private:
     void configure();
+    /** A Makefile project's configure: make's database and a dry run, on the worker */
+    void loadMakefile();
+    /** Where compile_commands.json is for a project without CMake; empty if there's none */
+    std::filesystem::path compileCommandsFolder() const;
+    void announceCompileCommands();
     void finish(int generation, int exitCode, CMakeModel model);
     void joinWorker();
     void recordTimes();
@@ -109,6 +136,10 @@ private:
     tmui::App& app_;
     Settings& settings_;
     std::filesystem::path root_;
+    Kind kind_ = Kind::None;
+    std::filesystem::path stateFolder_;
+    // The compile_commands.json folder last announced, for projects without CMake
+    std::filesystem::path announced_;
     std::vector<CMakeProfile> profiles_;
     std::string profileName_;
     bool trusted_ = false;
@@ -118,6 +149,8 @@ private:
     int runs_ = 0;
     // The worker running cmake; generation_ tells its posts apart from an earlier run's
     std::thread worker_;
+    // The worker's process: a Makefile project's worker starts two, so it's guarded
+    std::mutex processMutex_;
     std::shared_ptr<Process> process_;
     std::shared_ptr<std::atomic<bool>> cancel_;
     int generation_ = 0;

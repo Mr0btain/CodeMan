@@ -90,8 +90,7 @@ bool Runs::run(const std::string& name)
     }
     if (cmake_.state() == CMakeProjects::State::Untrusted) {
         if (onMessage)
-            onMessage("Running runs this project's code. Trust it first: Reload CMake Project, or Trust and Configure "
-                      "in the CMake window.");
+            onMessage("Running runs this project's code. " + cmake_.trustHint());
         return false;
     }
     runner_->stop();
@@ -143,7 +142,7 @@ void Runs::launch()
         changed();
     };
     if (!target || target->artifacts.empty())
-        return fail("There's no executable for " + (config ? config->target : current_) + ": reload the CMake project.");
+        return fail("There's no executable for " + (config ? config->target : current_) + ": reload the project.");
     // Its executable: a .pdb or import library may be listed beside it
     fs::path executable = target->artifacts.front();
     for (const fs::path& a : target->artifacts)

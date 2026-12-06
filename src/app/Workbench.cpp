@@ -56,7 +56,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
-               "cmake.reload", "cmake.stop", "cmake.toolchains", "view.toggleBuild"}},
+               "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "test.runAll", "test.rerunFailed",
              "test.refresh", "view.toggleRun", "view.toggleTests"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
@@ -187,7 +187,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     testsView_->onRun = [this](const std::vector<std::string>&) { startTests(testsView_->selectedNames(*tests_)); };
     testsView_->onOpen = [this](const BuildProblem& problem) { openProblem(problem); };
     cmake_->onChange = [this] {
-        cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted);
+        cmakeView_->showTrust(cmake_->state() == CMakeProjects::State::Untrusted,
+                              cmake_->kind() == CMakeProjects::Kind::Makefile);
         showCMakeProfiles();
         runs_->modelChanged();
         showBuildTarget();
@@ -522,8 +523,19 @@ void Workbench::addCommands()
                        cmake_->reload();
                        tools_->show("cmake", false);
                    },
-                   [this] { return hasProject() && cmake_->active(); }, "tm://icons/refresh-cw.svg"});
-    commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); }, [this] { return cmake_->busy(); }});
+                   [this] { return hasProject() && cmake_->kind() == CMakeProjects::Kind::CMake; },
+                   "tm://icons/refresh-cw.svg"});
+    commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); },
+                   [this] { return cmake_->busy() && cmake_->kind() == CMakeProjects::Kind::CMake; }});
+    commands_.add({"make.reload", "Reload Makefile Project", "Build",
+                   [this] {
+                       cmake_->reload();
+                       tools_->show("cmake", false);
+                   },
+                   [this] { return hasProject() && cmake_->kind() == CMakeProjects::Kind::Makefile; },
+                   "tm://icons/refresh-cw.svg"});
+    commands_.add({"make.stop", "Stop Loading Makefile", "Build", [this] { cmake_->stop(); },
+                   [this] { return cmake_->busy() && cmake_->kind() == CMakeProjects::Kind::Makefile; }});
     commands_.add({"cmake.toolchains", "Toolchains…", "Build", [this] { showToolchains(); }, {}});
     auto canBuild = [this] { return hasProject() && cmake_->active(); };
     commands_.add({"build.build", "Build", "Build", [this] { startBuild(BuildAction::Build); }, canBuild,
@@ -1029,6 +1041,7 @@ bool Workbench::openProject(const fs::path& path)
     const Session session = loadSession(sessionFile_);
     recentFiles_ = session.recentFiles;
     // Before the files open, so the language servers start with compile_commands.json
+    cmake_->setStateFolder(sessionFile_.parent_path());
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     builds_->reset();
     builds_->setTarget(session.buildTarget);
@@ -1048,8 +1061,11 @@ bool Workbench::openProject(const fs::path& path)
             runs_->select(runs_->configurations().front().name);
     }
     if (cmake_->active() && !cmake_->trusted())
-        message("This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake Project, "
-                "or Trust and Configure in the CMake window.");
+        message(cmake_->kind() == CMakeProjects::Kind::Makefile
+                    ? "This is a Makefile project. CodeMan won't run make until you trust it: Reload Makefile Project, "
+                      "or Trust and Load in the Makefile window."
+                    : "This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake "
+                      "Project, or Trust and Configure in the CMake window.");
 
     project_->setRoot(root_, excludes());
     project_->tree()->expandPaths(session.expandedFolders);
@@ -1273,7 +1289,7 @@ void Workbench::openBuildTargetMenu(Rml::Element* anchor)
                              .trailingText = describeTargetType(t->type),
                              .selected = !chosen && builds_->target() == t->name});
     if (cmake_->model().targets.empty())
-        items.push_back({.text = cmake_->busy() ? "Configuring…" : "No targets yet: reload the CMake project",
+        items.push_back({.text = cmake_->busy() ? "Loading…" : "No targets yet: reload the project",
                          .enabled = false});
     // Profiles, when there's a choice
     if (cmake_->profiles().size() > 1)
@@ -1528,8 +1544,11 @@ void Workbench::editRunConfigurations()
 void Workbench::showCMakeProfiles()
 {
     std::vector<std::string> views;
-    for (const CMakeProfile& p : cmake_->profiles())
-        views.push_back("CMake: " + p.displayName);
+    if (cmake_->kind() == CMakeProjects::Kind::Makefile)
+        views.push_back("Makefile");
+    else
+        for (const CMakeProfile& p : cmake_->profiles())
+            views.push_back("CMake: " + p.displayName);
     tools_->setViews("cmake", std::move(views));
 }
 
@@ -1853,7 +1872,7 @@ void Workbench::afterFrame()
     const std::string progress = !hasProject() ? ""
                                  : scanning_ ? "Indexing files…"
                                  : findInFiles_->searching() ? "Searching…"
-                                 : cmake_->busy()            ? "Configuring CMake…"
+                                 : cmake_->busy() ? (cmake_->kind() == CMakeProjects::Kind::Makefile ? "Loading Makefile…" : "Configuring CMake…")
                                  : builds_->busy()           ? builds_->title() + "…"
                                  : runs_->running()          ? "Running " + runs_->current() + "…"
                                  : tests_->state() == Tests::State::Running ? "Running tests…"
@@ -2177,10 +2196,14 @@ void Workbench::addToolWindows()
                  .command = "view.toggleCMake",
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"cmake\"/>"); },
                  .focus = [this] { cmakeView_->focus(); },
-                 .actions = {{"refresh-cw", "Reload CMake Project", [this] { cmake_->reload(); }},
+                 .actions = {{"refresh-cw", "Reload Project", [this] { cmake_->reload(); }},
                              {"x", "Stop", [this] { cmake_->stop(); }}},
                  // Its views are the project's profiles (showCMakeProfiles)
-                 .view = [this] { return cmake_ && cmake_->profile() ? "CMake: " + cmake_->profile()->displayName : std::string("CMake"); },
+                 .view = [this] {
+                     if (cmake_ && cmake_->kind() == CMakeProjects::Kind::Makefile)
+                         return std::string("Makefile");
+                     return cmake_ && cmake_->profile() ? "CMake: " + cmake_->profile()->displayName : std::string("CMake");
+                 },
                  .setView = [this](const std::string& view) {
                      for (const CMakeProfile& p : cmake_->profiles())
                          if (view == "CMake: " + p.displayName)

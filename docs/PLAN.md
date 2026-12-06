@@ -374,8 +374,8 @@ Status: **done**, in eight parts ([PHASE3.md](PHASE3.md)).
 
 ### Phase 4: CMake projects, build and run (3–4 weeks)
 
-Status: in progress; see [PHASE4.md](PHASE4.md). Parts 1 to 4 (the project model, building,
-running, tests, and toolchains) are done; plain compile_commands.json and Makefile projects are left.
+Status: **done**, in six parts ([PHASE4.md](PHASE4.md)): the project model, building, running, tests, toolchains,
+and Makefile and plain compile_commands.json projects.
 
 - Open a folder with `CMakeLists.txt`: detect presets or create a default build directory, configure, and read the
   CMake File API reply for targets, sources and artifacts. Reconfigure when CMake files change.

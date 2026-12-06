@@ -85,7 +85,8 @@ std::string Tests::configuration() const
 void Tests::discover()
 {
     const CMakeProfile* profile = cmake_.profile();
-    if (!profile || !cmake_.trusted() || cmake_.state() == CMakeProjects::State::Untrusted)
+    if (!profile || cmake_.kind() != CMakeProjects::Kind::CMake || !cmake_.trusted() ||
+        cmake_.state() == CMakeProjects::State::Untrusted)
         return;
     std::error_code ec;
     if (!fs::exists(profile->buildDir / "CTestTestfile.cmake", ec)) {
@@ -123,12 +124,12 @@ bool Tests::rerunFailed()
 
 bool Tests::run(const std::vector<std::string>& names)
 {
-    if (cmake_.state() == CMakeProjects::State::Untrusted || cmake_.state() == CMakeProjects::State::None) {
+    if (cmake_.kind() != CMakeProjects::Kind::CMake || cmake_.state() == CMakeProjects::State::Untrusted ||
+        cmake_.state() == CMakeProjects::State::None) {
         if (onMessage)
-            onMessage(cmake_.state() == CMakeProjects::State::None
-                          ? "Only CMake projects' tests can be run for now"
-                          : "Running tests runs this project's code. Trust it first: Reload CMake Project, or Trust "
-                            "and Configure in the CMake window.");
+            onMessage(cmake_.kind() != CMakeProjects::Kind::CMake
+                          ? "Only CMake projects' tests can be run, through CTest"
+                          : "Running tests runs this project's code. " + cmake_.trustHint());
         return false;
     }
     runner_->stop();

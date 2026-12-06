@@ -19,8 +19,8 @@ public:
 
     /** Starts over ([start]) or adds [text] */
     void output(const std::string& text, bool start);
-    /** Shows or hides the banner asking to trust the project */
-    void showTrust(bool show);
+    /** Shows or hides the banner asking to trust the project; [makefile]: it asks about make, not CMake */
+    void showTrust(bool show, bool makefile = false);
     std::size_t lineCount() const { return lines_; }
     void focus();
 
@@ -30,6 +30,8 @@ private:
     void addLine(const std::string& line);
 
     Rml::Element* banner_ = nullptr;
+    Rml::Element* bannerText_ = nullptr;
+    Rml::Element* trustButton_ = nullptr;
     Rml::Element* log_ = nullptr;
     std::string partial_;
     std::size_t lines_ = 0;

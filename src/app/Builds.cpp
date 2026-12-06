@@ -2,9 +2,11 @@
 
 #include "CMakeProjects.hpp"
 #include "ProcessRunner.hpp"
+#include "project/Make.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <thread>
 
 namespace cm {
 
@@ -72,10 +74,9 @@ bool Builds::build(const std::string& target, BuildAction action)
     };
     switch (cmake_.state()) {
     case CMakeProjects::State::None:
-        return refuse("Only CMake projects can be built for now");
+        return refuse("Only CMake and Makefile projects can be built");
     case CMakeProjects::State::Untrusted:
-        return refuse("Building runs this project's code. Trust it first: Reload CMake Project, or Trust and Configure "
-                      "in the CMake window.");
+        return refuse("Building runs this project's code. " + cmake_.trustHint());
     default:
         break;
     }
@@ -93,7 +94,8 @@ bool Builds::build(const std::string& target, BuildAction action)
     if (cmake_.state() == CMakeProjects::State::Failed)
         cmake_.reload();
     if (cmake_.busy()) {
-        line("Waiting for CMake to configure the project…");
+        line(cmake_.kind() == CMakeProjects::Kind::Makefile ? "Waiting for make to read the Makefile…"
+                                                            : "Waiting for CMake to configure the project…");
         setState(State::Waiting);
         return true;
     }
@@ -109,7 +111,9 @@ void Builds::cmakeChanged()
         run();
         return;
     }
-    line("CMake couldn't configure the project, so it wasn't built. Its output is in the CMake window.");
+    line(cmake_.kind() == CMakeProjects::Kind::Makefile
+             ? "make couldn't read the Makefile, so the project wasn't built. Its output is in the Makefile window."
+             : "CMake couldn't configure the project, so it wasn't built. Its output is in the CMake window.");
     ++runs_;
     setState(State::Failed);
     if (onFinished)
@@ -125,12 +129,14 @@ void Builds::run()
     }
     const CMakeModel& model = cmake_.model();
     const std::vector<std::string> command =
-        cmakeBuildCommand(cmake_.program(), profile->buildDir, building_, action_, model.generator, model.configuration);
+        cmake_.kind() == CMakeProjects::Kind::Makefile
+            ? makeBuildCommand(cmake_.makeProgram(), building_, action_, int(std::thread::hardware_concurrency()))
+            : cmakeBuildCommand(cmake_.program(), profile->buildDir, building_, action_, model.generator, model.configuration);
     parser_ = std::make_unique<BuildOutputParser>(profile->buildDir);
     line(showCommand(command));
     started_ = std::chrono::steady_clock::now();
     if (!runner_->start(command, profile->buildDir, cmake_.environment())) {
-        line("CMake didn't start (" + command.front() + ")");
+        line(command.front() + " didn't start");
         ++runs_;
         setState(State::Failed);
         if (onFinished)

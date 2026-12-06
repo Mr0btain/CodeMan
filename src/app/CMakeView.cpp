@@ -14,16 +14,30 @@ CMakeView::CMakeView(Rml::Element* content)
                          "CMakeLists.txt, which can run any command. Configure it only if you trust where it came "
                          "from.</span></div><div class=\"cm-cmake-log tm-scroll\" tabindex=\"0\"/>");
     banner_ = content->GetChild(0);
+    bannerText_ = banner_->GetChild(0);
     log_ = content->GetChild(1);
     const std::weak_ptr<char> alive = alive_;
-    tmui::Button(banner_, "Trust and Configure", {.variant = tmui::Variant::Primary, .size = tmui::Size::Small})
-        .onClick([this, alive] {
-            if (!alive.expired() && onTrust)
-                onTrust();
-        });
+    trustButton_ = tmui::Button(banner_, "Trust and Configure", {.variant = tmui::Variant::Primary, .size = tmui::Size::Small})
+                       .onClick([this, alive] {
+                           if (!alive.expired() && onTrust)
+                               onTrust();
+                       })
+                       .element();
 }
 
-void CMakeView::showTrust(bool show) { banner_->SetClass("cm-hidden", !show); }
+void CMakeView::showTrust(bool show, bool makefile)
+{
+    banner_->SetClass("cm-hidden", !show);
+    if (!show)
+        return;
+    const char* text = makefile ? "make reads this project's Makefile, which can run any command even before building. "
+                                  "Load it only if you trust where it came from."
+                                : "CMake runs this project's CMakeLists.txt, which can run any command. Configure it only "
+                                  "if you trust where it came from.";
+    if (bannerText_->GetInnerRML() != text)
+        bannerText_->SetInnerRML(text);
+    tmui::Button(trustButton_).setText(makefile ? "Trust and Load" : "Trust and Configure");
+}
 
 void CMakeView::focus() { log_->Focus(); }
 

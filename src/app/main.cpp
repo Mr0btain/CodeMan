@@ -1189,6 +1189,88 @@ public:
             }
         }
 
+        // Phase 4, part 6: Makefile projects, and folders with only a compile_commands.json
+        if (cm::findOnPath("make").empty() || cm::findOnPath("c++").empty()) {
+            std::printf("[skip] make or c++ isn't installed, so the Makefile checks didn't run\n");
+        } else {
+            using Kind = cm::CMakeProjects::Kind;
+            auto& cmake = bench_.cmake();
+            auto& builds = bench_.builds();
+            auto& runner = bench_.runs();
+            const fs::path made = project_.parent_path() / "make-project";
+            writeFile(made / "Makefile", "CXXFLAGS = -Wall -g\n.PHONY: all clean\nall: hello\n\n"
+                                         "hello: main.o\n\t$(CXX) $(CXXFLAGS) -o $@ $^\n\n"
+                                         "main.o: main.cpp\n\t$(CXX) $(CXXFLAGS) -c main.cpp -o main.o\n\n"
+                                         "clean:\n\trm -f hello main.o\n");
+            writeFile(made / "main.cpp", "#include <cstdio>\nint main(int argc, char** argv) {\n"
+                                         "    std::printf(\"made %d\\n\", argc);\n    return 0;\n}\n");
+            check("Opens a Makefile project", bench_.openProject(made));
+            frames(2);
+            check("A Makefile project waits for trust before make runs",
+                  cmake.kind() == Kind::Makefile && cmake.state() == cm::CMakeProjects::State::Untrusted &&
+                      cmake.model().targets.empty());
+            bench_.commands().run("make.reload");
+            const bool loaded = waitFor([&] { return !cmake.busy(); }, 60000);
+            const cm::CMakeTarget* hello = cmake.model().target("hello");
+            check("Reload Makefile Project lists its targets, the default goal first, from make's database",
+                  loaded && cmake.state() == cm::CMakeProjects::State::Ready && cmake.trusted() &&
+                      !cmake.model().targets.empty() && cmake.model().targets.front().name == "all" && hello &&
+                      hello->type == "EXECUTABLE" && hello->artifacts == std::vector<fs::path>{made / "hello"} &&
+                      cmake.model().target("clean"));
+            if (cmake.state() != cm::CMakeProjects::State::Ready || !hello)
+                std::printf("       %s\n", cmake.output().c_str());
+            const fs::path database = cmake.model().compileCommands;
+            check("Its compile_commands.json comes from a dry run, in CodeMan's data folder, for clangd",
+                  !database.empty() && readFile(database).find((made / "main.cpp").string()) != std::string::npos &&
+                      database.string().rfind(made.string(), 0) != 0 && !fs::exists(made / "main.o") &&
+                      bench_.languageServers().compileCommandsDir() == database.parent_path());
+            check("The tool window and the top bar follow it",
+                  tools.visible("cmake") && runner.selected() && runner.selected()->target == "hello" &&
+                      document_->GetElementById("build-target-name")->GetInnerRML() == "hello");
+
+            int before = runner.runs();
+            bench_.commands().run("run.run");
+            waitFor([&] { return runner.runs() > before && !runner.busy(); }, 120000);
+            check("Run builds it with make, then runs it",
+                  builds.state() == cm::Builds::State::Succeeded &&
+                      builds.output().find("make -j") != std::string::npos && fs::exists(made / "hello") &&
+                      runner.output().find("made 1") != std::string::npos && runner.exitCode() == 0);
+            if (runner.output().find("made 1") == std::string::npos)
+                std::printf("       %s\n%s\n", builds.output().c_str(), runner.output().c_str());
+
+            writeFile(made / "main.cpp", "int main() {\n    return nope;\n}\n");
+            before = builds.runs();
+            bench_.commands().run("build.build");
+            waitFor([&] { return builds.runs() > before; }, 120000);
+            bool located = false;
+            for (const cm::BuildProblem& p : builds.problems())
+                located = located || (p.file == made / "main.cpp" && p.line == 2);
+            check("A compile error under make is a problem with its file and line",
+                  builds.state() == cm::Builds::State::Failed && located);
+            before = builds.runs();
+            bench_.commands().run("build.clean");
+            waitFor([&] { return builds.runs() > before; }, 120000);
+            check("Clean makes the clean target", builds.state() == cm::Builds::State::Succeeded &&
+                                                      !fs::exists(made / "hello") && !fs::exists(made / "main.o"));
+            check("Tests are CMake's only", !bench_.tests().run({}));
+
+            // Only a compile_commands.json: language servers use it, nothing runs and nothing builds
+            const fs::path plain = project_.parent_path() / "compdb-project";
+            writeFile(plain / "src/a.cpp", "int main() { return 0; }\n");
+            check("Opens a folder without a build system", bench_.openProject(plain));
+            frames(2);
+            const bool none = cmake.kind() == Kind::None && bench_.languageServers().compileCommandsDir().empty();
+            writeFile(plain / "build/compile_commands.json",
+                      "[{\"directory\": \"" + (plain / "build").generic_string() +
+                          "\", \"command\": \"c++ -c ../src/a.cpp\", \"file\": \"../src/a.cpp\"}]\n");
+            const bool found = waitFor([&] { return cmake.kind() == Kind::CompileCommands; }, 10000);
+            check("A compile_commands.json that appears in build/ is given to the language servers",
+                  none && found && bench_.languageServers().compileCommandsDir() == plain / "build" && !cmake.active() &&
+                      document_->GetElementById("build-target")->IsClassSet("cm-hidden"));
+            bench_.openProject(project_);
+            frames(2);
+        }
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);

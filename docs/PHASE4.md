@@ -1,6 +1,6 @@
 # Phase 4: CMake projects, build and run
 
-Status: **in progress**. Parts 1 to 5 are done. Left: plain `compile_commands.json` and Makefile projects.
+Status: **done**, in six parts.
 
 - **Part 1: the project model.** Profiles from CMake presets, configuring in the background, targets from CMake's
   File API, and clangd pointed at the build's `compile_commands.json`.
@@ -10,6 +10,9 @@ Status: **in progress**. Parts 1 to 5 are done. Left: plain `compile_commands.js
   and a Run window with the program's output and a line for its input.
 - **Part 4: tests.** CTest's tests in a Tests window, grouped by suite, with Run All, Rerun Failed, running one test
   or a group, and each test's output.
+- **Part 5: toolchains.** GCC, Clang and MSVC found on the system, and a choice of which one configures.
+- **Part 6: projects without CMake.** Makefile projects build and run, with a `compile_commands.json` from make's
+  dry run; a folder with only a `compile_commands.json` gives it to clangd.
 
 ## The project model (part 1)
 
@@ -173,7 +176,43 @@ Status: **in progress**. Parts 1 to 5 are done. Left: plain `compile_commands.js
   cmake, builds, tests and programs. This path is written but untested: CodeMan hasn't been built on Windows yet.
 - Processes given the same variable twice use the last.
 
-## Self-test (122 of 122 pass)
+## Projects without CMake (part 6)
+
+- **Which projects** (`src/project/Make.cpp`). A folder with a `GNUmakefile`, `makefile` or `Makefile` (make's
+  order) and no `CMakeLists.txt` is a Makefile project. A folder with neither, but with a `compile_commands.json` in
+  it or in one of its folders (`build`, `out` and `builddir` first, then the others by name), is a compile commands
+  project.
+- **Makefile projects** go through the CMake project's states and windows, as a kind of project:
+  - **Trust first.** `make -n` still runs `$(shell …)` and `$(MAKE)` lines, so nothing runs until the project is
+    trusted, as for CMake. The tool window's banner asks about make, with **Trust and Load**.
+  - **Loading** (Reload Makefile Project, in the Build menu; on opening a trusted project; and when the Makefile or
+    a file it includes changes) runs make twice, in the project's folder, with `LC_ALL=C`:
+    - `make -pRrq .DEFAULT` prints make's database without building anything. Its rules are the targets: the default
+      goal first, then in the order the Makefile names them. Files that aren't targets, special targets (`.PHONY`),
+      pattern rules, sources, objects and the Makefiles themselves are left out. `MAKEFILE_LIST` says which files to
+      watch (without `.d` files, which builds write).
+    - `make -n -B -k -w` prints what a full build would run. Each compiler command (GCC, Clang, `cc`, `c++`, cross
+      and versioned names, behind `ccache` and the like) becomes a `compile_commands.json` entry per source, in the
+      folder from make's "Entering directory" lines and any `cd` before it on the line. Link commands (no `-c`, an
+      `-o`) and `ar` commands say what's an executable, a shared or a static library, and where it's written.
+  - A target whose name is what a link writes is an executable, with that file as its artifact, so it gets a run
+    configuration as a CMake executable does. Libraries are typed the same way; the rest are custom targets.
+  - **compile_commands.json** goes in the project's session folder (`<data>/projects/<name>-<hash>/make/`), not the
+    project. A project with its own (from Bear, say) keeps that one; language servers get it even before trust,
+    since reading it runs nothing.
+  - The window (the CMake one, titled **Makefile**) shows both commands, make's errors from the dry run, and
+    "Found 4 targets, 1 executable."
+  - **Building**: `make -j<cores> -w [target]`; Rebuild adds `-B`; Clean makes `clean`. The program is `make.path`
+    from the user's settings, or `make` (or `mingw32-make` when that's all there is). Build output and problems work
+    as for CMake: `-w` gives the folders that relative paths start from.
+  - Running works as for CMake. Tests don't: they're CTest's, and say so.
+- **Compile commands projects** have no build, run or tests. Language servers get the folder with the file. One that
+  appears later (a build in `build/`, or `bear -- make`) is noticed through the file watcher, as is one that goes.
+
+The Makefile model is read from make's own database and dry run, so `include`, variables, conditionals and recursive
+makes work as make sees them. It's GNU make's format; BSD make isn't read.
+
+## Self-test (133 of 133 pass)
 
 The Phase 3 checks pass. These are new, and run when cmake is installed:
 
@@ -218,12 +257,27 @@ Part 4's:
   own folder, and Default goes back to `cmake-build-debug`.
 - After fixing the code, Rerun Failed Tests runs only that test (`-R ^(Suite\.fails)$`), and it passes.
 
+Part 6's, when make and a C++ compiler are installed:
+
+- A Makefile project waits for trust; Reload Makefile Project lists its targets (`all` first), with `hello` an
+  executable.
+- Its `compile_commands.json` is made from the dry run, in CodeMan's data folder, nothing is built, and clangd is
+  pointed at it.
+- The top bar chooses `hello`'s run configuration. Run builds it with make and runs it.
+- A compile error under make is a problem with its file and line. Clean makes `clean`. Running tests says they're
+  CMake's.
+- In a folder without a build system, a `build/compile_commands.json` that appears is given to the language servers,
+  and nothing offers to build.
+
 The unit tests cover presets (inheritance across both files, macros, `$env{}`, conditions, broken files, this
 repository's own presets) and reading a File API reply. Part 2 adds the build output parser (GCC, Clang, MSVC,
 linkers, make's folders, color codes), the build command, and stopping a process tree. Part 3 adds splitting
 arguments, environment variables, keeping configurations in step with the targets, the working folder, places in a
 program's output, and passing an environment to a process. Part 4 adds CTest's JSON list, reading `ctest -V` (names
 with spaces, long names without dots, exceptions, skipped and disabled tests), the ctest commands, and suite names.
+Part 6 adds splitting shell lines into commands, make's database (from GNU Make 4.4.1's output), its dry run (folders,
+`cd`, wrappers, continued lines, dependency lines, links, `ar`), the model, make's commands, and finding a Makefile and
+a `compile_commands.json`.
 
 ## Performance
 
@@ -249,3 +303,8 @@ read their output on their own threads, and the UI gets it a chunk at a time.
    results ctest prints (Passed, Failed…, Skipped, Not Run…, Exception…, Timeout), so the name is what's before.
 6. **The self-test's clangd checks are timing-sensitive.** In one of five runs while writing part 4, the call
    hierarchy checks (Phase 3, before any CMake code runs) failed; the other four passed all 119.
+7. **A dry run isn't free of side effects.** `make -n` runs lines with `$(MAKE)` so recursive makes can print what
+   they'd do, and `$(shell …)` runs as the Makefile is read. That's why a Makefile project waits for trust like a
+   CMake one, even though CodeMan only asks make what it would do.
+8. **make's database is in hash order.** Targets would show in a random-looking order, so they're sorted by where
+   the Makefile names them, with the default goal first, as you'd read the file.

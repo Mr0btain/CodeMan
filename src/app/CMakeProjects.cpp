@@ -2,10 +2,13 @@
 
 #include "core/Process.hpp"
 #include "core/Settings.hpp"
+#include "project/Make.hpp"
 
 #include <tmui/App.hpp>
 
 #include <cctype>
+#include <fstream>
+#include <sstream>
 
 namespace cm {
 
@@ -81,7 +84,7 @@ void CMakeProjects::loadProfiles()
 
 void CMakeProjects::settingsChanged()
 {
-    if (!active() || settings_.getFromUser("cmake.toolchain", std::string()) == toolchainId_)
+    if (kind_ != Kind::CMake || settings_.getFromUser("cmake.toolchain", std::string()) == toolchainId_)
         return;
     joinWorker();
     ++generation_;
@@ -112,14 +115,53 @@ std::string CMakeProjects::program() const
     return cmake.empty() ? "cmake" : cmake;
 }
 
+std::string CMakeProjects::makeProgram() const
+{
+    const std::string make = settings_.getFromUser("make.path", std::string());
+    if (!make.empty())
+        return make;
+    // MinGW's make on Windows
+    return findOnPath("make").empty() && !findOnPath("mingw32-make").empty() ? "mingw32-make" : "make";
+}
+
+std::string CMakeProjects::trustHint() const
+{
+    return kind_ == Kind::Makefile ? "Trust it first: Reload Makefile Project, or Trust and Load in the Makefile window."
+                                   : "Trust it first: Reload CMake Project, or Trust and Configure in the CMake window.";
+}
+
 void CMakeProjects::joinWorker()
 {
     if (!worker_.joinable())
         return;
-    if (process_)
-        process_->terminate(); // its output ends, and the worker's wait() returns
+    {
+        std::lock_guard lock(processMutex_);
+        if (cancel_)
+            *cancel_ = true;
+        if (process_)
+            process_->terminate(); // its output ends, and the worker's wait() returns
+    }
     worker_.join();
+    std::lock_guard lock(processMutex_);
     process_.reset();
+}
+
+fs::path CMakeProjects::compileCommandsFolder() const
+{
+    // The project's own, then the one made from make's dry run
+    const fs::path own = findCompileCommands(root_);
+    if (!own.empty())
+        return own.parent_path();
+    if (kind_ == Kind::Makefile && !model_.compileCommands.empty())
+        return model_.compileCommands.parent_path();
+    return {};
+}
+
+void CMakeProjects::announceCompileCommands()
+{
+    announced_ = compileCommandsFolder();
+    if (onCompileCommands)
+        onCompileCommands(announced_);
 }
 
 void CMakeProjects::setRoot(const fs::path& root, const std::string& profile, bool trusted)
@@ -131,32 +173,57 @@ void CMakeProjects::setRoot(const fs::path& root, const std::string& profile, bo
     times_.clear();
     output_.clear();
     profiles_.clear();
-    root_ = isCMakeProject(root) ? root : fs::path();
+    announced_.clear();
+    root_ = root;
+    kind_ = root.empty()                     ? Kind::None
+            : isCMakeProject(root)           ? Kind::CMake
+            : isMakefileProject(root)        ? Kind::Makefile
+            : !findCompileCommands(root).empty() ? Kind::CompileCommands
+                                                 : Kind::None;
     if (!active()) {
         state_ = State::None;
-        if (onCompileCommands)
-            onCompileCommands({});
+        announceCompileCommands();
         if (onChange)
             onChange();
         return;
     }
-    loadProfiles();
+    if (kind_ == Kind::Makefile) {
+        // One profile: make builds in the project's folder
+        profiles_ = {CMakeProfile{.name = "Makefile", .displayName = "Makefile", .buildDir = root_}};
+        // The compile_commands.json the last load made, at once, as a CMake project's last reply
+        if (!stateFolder_.empty() && fs::is_regular_file(stateFolder_ / "make" / "compile_commands.json"))
+            model_.compileCommands = stateFolder_ / "make" / "compile_commands.json";
+    } else {
+        loadProfiles();
+    }
     profileName_ = profiles_.front().name;
     for (const CMakeProfile& p : profiles_)
         if (p.name == profile)
             profileName_ = profile;
     if (!trusted_) {
         state_ = State::Untrusted;
-        output_ = "This project's CMake files haven't run yet: they can run any command, so CodeMan waits until you "
-                  "trust the project.\n";
+        model_ = {};
+        output_ = kind_ == Kind::Makefile
+                      ? "make hasn't read this project's Makefile yet: it can run any command, so CodeMan waits until "
+                        "you trust the project.\n"
+                      : "This project's CMake files haven't run yet: they can run any command, so CodeMan waits until "
+                        "you trust the project.\n";
         if (onOutput) {
             onOutput("", true);
             onOutput(output_, false);
         }
-        if (onCompileCommands)
+        // A Makefile project's own compile_commands.json is only read; nothing runs
+        if (kind_ == Kind::Makefile)
+            announceCompileCommands();
+        else if (onCompileCommands)
             onCompileCommands({});
         if (onChange)
             onChange();
+        return;
+    }
+    if (kind_ == Kind::Makefile) {
+        announceCompileCommands();
+        configure();
         return;
     }
     // What the last configure found, at once: targets, and compile_commands.json for the language servers that start
@@ -202,7 +269,8 @@ void CMakeProjects::reload()
             onTrusted();
     }
     // The presets may have changed too
-    loadProfiles();
+    if (kind_ == Kind::CMake)
+        loadProfiles();
     if (!profile())
         profileName_ = profiles_.front().name;
     configure();
@@ -228,6 +296,10 @@ void CMakeProjects::configure()
     const CMakeProfile* p = profile();
     if (!p)
         return;
+    if (kind_ == Kind::Makefile) {
+        loadMakefile();
+        return;
+    }
     const int generation = ++generation_;
     state_ = State::Configuring;
     output_.clear();
@@ -333,6 +405,123 @@ void CMakeProjects::configure()
     });
 }
 
+void CMakeProjects::loadMakefile()
+{
+    const int generation = ++generation_;
+    state_ = State::Configuring;
+    output_.clear();
+    if (onOutput)
+        onOutput("", true);
+    const std::string make = makeProgram();
+    if (findOnPath(make).empty()) {
+        state_ = State::Failed;
+        const std::string why = "make wasn't found. Install it, or set make.path in your settings.";
+        output_ = why + "\n";
+        if (onOutput)
+            onOutput(output_, false);
+        if (onMessage)
+            onMessage(why);
+        if (onChange)
+            onChange();
+        return;
+    }
+    if (onChange)
+        onChange();
+
+    cancel_ = std::make_shared<std::atomic<bool>>(false);
+    const std::weak_ptr<char> alive = alive_;
+    const fs::path out = stateFolder_.empty() ? fs::path() : stateFolder_ / "make" / "compile_commands.json";
+    worker_ = std::thread([this, alive, generation, make, root = root_, out, cancel = cancel_] {
+        auto post = [&](std::function<void()> work) {
+            app_.post([this, alive, generation, work = std::move(work)] {
+                if (!alive.expired() && generation == generation_)
+                    work();
+            });
+        };
+        auto say = [&](const std::string& text) {
+            post([this, text] {
+                output_ += text;
+                if (onOutput)
+                    onOutput(text, false);
+            });
+        };
+        // Runs [command] to the end and returns what it printed; its messages in English, to read them
+        auto run = [&](const std::vector<std::string>& command, int& code) {
+            std::string shown = "$";
+            for (const std::string& arg : command)
+                shown += " " + arg;
+            say(shown + "\n");
+            std::string text;
+            std::shared_ptr<Process> process(Process::start(command, ProcessOptions{.workingDir = root.string(),
+                                                                                    .mergeErrors = true,
+                                                                                    .tree = true,
+                                                                                    .environment = {{"LC_ALL", "C"}}})
+                                                 .release());
+            if (!process) {
+                code = -1;
+                return text;
+            }
+            {
+                std::lock_guard lock(processMutex_);
+                process_ = process;
+                if (*cancel)
+                    process->terminate();
+            }
+            char buffer[16384];
+            while (const std::size_t n = process->read(buffer, sizeof buffer))
+                text.append(buffer, n);
+            code = process->wait();
+            std::lock_guard lock(processMutex_);
+            process_.reset();
+            return text;
+        };
+
+        int code = 0;
+        const std::string database = run(makeDatabaseCommand(make), code);
+        if (*cancel)
+            return;
+        std::string makefileText;
+        if (std::ifstream in{findMakefile(root), std::ios::binary}) {
+            std::ostringstream all;
+            all << in.rdbuf();
+            makefileText = all.str();
+        }
+        const MakeDatabase db = parseMakeDatabase(database, root, makefileText);
+        if (!db.ok) {
+            // Without a database, what make printed is its error
+            say(database);
+            post([this, generation, code] { finish(generation, code == 0 ? 2 : code, {}); });
+            return;
+        }
+        const std::string dryRunOutput = run(makeDryRunCommand(make), code);
+        if (*cancel)
+            return;
+        const MakeDryRun dryRun = parseMakeDryRun(dryRunOutput, root);
+        CMakeModel model = makeModel(db, dryRun, root);
+        std::string report;
+        for (const std::string& e : dryRun.errors)
+            report += e + "\n";
+        if (!dryRun.errors.empty())
+            report += "make's dry run had errors, so compile_commands.json may lack some files.\n";
+        report += "compile_commands.json: " + std::to_string(dryRun.commands.size()) +
+                  (dryRun.commands.size() == 1 ? " file" : " files");
+        if (!out.empty()) {
+            std::error_code ec;
+            fs::create_directories(out.parent_path(), ec);
+            std::ofstream file(out, std::ios::binary | std::ios::trunc);
+            file << dryRun.commands.dump(2);
+            if (file) {
+                model.compileCommands = out;
+                report += ", in " + out.string();
+            } else {
+                report += ", which couldn't be written in " + out.string();
+            }
+        }
+        say(report + "\n");
+        post([this, generation, model = std::move(model)]() mutable { finish(generation, 0, std::move(model)); });
+    });
+}
+
 void CMakeProjects::finish(int generation, int exitCode, CMakeModel model)
 {
     if (generation != generation_)
@@ -344,9 +533,11 @@ void CMakeProjects::finish(int generation, int exitCode, CMakeModel model)
     std::string tail;
     if (exitCode != 0) {
         state_ = State::Failed;
-        tail = "\nCMake exited with code " + std::to_string(exitCode) + ".\n";
+        tail = kind_ == Kind::Makefile ? "\nmake couldn't read the Makefile (exit code " + std::to_string(exitCode) + ").\n"
+                                       : "\nCMake exited with code " + std::to_string(exitCode) + ".\n";
         if (onMessage)
-            onMessage("CMake couldn't configure the project; its output is in the CMake window");
+            onMessage(kind_ == Kind::Makefile ? "make couldn't read the project's Makefile; its output is in the Makefile window"
+                                              : "CMake couldn't configure the project; its output is in the CMake window");
     } else if (!model.ok) {
         state_ = State::Failed;
         tail = "\n" + model.error + "\n";
@@ -359,7 +550,9 @@ void CMakeProjects::finish(int generation, int exitCode, CMakeModel model)
             executables += t.type == "EXECUTABLE";
         tail = "\nFound " + std::to_string(model_.targets.size()) + (model_.targets.size() == 1 ? " target" : " targets") +
                ", " + std::to_string(executables) + (executables == 1 ? " executable" : " executables") + ".\n";
-        if (onCompileCommands)
+        if (kind_ == Kind::Makefile)
+            announceCompileCommands();
+        else if (onCompileCommands)
             onCompileCommands(model_.compileCommands.empty() ? fs::path() : model_.compileCommands.parent_path());
     }
     output_ += tail;
@@ -373,9 +566,13 @@ void CMakeProjects::recordTimes()
 {
     times_.clear();
     std::vector<fs::path> files = model_.cmakeFiles;
-    files.push_back(root_ / "CMakePresets.json");
-    files.push_back(root_ / "CMakeUserPresets.json");
-    files.push_back(root_ / "CMakeLists.txt");
+    if (kind_ == Kind::Makefile) {
+        files.push_back(findMakefile(root_));
+    } else {
+        files.push_back(root_ / "CMakePresets.json");
+        files.push_back(root_ / "CMakeUserPresets.json");
+        files.push_back(root_ / "CMakeLists.txt");
+    }
     for (const fs::path& f : files) {
         std::error_code ec;
         const auto time = fs::last_write_time(f, ec);
@@ -385,6 +582,22 @@ void CMakeProjects::recordTimes()
 
 void CMakeProjects::foldersChanged(const std::set<fs::path>& folders)
 {
+    // A compile_commands.json that came, went or moved (a build in build/, or bear)
+    if (!root_.empty() && kind_ != Kind::CMake) {
+        bool near = false;
+        for (const fs::path& f : folders)
+            near = near || f.lexically_normal() == root_ || f.lexically_normal().parent_path() == root_;
+        if (near && compileCommandsFolder() != announced_) {
+            if (kind_ == Kind::None)
+                kind_ = Kind::CompileCommands;
+            else if (kind_ == Kind::CompileCommands && compileCommandsFolder().empty())
+                kind_ = Kind::None;
+            if (kind_ != Kind::Makefile || state_ != State::Untrusted)
+                announceCompileCommands();
+            if (onChange)
+                onChange();
+        }
+    }
     if (!active() || !trusted_ || busy() || times_.empty() || !settings_.get("cmake.autoReload", true))
         return;
     std::set<fs::path> changed;
