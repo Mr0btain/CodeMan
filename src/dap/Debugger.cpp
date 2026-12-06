@@ -175,11 +175,8 @@ std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const st
     auto gdb = [&]() -> std::optional<DebugAdapter> {
         if (const std::string found = findOnPath("gdb"); !found.empty())
             return make(DebugAdapter::Kind::Gdb, found);
-#ifdef _WIN32
-        if (const std::string found = findIn({"C:/msys64/ucrt64/bin", "C:/msys64/mingw64/bin", "C:/msys64/clang64/bin"}, {"gdb"});
-            !found.empty())
-            return make(DebugAdapter::Kind::Gdb, found);
-#endif
+        // Not guessed in C:/msys64: any user can create folders at the root of C:, so a gdb there may be planted.
+        // MSYS2's gdb is used from PATH, or debugger.path
         return std::nullopt;
     };
     auto codelldb = [&]() -> std::optional<DebugAdapter> {

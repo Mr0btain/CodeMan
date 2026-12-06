@@ -54,7 +54,7 @@ std::vector<DebugAdapter::Kind> adapterOrder(DebugToolchain toolchain, bool maco
 /**
  * The adapter to use. [path] (debugger.path) wins when set. Otherwise [choice] (debugger.adapter: "gdb", "lldb-dap",
  * "codelldb", or empty for any) is looked for, or each of adapterOrder() in turn:
- * - gdb on PATH (and MSYS2's folders on Windows);
+ * - gdb on PATH;
  * - lldb-dap on PATH (also versioned, lldb-dap-19, and the old lldb-vscode), then where LLVM and Xcode put it;
  * - codelldb: [downloaded] (CodeMan's copy), then VS Code's CodeLLDB extension.
  * Nothing when none is found

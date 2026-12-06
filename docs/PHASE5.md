@@ -198,7 +198,8 @@ Status: **done**. All five parts are done.
 
   With no toolchain chosen, it's the system's compiler: GCC, or Clang on macOS.
 - **Where each is looked for**:
-  - gdb: PATH, and on Windows MSYS2's `ucrt64`, `mingw64` and `clang64` folders.
+  - gdb: PATH. Not guessed in `C:/msys64`: any user can create folders at the root of `C:`, so a gdb found there
+    could have been planted by another account. MSYS2's gdb works from PATH or debugger.path.
   - lldb-dap: PATH (also `lldb-dap-19` and the like, and the old `lldb-vscode`), then where LLVM, Xcode and Homebrew
     put it: `/usr/lib/llvm-*/bin`, the Command Line Tools and Xcode (which ship lldb-dap since Xcode 16),
     `C:/Program Files/LLVM/bin`.
