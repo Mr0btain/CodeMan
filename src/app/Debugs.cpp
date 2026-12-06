@@ -3,6 +3,7 @@
 #include "Builds.hpp"
 #include "Runs.hpp"
 
+#include "core/Processes.hpp"
 #include "core/Settings.hpp"
 
 #include <tmui/App.hpp>
@@ -127,6 +128,8 @@ bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, 
     haveExitCode_ = false;
     if (onStart)
         onStart();
+    attached_ = false;
+    attaching_ = false;
     if (config.buildFirst) {
         if (!builds_.build(config.target, BuildAction::Build)) {
             state_ = State::Failed;
@@ -156,23 +159,12 @@ void Debugs::buildFinished(bool ok)
     launch();
 }
 
-void Debugs::launch()
+bool Debugs::startAdapter(const fs::path& dir, std::function<void()> next)
 {
-    auto fail = [&](const std::string& why) {
-        line(why, "error");
-        ++sessions_;
-        state_ = State::Failed;
-        changed();
-    };
-    std::string why;
-    const fs::path executable = runs_.executable(config_, why);
-    if (executable.empty())
-        return fail(why);
-    const fs::path dir = runWorkingDir(config_, root_, executable);
-
     ++generation_;
     dying_.reset();
     threads_.clear();
+    thread_ = 0;
     frames_.clear();
     frame_ = -1;
     scopes_.clear();
@@ -182,6 +174,9 @@ void Debugs::launch()
     functionIds_.clear();
     exceptionIds_.clear();
     configured_ = false;
+    cursorSet_ = false;
+    cursorId_ = -1;
+    jumping_ = false;
     capabilities_ = Json::object();
 
     std::string shown = "$";
@@ -211,30 +206,101 @@ void Debugs::launch()
     };
     client_ = DapClient::start(std::move(options));
     if (!client_)
-        return fail(adapter_.command.front() + " didn't start");
+        return false;
     state_ = State::Starting;
     changed();
+    client_->request("initialize", DapClient::initializeArguments(adapter_.id), then([this, next](const Json& body) {
+                         capabilities_ = body;
+                         next();
+                     }),
+                     orElse([this](const std::string& why) { ended("The debugger didn't initialize: " + why); }));
+    return true;
+}
+
+void Debugs::launch()
+{
+    auto fail = [&](const std::string& why) {
+        line(why, "error");
+        ++sessions_;
+        state_ = State::Failed;
+        changed();
+    };
+    std::string why;
+    const fs::path executable = runs_.executable(config_, why);
+    if (executable.empty())
+        return fail(why);
+    const fs::path dir = runWorkingDir(config_, root_, executable);
 
     std::vector<std::string> args = splitArguments(config_.arguments);
     Json launch = launchArguments(adapter_.kind, executable, args, dir, runs_.environment(config_));
     std::string command = executable.string();
     for (const std::string& arg : args)
         command += " " + (arg.find(' ') == std::string::npos ? arg : "\"" + arg + "\"");
-    client_->request(
-        "initialize", DapClient::initializeArguments(adapter_.id),
-        then([this, launch, command](const Json& body) {
-            capabilities_ = body;
-            line("$ " + command, "note");
-            client_->request("launch", launch,
-                             then([this](const Json&) {
-                                 if (state_ == State::Starting) {
-                                     state_ = State::Running;
-                                     changed();
-                                 }
-                             }),
-                             orElse([this](const std::string& why) { ended("The debugger couldn't start the program: " + why); }));
-        }),
-        orElse([this](const std::string& why) { ended("The debugger didn't initialize: " + why); }));
+    const bool started = startAdapter(dir, [this, launch, command] {
+        line("$ " + command, "note");
+        client_->request("launch", launch,
+                         then([this](const Json&) {
+                             if (state_ == State::Starting) {
+                                 state_ = State::Running;
+                                 changed();
+                             }
+                         }),
+                         orElse([this](const std::string& why) { ended("The debugger couldn't start the program: " + why); }));
+    });
+    if (!started)
+        fail(adapter_.command.front() + " didn't start");
+}
+
+bool Debugs::attach(int pid, const std::string& name, const fs::path& program, const fs::path& projectRoot, bool preferLldb)
+{
+    const std::optional<DebugAdapter> adapter =
+        findDebugAdapter(settings_.getFromUser("debugger.adapter", std::string()),
+                         settings_.getFromUser("debugger.path", std::string()), preferLldb);
+    if (!adapter) {
+        if (onMessage)
+            onMessage("No debugger was found. Install gdb (14 or newer) or lldb-dap, or set debugger.path in your "
+                      "settings.");
+        return false;
+    }
+    if (busy())
+        stop();
+    adapter_ = *adapter;
+    config_ = {};
+    current_ = name + " (" + std::to_string(pid) + ")";
+    root_ = projectRoot;
+    preferLldb_ = preferLldb;
+    console_.clear();
+    partial_.clear();
+    exitCode_ = 0;
+    haveExitCode_ = false;
+    attached_ = true;
+    attaching_ = true;
+    if (onStart)
+        onStart();
+    const Json arguments = attachArguments(adapter_.kind, pid, program);
+    const bool started = startAdapter(root_, [this, arguments, pid] {
+        line("Attaching to process " + std::to_string(pid) + "…", "note");
+        client_->request("attach", arguments,
+                         then([this](const Json&) {
+                             if (state_ == State::Starting) {
+                                 state_ = State::Running;
+                                 changed();
+                             }
+                         }),
+                         orElse([this](const std::string& why) {
+                             ended("The debugger couldn't attach: " + why);
+                             if (const std::string restriction = attachRestriction(); !restriction.empty())
+                                 line(restriction, "note");
+                         }));
+    });
+    if (!started) {
+        line(adapter_.command.front() + " didn't start", "error");
+        ++sessions_;
+        state_ = State::Failed;
+        changed();
+        return false;
+    }
+    return true;
 }
 
 void Debugs::configure()
@@ -278,14 +344,23 @@ void Debugs::sendBreakpoints(const fs::path& file)
             list.push_back(breakpointArguments(*b, adapter_.kind));
             lines.push_back(b->line);
         }
+    // Run to Cursor's, last, unless a breakpoint of the file's own is on its line
+    const bool cursor = cursorSet_ && cursorFile_ == file && std::find(lines.begin(), lines.end(), cursorLine_) == lines.end();
+    if (cursor)
+        list.push_back({{"line", cursorLine_ + 1}});
     client_->request("setBreakpoints",
                      {{"source", {{"path", file.string()}, {"name", file.filename().string()}}}, {"breakpoints", list}},
-                     then([this, file, lines](const Json& body) {
+                     then([this, file, lines, cursor](const Json& body) {
                          const Json list = body.value("breakpoints", Json::array());
                          for (std::size_t i = 0; i < list.size() && list.is_array() && i < lines.size(); ++i)
                              if (list[i].contains("id"))
                                  breakpointIds_[number(list[i], "id")] = {file, lines[i]};
-                         breakpoints_.setVerified(file, verifiedOf(list));
+                         std::vector<std::pair<bool, std::string>> verified = verifiedOf(list);
+                         if (cursor && list.is_array() && list.size() > lines.size()) {
+                             cursorId_ = number(list[lines.size()], "id", -1);
+                             verified.resize(lines.size());
+                         }
+                         breakpoints_.setVerified(file, verified);
                          if (onBreakpoints)
                              onBreakpoints();
                      }),
@@ -371,14 +446,43 @@ void Debugs::event(const std::string& name, const Json& body)
         if (thread == 0 && !threads_.empty())
             thread = threads_.front().id;
         std::string reason = text(body, "reason");
+        if (attaching_) {
+            attaching_ = false;
+            // Attaching stops the process (gdb says "attach"; others a signal or "entry"): it goes on as it was, unless
+            // a breakpoint already stopped it
+            if (reason != "breakpoint" && reason != "exception" && reason != "function breakpoint") {
+                client_->request("continue", {{"threadId", thread == 0 ? 1 : thread}},
+                                 {}, orElse([this](const std::string& why) { line("continue: " + why, "error"); }));
+                state_ = State::Running;
+                changed();
+                return;
+            }
+        }
         // gdb says "breakpoint" for all of them: which one was hit tells
+        bool atCursor = false;
         for (const Json& id : body.value("hitBreakpointIds", Json::array()))
             if (id.is_number_integer()) {
                 if (exceptionIds_.count(id.get<int>()))
                     reason = "exception";
                 else if (functionIds_.count(id.get<int>()) && reason == "breakpoint")
                     reason = "function breakpoint";
+                else if (cursorSet_ && id.get<int>() == cursorId_ && !breakpointIds_.count(cursorId_))
+                    atCursor = true;
             }
+        if (atCursor && reason == "breakpoint")
+            reason = "cursor";
+        if (jumping_) {
+            // gdb's jump stops at its temporary breakpoint, as a breakpoint
+            jumping_ = false;
+            if (reason == "breakpoint")
+                reason = "goto";
+        }
+        // Run to Cursor's breakpoint goes at the first stop, wherever it was
+        if (cursorSet_) {
+            cursorSet_ = false;
+            cursorId_ = -1;
+            sendBreakpoints(cursorFile_);
+        }
         if (reason == "exception" && !text(body, "text").empty())
             line("Exception: " + text(body, "text"), "error");
         stopped(thread, reason);
@@ -484,8 +588,11 @@ void Debugs::readFrames()
 {
     if (!client_)
         return;
-    client_->request("stackTrace", {{"threadId", thread_}, {"startFrame", 0}, {"levels", 200}},
-                     then([this](const Json& body) {
+    const int thread = thread_;
+    client_->request("stackTrace", {{"threadId", thread}, {"startFrame", 0}, {"levels", 200}},
+                     then([this, thread](const Json& body) {
+                         if (thread != thread_)
+                             return; // another thread was chosen meanwhile
                          frames_.clear();
                          for (const Json& f : body.value("stackFrames", Json::array())) {
                              Frame frame;
@@ -524,6 +631,27 @@ void Debugs::selectFrame(int index)
     loading_.clear();
     readScopes();
     readWatches();
+    if (onLocation)
+        onLocation();
+    changed();
+}
+
+void Debugs::selectThread(int id)
+{
+    if (state_ != State::Paused || id == thread_)
+        return;
+    bool known = false;
+    for (const Thread& t : threads_)
+        known = known || t.id == id;
+    if (!known)
+        return;
+    thread_ = id;
+    frames_.clear();
+    frame_ = -1;
+    scopes_.clear();
+    children_.clear();
+    loading_.clear();
+    readFrames();
     if (onLocation)
         onLocation();
     changed();
@@ -843,6 +971,84 @@ void Debugs::step(const char* command)
     changed();
 }
 
+void Debugs::runToCursor(const fs::path& file, int line)
+{
+    if (!client_ || state_ != State::Paused || file.empty() || line < 0)
+        return;
+    // A breakpoint of the project's own there stops it anyway
+    const LineBreakpoint* b = breakpoints_.find(file, line);
+    if (!b || !b->enabled) {
+        if (cursorSet_ && cursorFile_ != file)
+            sendBreakpoints(cursorFile_); // an earlier one's file, without it
+        cursorSet_ = true;
+        cursorFile_ = file;
+        cursorLine_ = line;
+        cursorId_ = -1;
+        sendBreakpoints(file);
+    }
+    step("continue");
+}
+
+bool Debugs::setNextStatement(const fs::path& file, int line, std::string& why)
+{
+    if (!client_ || state_ != State::Paused || frames_.empty()) {
+        why = "The program isn't paused";
+        return false;
+    }
+    if (frame_ != 0) {
+        why = "Set Next Statement moves the top frame, and the frame chosen is a caller's. Choose the top one first.";
+        return false;
+    }
+    const Frame& top = frames_.front();
+    if (top.file.empty() || top.file != file) {
+        why = top.file.empty() ? "The top frame has no source." :
+                                 "Set Next Statement stays in the function that's running, in " + top.file.filename().string() + ".";
+        return false;
+    }
+    const int thread = thread_;
+    if (capabilities_.value("supportsGotoTargetsRequest", false)) {
+        client_->request("gotoTargets", {{"source", {{"path", file.string()}}}, {"line", line + 1}},
+                         then([this, thread](const Json& body) {
+                             const Json targets = body.value("targets", Json::array());
+                             if (!targets.is_array() || targets.empty()) {
+                                 if (onMessage)
+                                     onMessage("There's no code on that line to go to");
+                                 return;
+                             }
+                             client_->request("goto", {{"threadId", thread}, {"targetId", number(targets[0], "id")}}, {},
+                                              orElse([this](const std::string& why) {
+                                                  if (onMessage)
+                                                      onMessage("Couldn't set the next statement: " + why);
+                                              }));
+                         }, true),
+                         orElse([this](const std::string& why) {
+                             if (onMessage)
+                                 onMessage("Couldn't set the next statement: " + why);
+                         }, true));
+        return true;
+    }
+    if (adapter_.kind != DebugAdapter::Kind::Gdb) {
+        why = adapter_.id + " can't move the execution point (it has no goto)";
+        return false;
+    }
+    // gdb's DAP mode has no goto: a temporary breakpoint where it goes, and a jump there, in the top frame
+    const std::string location = gdbLocation(file, line);
+    const Json frameId = top.id;
+    client_->request("evaluate", {{"expression", "tbreak " + location}, {"context", "repl"}, {"frameId", frameId}}, {},
+                     orElse([this](const std::string& why) {
+                         if (onMessage)
+                             onMessage("Couldn't set the next statement: " + why);
+                     }));
+    jumping_ = true;
+    client_->request("evaluate", {{"expression", "jump " + location}, {"context", "repl"}, {"frameId", frameId}}, {},
+                     orElse([this](const std::string& why) {
+                         jumping_ = false;
+                         if (onMessage)
+                             onMessage("Couldn't set the next statement: " + why);
+                     }));
+    return true;
+}
+
 void Debugs::resume() { step("continue"); }
 void Debugs::stepOver() { step("next"); }
 void Debugs::stepInto() { step("stepIn"); }
@@ -894,10 +1100,10 @@ void Debugs::stop()
         return;
     }
     if (client_)
-        ended("Stopped.");
+        ended(attached_ ? "Detached from " + current_ + ". It goes on running." : "Stopped.", true);
 }
 
-void Debugs::ended(const std::string& why)
+void Debugs::ended(const std::string& why, bool note)
 {
     if (!partial_.empty()) {
         std::string rest;
@@ -916,7 +1122,8 @@ void Debugs::ended(const std::string& why)
                         dying_.reset();
                 });
             };
-            dying_->request("disconnect", {{"terminateDebuggee", true}}, [gone](const Json&) { gone(); },
+            // A process attached to goes on running
+            dying_->request("disconnect", {{"terminateDebuggee", !attached_}}, [gone](const Json&) { gone(); },
                             [gone](const std::string&) { gone(); });
         }
     }
@@ -932,10 +1139,14 @@ void Debugs::ended(const std::string& why)
     breakpointIds_.clear();
     functionIds_.clear();
     exceptionIds_.clear();
+    cursorSet_ = false;
+    cursorId_ = -1;
+    jumping_ = false;
+    attaching_ = false;
     breakpoints_.clearVerified();
     ++sessions_;
     if (!why.empty())
-        line(why, why == "Stopped." ? "note" : "error");
+        line(why, note ? "note" : "error");
     if (wasRunning && haveExitCode_) {
         line("");
         line("Process finished with exit code " + std::to_string(exitCode_), exitCode_ == 0 ? "note" : "error");

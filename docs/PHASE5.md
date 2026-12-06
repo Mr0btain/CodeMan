@@ -1,6 +1,6 @@
 # Phase 5: Debugger
 
-Status: **in progress**. Parts 1 to 3 are done.
+Status: **in progress**. Parts 1 to 4 are done.
 
 - **Part 1: a first debug session.** A DAP client, gdb's DAP mode and lldb-dap, Debug from a run configuration,
   line breakpoints in the gutter, the execution point, stepping, and a Debug window with frames, a lazy variables
@@ -147,9 +147,55 @@ Status: **in progress**. Parts 1 to 3 are done.
   - Double-clicking a variable asks for a new value: an expression, in the program's language.
   - It's sent with `setVariable`. Everything shown is then read again, as other values may have changed with it.
 
-## Self-test (163 of 163 pass)
+## Getting places (part 4)
 
-The Phase 4 checks pass. These are new in part 3:
+![Set Next Statement: back to an earlier line](phase5/next-statement.png)
+
+- **Run to Cursor** (Alt+F9, the Run menu, while paused) goes on to the caret's line:
+  - It's a breakpoint on that line, sent with the file's own breakpoints, and taken away at the next stop, wherever
+    that is. Breakpoints on the way still stop the program.
+  - A line with a breakpoint of its own just resumes. Nothing shows in the gutter or the Breakpoints view.
+  - The status says "Paused at the cursor".
+- **Set Next Statement** (the Run menu, while paused) makes the caret's line the next to run, without running what's
+  between: back to run a line again, or past one to skip it.
+  - It moves the top frame of the chosen thread, in its own file. With a caller's frame chosen, or the caret in
+    another file, it says why not.
+  - With an adapter that has `gotoTargets` and `goto`, those. gdb's DAP mode has neither, so CodeMan sends gdb's
+    `tbreak` and `jump` to the line, in its explicit form (`-source "…" -line N`). The jump stops at once, at the
+    temporary breakpoint, and the status says "Paused at the new execution point".
+- **Threads**: when the program has more than one, a choice of them shows above the frames ("Thread 2 (demo)").
+  Choosing one reads its frames, and stepping then acts on it. Answers for the thread chosen before are dropped.
+
+  ![Choosing another thread](phase5/threads.png)
+- **Attach to Process…** (Ctrl+Alt+F5, the Run menu) debugs a program that's already running:
+  - A popup lists your own processes, newest first, by name and id, with their command lines. The project's own
+    programs (its targets' executables) come first. Typing filters by name, id or command line.
+  - The adapter starts with `attach` and the process id, and the executable when it's known, so gdb reads its symbols
+    and places the breakpoints at once.
+  - Attaching stops the program (gdb's stop says `attach`): CodeMan sends it on its way, as CLion does. Breakpoints,
+    stepping, values and the rest then work as for a launched program.
+  - **Stop** detaches (`disconnect` without `terminateDebuggee`): the program goes on running.
+  - The status says "Running, attached to demo (4242). Stop detaches."
+  - The list comes from `/proc` on Linux, libproc on macOS, and a Toolhelp snapshot on Windows.
+  - On Linux, when the attach is refused and Yama's `ptrace_scope` is 1 or more, the console says so, with what to
+    change.
+
+  ![Attach to Process](phase5/attach.png)
+
+## Self-test (175 of 175 pass)
+
+The Phase 4 checks pass. These are new in part 4:
+
+- Paused with two threads, the choice of them shows. Choosing the other shows its frames (not `main`), and choosing
+  the first again shows `main` again.
+- Run to Cursor stops at the caret's line, two calls on, and leaves no breakpoint there.
+- Set Next Statement moves back to `work(1)`'s line without running anything; stepping from there runs it again, and
+  the program prints a total with `work(1)` counted twice.
+- Attach to Process lists the project's program first.
+- Attaching (to the program started with an argument that makes it wait) leaves it running. A breakpoint set then
+  stops it in `work()`. Stop detaches, and the program is still running after.
+
+These are new in part 3:
 
 - Watches are added, and the session keeps them.
 - At the stop, the watches are evaluated above the scopes, and one that can't be says why.
@@ -192,11 +238,15 @@ The unit tests cover:
   - conditions, logpoints, function breakpoints and the exception switches;
   - the session file, in both its forms.
 - The expression under the mouse (members, comments, strings, numbers), and the values at the ends of lines.
-- The request arguments for each adapter, the exception filters for each, finding an adapter, and launch arguments.
+- The request arguments for each adapter, the exception filters for each, finding an adapter, and launch and attach
+  arguments. gdb's explicit locations, with quotes and spaces in the path.
+- The process list: none of them CodeMan itself, newest first.
 - Two sessions with the real gdb, when it's installed:
   - initialize, launch, a breakpoint, the stack, an evaluation and a failing one, continue, the exit code and
     `terminated`;
-  - a logpoint, a hit count, a function breakpoint with a condition, and a C++ throw.
+  - a logpoint, a hit count, a function breakpoint with a condition, and a C++ throw;
+  - a `tbreak` and `jump` back to an earlier line, which runs again;
+  - attaching to a running program by its id, and detaching from it.
 
 ## Findings
 
@@ -221,3 +271,12 @@ The unit tests cover:
    `reason: "breakpoint"`. Telling them apart needs the ids from each request's answer.
 8. **gdb shows a reference by its address.** A `const Point&` argument's value is `@0x7fffffffec00`, and a
    reference to an `int` is `@0x7ffe…: 5`. Next to the code, CodeMan shows what's referred to instead.
+9. **gdb's DAP mode can't move the execution point.** gdb 17 has no `gotoTargets` or `goto`. Its own `jump`, sent as
+   a console command, works: with a `tbreak` on the same line first, it stops there at once, as a breakpoint stop
+   with the temporary breakpoint's id, and gdb then reports that breakpoint removed. Before the first `stackTrace`, a
+   console command with a `frameId` fails ("list index out of range"); CodeMan always has the stack by then.
+10. **Attaching stops the program.** gdb's `attach` stops it, with the reason `attach`, after `configurationDone`.
+    `disconnect` with `terminateDebuggee: false` detaches and leaves it running.
+11. **Linux may refuse to attach.** With Yama's `ptrace_scope` at 1 (Ubuntu's default), a debugger may attach only to
+    its own children. A program can allow any debugger with `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)`, which is what
+    the tests' programs do.

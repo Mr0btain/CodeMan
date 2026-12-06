@@ -21,6 +21,7 @@
 #include "ext/Packs.hpp"
 #include "lsp/Positions.hpp"
 #include "core/Process.hpp"
+#include "core/Processes.hpp"
 #include "core/TextFile.hpp"
 
 #include <algorithm>
@@ -58,7 +59,8 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "debug.debug", "run.stop", "run.editConfigurations", "build.chooseTarget", "debug.resume",
-             "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.evaluate", "debug.addWatch",
+             "debug.attach", "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.runToCursor",
+             "debug.setNextStatement", "debug.evaluate", "debug.addWatch",
              "debug.toggleBreakpoint",
              "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
              "debug.viewBreakpoints", "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
@@ -236,6 +238,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     debugs_->onLocation = [this] { showExecutionPoint(); };
     debugs_->onBreakpoints = [this] { showBreakpoints(); };
     debugView_->onFrame = [this](int index) { debugs_->selectFrame(index); };
+    debugView_->onThread = [this](int id) { debugs_->selectThread(id); };
     debugView_->onToggle = [this](const std::string& path) { debugs_->toggle(path); };
     debugView_->onBreakpointOpen = [this](const std::string& key) { openBreakpoint(key); };
     debugView_->onBreakpointEdit = [this](const std::string& key) { editBreakpoint(key); };
@@ -651,6 +654,25 @@ void Workbench::addCommands()
     commands_.add({"debug.stepOver", "Step Over", "Run", [this] { debugs_->stepOver(); }, paused, "codeman://icons/step-over.svg"});
     commands_.add({"debug.stepInto", "Step Into", "Run", [this] { debugs_->stepInto(); }, paused, "codeman://icons/step-into.svg"});
     commands_.add({"debug.stepOut", "Step Out", "Run", [this] { debugs_->stepOut(); }, paused, "codeman://icons/step-out.svg"});
+    auto pausedInEditor = [this] { return debugs_->paused() && editors_->active(); };
+    commands_.add({"debug.runToCursor", "Run to Cursor", "Run",
+                   [this] {
+                       if (EditorTab* tab = editors_->active()) {
+                           saveQuietly();
+                           debugs_->runToCursor(tab->path, int(tab->editor->caretLine()));
+                       }
+                   },
+                   pausedInEditor});
+    commands_.add({"debug.setNextStatement", "Set Next Statement", "Run",
+                   [this] {
+                       EditorTab* tab = editors_->active();
+                       std::string why;
+                       if (tab && !debugs_->setNextStatement(tab->path, int(tab->editor->caretLine()), why))
+                           message(why);
+                   },
+                   pausedInEditor});
+    commands_.add({"debug.attach", "Attach to Process\u2026", "Run", [this] { attachToProcess(); },
+                   [this] { return hasProject(); }});
     commands_.add({"debug.evaluate", "Evaluate Expression\u2026", "Run", [this] { evaluateExpression(); }, paused});
     commands_.add({"debug.addWatch", "Add to Watches", "Run",
                    [this] {
@@ -1719,17 +1741,79 @@ void Workbench::startDebug()
         return;
     }
     saveQuietly();
-    // lldb-dap first for code Clang built, and on macOS
-#ifdef __APPLE__
-    const bool preferLldb = true;
-#else
-    const Toolchain* toolchain = cmake_->toolchain();
-    const bool preferLldb = toolchain && toolchain->kind == Toolchain::Kind::Clang;
-#endif
     // A session opens on the frames and variables; the build's output is in the Build window
     debugView_->showPane(DebugView::Pane::Debugger);
-    if (debugs_->debug(*config, root_, preferLldb))
+    if (debugs_->debug(*config, root_, preferLldb()))
         tools_->show("debug", false);
+}
+
+bool Workbench::preferLldb() const
+{
+#ifdef __APPLE__
+    return true;
+#else
+    const Toolchain* toolchain = cmake_->toolchain();
+    return toolchain && toolchain->kind == Toolchain::Kind::Clang;
+#endif
+}
+
+std::vector<QuickItem> Workbench::processItems(const std::string& query, std::size_t count)
+{
+    struct Scored {
+        int score;
+        QuickItem item;
+    };
+    // The project's own programs first: what's being worked on is what gets attached to
+    std::vector<fs::path> artifacts;
+    for (const CMakeTarget& target : cmake_->model().targets)
+        for (const fs::path& artifact : target.artifacts)
+            artifacts.push_back(artifact.lexically_normal());
+    std::vector<Scored> scored;
+    for (const ProcessInfo& p : runningProcesses()) {
+        const std::string id = std::to_string(p.pid);
+        QuickItem item;
+        item.section = "Processes";
+        item.text = p.name + "  " + id;
+        item.detail = p.command;
+        int score = 0;
+        if (!query.empty()) {
+            if (query == id) {
+                score = 100000;
+            } else {
+                FuzzyMatch match = fuzzyMatch(query, item.text);
+                if (!match.matched) {
+                    if (p.command.find(query) == std::string::npos)
+                        continue;
+                } else {
+                    score = match.score;
+                    item.positions = std::move(match.positions);
+                }
+            }
+        }
+        const bool ours = !p.executable.empty() &&
+                          std::find(artifacts.begin(), artifacts.end(), p.executable.lexically_normal()) != artifacts.end();
+        if (ours)
+            item.section = "This project's programs";
+        item.run = [this, pid = p.pid, name = p.name, exe = p.executable] {
+            debugView_->showPane(DebugView::Pane::Debugger);
+            if (debugs_->attach(pid, name, exe, root_, preferLldb()))
+                tools_->show("debug", false);
+        };
+        scored.push_back({score + (ours ? 50000 : 0), std::move(item)});
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) { return a.score > b.score; });
+    std::vector<QuickItem> items;
+    for (std::size_t i = 0; i < scored.size() && i < count; ++i)
+        items.push_back(std::move(scored[i].item));
+    return items;
+}
+
+void Workbench::attachToProcess(std::string query)
+{
+    if (!hasProject())
+        return;
+    quick_.open("Attach to Process", "Name, process id or command line",
+                [this](const std::string& q) { return processItems(q, 80); }, std::move(query));
 }
 
 void Workbench::toggleBreakpoint(const fs::path& file, std::size_t line)

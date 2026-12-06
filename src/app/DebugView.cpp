@@ -32,9 +32,10 @@ std::string describe(const Debugs& debugs)
     case Debugs::State::Building:
         return "Building " + debugs.current() + "…";
     case Debugs::State::Starting:
-        return "Starting " + debugs.current() + " under " + debugs.adapter() + "…";
+        return debugs.attached() ? "Attaching " + debugs.adapter() + " to " + debugs.current() + "…"
+                                 : "Starting " + debugs.current() + " under " + debugs.adapter() + "…";
     case Debugs::State::Running:
-        return "Running.";
+        return debugs.attached() ? "Running, attached to " + debugs.current() + ". Stop detaches." : "Running.";
     case Debugs::State::Paused: {
         const std::string& reason = debugs.stopReason();
         std::string text = reason == "breakpoint" || reason == "function breakpoint" ? "Paused at a breakpoint"
@@ -42,6 +43,8 @@ std::string describe(const Debugs& debugs)
                            : reason == "pause"                                        ? "Paused"
                            : reason == "exception"                                    ? "Paused at an exception"
                            : reason == "signal"                                       ? "Paused by a signal"
+                           : reason == "cursor"                                       ? "Paused at the cursor"
+                           : reason == "goto"                                         ? "Paused at the new execution point"
                            : reason.empty()                                           ? "Paused"
                                                                                       : "Paused (" + reason + ")";
         for (const Debugs::Thread& t : debugs.threads())
@@ -106,6 +109,8 @@ std::string breakpointRow(const std::string& key, bool enabled, const std::strin
 
 } // namespace
 
+bool DebugView::threadChoiceShown() const { return !threadsRow_->IsClassSet("cm-hidden"); }
+
 std::vector<std::string> DebugView::paneNames() { return {"Debugger", "Console", "Breakpoints"}; }
 
 std::string DebugView::lineKey(const std::filesystem::path& file, int line)
@@ -117,6 +122,7 @@ DebugView::DebugView(Rml::Element* content)
 {
     content->SetInnerRML("<div class=\"cm-debug-main\">"
                          "<div class=\"cm-debug-frames-pane\"><div class=\"cm-debug-status tm-caption tm-muted\"/>"
+                         "<div class=\"cm-debug-threads cm-hidden\"/>"
                          "<div class=\"cm-debug-frames tm-scroll\" tabindex=\"0\"/></div>"
                          "<div class=\"cm-debug-values\"><div class=\"cm-watch-row\"/>"
                          "<div class=\"cm-debug-variables tm-scroll\" tabindex=\"0\"/></div></div>"
@@ -125,7 +131,8 @@ DebugView::DebugView(Rml::Element* content)
                          "<div class=\"cm-bp-list tm-scroll\" tabindex=\"0\"/></div>");
     main_ = content->GetChild(0);
     status_ = main_->GetChild(0)->GetChild(0);
-    frames_ = main_->GetChild(0)->GetChild(1);
+    threadsRow_ = main_->GetChild(0)->GetChild(1);
+    frames_ = main_->GetChild(0)->GetChild(2);
     variables_ = main_->GetChild(1)->GetChild(1);
     consolePane_ = content->GetChild(1);
     breakpointsPane_ = content->GetChild(2);
@@ -138,6 +145,11 @@ DebugView::DebugView(Rml::Element* content)
         const std::string index = rowAttribute(event, frames_, "data-frame");
         if (!index.empty() && onFrame)
             onFrame(std::stoi(index));
+    });
+    threads_ = tmui::Dropdown(threadsRow_, {}, {}, {.placeholder = "Thread", .size = tmui::Size::Small});
+    threads_.onSelect([this, alive](const std::string& value) {
+        if (!alive.expired() && onThread && !value.empty())
+            onThread(std::stoi(value));
     });
     tmui::TextField watchField(main_->GetChild(1)->GetChild(0),
                                {.placeholder = "Add a watch: an expression, Enter adds it", .size = tmui::Size::Small,
@@ -256,6 +268,24 @@ void DebugView::show(const Debugs& debugs)
     if (status_->GetInnerRML() != status)
         status_->SetInnerRML(status);
     console_->setInputEnabled(debugs.state() == Debugs::State::Paused || debugs.state() == Debugs::State::Running);
+
+    // The threads, when there's a choice
+    std::vector<tmui::Option> threadOptions;
+    std::string threadKey;
+    if (debugs.paused())
+        for (const Debugs::Thread& t : debugs.threads()) {
+            threadOptions.push_back({.value = std::to_string(t.id),
+                                     .label = "Thread " + std::to_string(t.id) + (t.name.empty() ? "" : " (" + t.name + ")")});
+            threadKey += threadOptions.back().value + "\x1f" + threadOptions.back().label + "\x1e";
+        }
+    threadKey += "@" + std::to_string(debugs.thread());
+    if (threadKey != shownThreads_) {
+        shownThreads_ = threadKey;
+        threadChoices_ = threadOptions.size();
+        threads_.setOptions(threadOptions);
+        threads_.setValue(std::to_string(debugs.thread()));
+        threadsRow_->SetClass("cm-hidden", threadOptions.size() < 2);
+    }
 
     std::string rml;
     frameRows_ = 0;

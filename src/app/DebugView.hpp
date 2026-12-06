@@ -2,8 +2,8 @@
 
 // The Debug tool window. Its header switches between three views:
 //
-// - Debugger: on the left, what the session is doing ("Paused at a breakpoint") and the stopped thread's frames,
-//   the chosen one marked; on the right, the variables tree: scopes, then variables, each with its value and type.
+// - Debugger: on the left, what the session is doing ("Paused at a breakpoint"), a choice of thread when there's more
+//   than one, and the chosen thread's frames, the chosen one marked; on the right, the variables tree: scopes, then variables, each with its value and type.
 //   Clicking a frame chooses it; clicking a row with children opens or closes it. Above the tree, a field adds a
 //   watch (Enter); watches come first in the tree, each with a cross to remove it. Double-clicking a variable sets its
 //   value; double-clicking a watch changes its expression.
@@ -14,6 +14,8 @@
 //   line breakpoint shows its line; double-clicking one, or its pencil, edits it; its cross removes it.
 //
 // Breakpoint rows are named by a key: "L" + line (from 0) + ":" + file, "F" + function, or "Xthrown" and "Xcaught".
+
+#include <tmui/components/Selection.hpp>
 
 #include <filesystem>
 #include <functional>
@@ -47,6 +49,9 @@ public:
     Pane pane() const { return pane_; }
     std::string paneName() const;
     std::size_t frameRows() const { return frameRows_; }
+    /** Whether the thread choice shows, and how many threads it offers */
+    bool threadChoiceShown() const;
+    std::size_t threadChoices() const { return threadChoices_; }
     std::size_t variableRows() const { return variableRows_; }
     std::size_t breakpointRows() const { return breakpointRows_; }
     void focus();
@@ -55,6 +60,8 @@ public:
     static std::string lineKey(const std::filesystem::path& file, int line);
 
     std::function<void(int index)> onFrame;
+    /** Another thread was chosen, by its id */
+    std::function<void(int id)> onThread;
     std::function<void(const std::string& path)> onToggle;
     std::function<void(const std::string& expression)> onAddWatch;
     std::function<void(int index)> onRemoveWatch;
@@ -73,6 +80,10 @@ private:
     Rml::Element* main_ = nullptr;
     Rml::Element* status_ = nullptr;
     Rml::Element* frames_ = nullptr;
+    Rml::Element* threadsRow_ = nullptr;
+    tmui::Dropdown threads_;
+    std::string shownThreads_;
+    std::size_t threadChoices_ = 0;
     Rml::Element* variables_ = nullptr;
     Rml::Element* watchInput_ = nullptr;
     Rml::Element* consolePane_ = nullptr;

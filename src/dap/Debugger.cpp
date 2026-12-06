@@ -89,6 +89,27 @@ nlohmann::json launchArguments(DebugAdapter::Kind kind, const fs::path& program,
     return json;
 }
 
+nlohmann::json attachArguments(DebugAdapter::Kind kind, int pid, const fs::path& program)
+{
+    nlohmann::json json = {{"pid", pid}};
+    if (!program.empty())
+        json["program"] = program.string();
+    if (kind == DebugAdapter::Kind::LldbDap)
+        json["stopOnEntry"] = false;
+    return json;
+}
+
+std::string gdbLocation(const fs::path& file, int line)
+{
+    std::string quoted;
+    for (char c : file.generic_string()) {
+        if (c == '"' || c == '\\')
+            quoted += '\\';
+        quoted += c;
+    }
+    return "-source \"" + quoted + "\" -line " + std::to_string(line + 1);
+}
+
 namespace {
 
 void putConditions(nlohmann::json& json, const std::string& condition, const std::string& hitCondition,

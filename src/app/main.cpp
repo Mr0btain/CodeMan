@@ -8,6 +8,7 @@
 
 #include "Workbench.hpp"
 #include "core/Process.hpp"
+#include "core/Processes.hpp"
 #include "dap/Debugger.hpp"
 #include "core/Sha256.hpp"
 #include "core/Zip.hpp"
@@ -1618,6 +1619,156 @@ public:
             bench_.debugView().onRemoveWatch(0);
             frames(1);
             check("Watches can be removed", debugs.watches().empty() && bench_.currentSession().watches.empty());
+
+            // Phase 5, part 4: getting places. A helper thread, then work() three times; with an argument, it goes on
+            // working for a while, to attach to
+            writeFile(mainFile, "#include <cstdio>\n"
+                                "#include <cstring>\n"
+                                "#include <thread>\n"
+                                "#include <unistd.h>\n"
+                                "#ifdef __linux__\n"
+                                "#include <sys/prctl.h>\n"
+                                "#endif\n"
+                                "int work(int n) {\n"
+                                "    int w = n * 2;\n"
+                                "    return w;\n"
+                                "}\n"
+                                "int main(int argc, char** argv) {\n"
+                                "#ifdef __linux__\n"
+                                "    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);\n"
+                                "#endif\n"
+                                "    std::thread helper([] { for (int i = 0; i < 600; ++i) usleep(100000); });\n"
+                                "    helper.detach();\n"
+                                "    int total = 0;\n"
+                                "    total += work(1);\n"
+                                "    total += work(2);\n"
+                                "    total += work(3);\n"
+                                "    std::printf(\"total %d\\n\", total);\n"
+                                "    for (int i = 0; argc > 1 && !std::strcmp(argv[1], \"wait\") && i < 600; ++i) {\n"
+                                "        usleep(50000);\n"
+                                "        total += work(i);\n"
+                                "    }\n"
+                                "    return 0;\n"
+                                "}\n");
+            tab = bench_.editors().find(mainFile);
+            waitFor([&] { return tab && tab->editor->buffer().lineCount() >= 28; }, 10000);
+            tab->editor->setCaret(tab->editor->buffer().lineStart(17));
+            bench_.commands().run("debug.toggleBreakpoint");
+            bench_.commands().run("debug.debug");
+            waitFor([&] { return debugs.paused() && debugs.frame() >= 0 && debugs.threads().size() >= 2; }, 120000);
+            frames(2);
+            const int mainThread = debugs.thread();
+            check("Paused with two threads, the choice of them shows",
+                  debugs.paused() && debugs.location().second == 18 && debugs.threads().size() == 2 &&
+                      bench_.debugView().threadChoiceShown() && bench_.debugView().threadChoices() == 2);
+            int helperThread = 0;
+            for (const cm::Debugs::Thread& t : debugs.threads())
+                if (t.id != mainThread)
+                    helperThread = t.id;
+            bench_.debugView().onThread(helperThread);
+            waitFor([&] { return debugs.thread() == helperThread && !debugs.frames().empty(); }, 10000);
+            auto hasMain = [&] {
+                for (const cm::Debugs::Frame& f : debugs.frames())
+                    if (f.name == "main")
+                        return true;
+                return false;
+            };
+            check("Choosing the other thread shows its frames", debugs.thread() == helperThread && !debugs.frames().empty() && !hasMain());
+            waitFor([&] { return !debugs.rows().empty(); }, 10000);
+            frames(2);
+            snap("threads.png");
+            bench_.debugView().onThread(mainThread);
+            waitFor([&] { return debugs.thread() == mainThread && !debugs.frames().empty(); }, 10000);
+            check("And back", debugs.frames().size() >= 1 && debugs.frames()[0].name == "main" && debugs.location().second == 18);
+
+            // Run to Cursor: on to work(3)'s line, past two calls
+            tab->editor->setCaret(tab->editor->buffer().lineStart(20));
+            int stops7 = debugs.stops();
+            bench_.commands().run("debug.runToCursor");
+            waitFor([&] { return debugs.stops() > stops7 && debugs.paused() && !localValue("total").empty(); }, 20000);
+            check("Run to Cursor stops at the caret's line, and leaves no breakpoint there",
+                  debugs.stopReason() == "cursor" && debugs.location().second == 21 && localValue("total") == "6" &&
+                      !breakpoints.find(mainFile, 20) && tab->editor->breakpoints().size() == 1);
+            if (debugs.location().second != 20 || localValue("total") != "6")
+                std::printf("       %s at %d, total %s\n", debugs.stopReason().c_str(), debugs.location().second,
+                            localValue("total").c_str());
+
+            // Set Next Statement: back to work(1)'s line, which runs again
+            tab->editor->setCaret(tab->editor->buffer().lineStart(18));
+            stops7 = debugs.stops();
+            bench_.commands().run("debug.setNextStatement");
+            waitFor([&] { return debugs.stops() > stops7 && debugs.paused() && debugs.frame() >= 0; }, 20000);
+            check("Set Next Statement moves the execution point without running what's between",
+                  debugs.stopReason() == "goto" && debugs.location().second == 19 &&
+                      tab->editor->executionLine() == 18);
+            waitFor([&] { return !localValue("total").empty(); }, 10000);
+            frames(2);
+            snap("next-statement.png");
+            stops7 = debugs.stops();
+            bench_.commands().run("debug.stepOver");
+            waitFor([&] { return debugs.stops() > stops7 && debugs.paused() && localValue("total") == "8"; }, 20000);
+            check("Stepping from there runs that line again", debugs.location().second == 20 && localValue("total") == "8");
+            const int sessions7 = debugs.sessions();
+            bench_.commands().run("debug.resume");
+            waitFor([&] { return debugs.sessions() > sessions7; }, 20000);
+            check("The program ends with work(1) run twice", debugs.console().find("total 18") != std::string::npos);
+            if (debugs.console().find("total 18") == std::string::npos)
+                std::printf("       %s\n", debugs.console().c_str());
+            bench_.commands().run("debug.removeAllBreakpoints");
+
+            // Attach to the program, running with an argument so it waits
+            fs::path executable;
+            for (const cm::CMakeTarget& target : cmake.model().targets)
+                if (target.name == "demo" && !target.artifacts.empty())
+                    executable = target.artifacts.front();
+            auto running = cm::Process::start({executable.string(), "wait"}, project_.string());
+            std::string pid;
+            waitFor([&] {
+                for (const cm::ProcessInfo& p : cm::runningProcesses())
+                    if (p.executable == executable)
+                        pid = std::to_string(p.pid);
+                return !pid.empty();
+            }, 5000);
+            bench_.attachToProcess();
+            frames(2);
+            const std::vector<cm::QuickItem> items = bench_.quickOpen().items();
+            check("Attach to Process lists the project's program first",
+                  bench_.quickOpen().isOpen() && !items.empty() && items[0].section == "This project's programs" &&
+                      items[0].text == "demo  " + pid);
+            // The screenshot shows only it: its id as the query
+            bench_.quickOpen().close();
+            bench_.attachToProcess(pid);
+            frames(2);
+            snap("attach.png");
+            if (items.empty() || items[0].text != "demo  " + pid)
+                for (std::size_t i = 0; i < items.size() && i < 3; ++i)
+                    std::printf("       %s | %s (want %s)\n", items[i].section.c_str(), items[i].text.c_str(), pid.c_str());
+            const bool restricted = cm::attachRestriction().find("is 1") == std::string::npos && !cm::attachRestriction().empty();
+            if (restricted || items.empty() || !running) {
+                std::printf("[skip] attaching isn't allowed here, or the program didn't start\n");
+                bench_.quickOpen().close();
+            } else {
+                std::function<void()> choose = items[0].run;
+                bench_.quickOpen().close();
+                choose();
+                waitFor([&] { return debugs.attached() && debugs.state() == cm::Debugs::State::Running; }, 20000);
+                check("Attaching leaves the program running", debugs.attached() && debugs.state() == cm::Debugs::State::Running &&
+                                                                   tools.visible("debug"));
+                // A breakpoint set now stops it in work()
+                tab->editor->setCaret(tab->editor->buffer().lineStart(8));
+                bench_.commands().run("debug.toggleBreakpoint");
+                waitFor([&] { return debugs.paused() && debugs.frame() >= 0; }, 20000);
+                check("A breakpoint set while attached stops the program",
+                      debugs.paused() && debugs.location().first == mainFile && debugs.location().second == 9);
+                bench_.commands().run("debug.toggleBreakpoint");
+                debugs.stop();
+                frames(1);
+                check("Stop detaches, and the program goes on",
+                      !debugs.busy() && debugs.console().find("Detached from demo") != std::string::npos);
+                running->terminate();
+                check("It was still running", running->wait() == -1);
+            }
+            running.reset();
             tools.hide("debug");
             frames(1);
         }

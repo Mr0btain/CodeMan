@@ -8,7 +8,12 @@
 // - When the program stops (a breakpoint, a step, Pause), the threads and the stopped thread's frames are read. The
 //   top frame with a source is chosen; its scopes and the first one's variables (Locals) are read at once, the rest
 //   when they're opened. What was open stays open at the next stop, by its path of names.
-// - Resume, Pause, Step Over, Step Into and Step Out act on the stopped thread. Stop ends the program and the adapter.
+// - Resume, Pause, Step Over, Step Into and Step Out act on the chosen thread: the stopped one, or another chosen
+//   while paused. Stop ends the program and the adapter; for a process attached to, it detaches and leaves it running.
+// - Run to Cursor goes on to a line: a breakpoint there, sent with the file's own until the next stop. Set Next
+//   Statement moves the top frame to another line without running what's between (gotoTargets and goto, or gdb's
+//   tbreak and jump, as gdb's DAP mode has no goto).
+// - Attach: a running process, by its id, instead of launching. The stop that attaching makes is gone on from.
 // - Breakpoints (on lines, on functions, on C++ exceptions) changed while a session runs are sent at once; the
 //   adapter's word on each (verified or not) is kept. A stop says which kind stopped it.
 // - Watches: expressions evaluated in the chosen frame at each stop, shown above the scopes in the variables tree,
@@ -90,6 +95,14 @@ public:
 
     /** Debugs [config]; false (and onMessage says why) if it can't start */
     bool debug(const RunConfiguration& config, const std::filesystem::path& projectRoot, bool preferLldb);
+    /**
+     * Attaches to process [pid] ([name] for the status; [program] its executable, if known); false (and onMessage
+     * says why) if it can't start
+     */
+    bool attach(int pid, const std::string& name, const std::filesystem::path& program,
+                const std::filesystem::path& projectRoot, bool preferLldb);
+    /** The session attached to a running process, rather than launching one: Stop detaches */
+    bool attached() const { return attached_; }
     /** A build finished: starts the session that waited for it */
     void buildFinished(bool ok);
 
@@ -98,6 +111,13 @@ public:
     void stepOver();
     void stepInto();
     void stepOut();
+    /** Goes on to [line] (from 0) of [file], stopping on the way at breakpoints */
+    void runToCursor(const std::filesystem::path& file, int line);
+    /**
+     * Makes [line] (from 0) of [file] the next to run, in the top frame of the chosen thread. False, with [why], if it
+     * can't (another file, a caller's frame chosen, an adapter without a way)
+     */
+    bool setNextStatement(const std::filesystem::path& file, int line, std::string& why);
     /** Ends the program and the adapter (or the build it waits for) */
     void stop();
     /** The project closed */
@@ -139,6 +159,8 @@ public:
 
     const std::vector<Thread>& threads() const { return threads_; }
     int thread() const { return thread_; }
+    /** Chooses another thread while paused: its frames are read, and stepping acts on it */
+    void selectThread(int id);
     const std::vector<Frame>& frames() const { return frames_; }
     /** The chosen frame's index in frames(), or -1 */
     int frame() const { return frame_; }
@@ -157,7 +179,8 @@ public:
     /** How many sessions have ended, and how many stops there were, for tests */
     int sessions() const { return sessions_; }
     int stops() const { return stops_; }
-    /** Why the program last stopped: "breakpoint", "step", "pause", ... */
+    /** Why the program last stopped: "breakpoint", "step", "pause", "cursor" (Run to Cursor), "goto" (Set Next
+     * Statement), ... */
     const std::string& stopReason() const { return stopReason_; }
 
     /** A session started: clear the console */
@@ -173,6 +196,8 @@ public:
 
 private:
     void launch();
+    /** Starts the adapter in [dir] and initializes it; [then] sends launch or attach. False if it didn't start */
+    bool startAdapter(const std::filesystem::path& dir, std::function<void()> then);
     void event(const std::string& name, const DapClient::Json& body);
     void configure();
     void sendBreakpoints(const std::filesystem::path& file);
@@ -186,7 +211,8 @@ private:
     void readVariables(int reference, const std::string& path);
     void readWatches();
     void readWatch(std::size_t index);
-    void ended(const std::string& why);
+    /** The session ended: [why] for the console, an error unless [note] */
+    void ended(const std::string& why, bool note = false);
     void output(const std::string& text, const std::string& category);
     void line(const std::string& text, const std::string& tone = {});
     void changed();
@@ -217,6 +243,16 @@ private:
     std::unordered_map<int, std::string> functionIds_;
     std::set<int> exceptionIds_;
     bool haveExitCode_ = false;
+    bool attached_ = false;
+    // Attached, and the stop that attaching makes hasn't come yet
+    bool attaching_ = false;
+    // Run to Cursor's breakpoint, until the next stop: its file and line (from 0), and the adapter's id for it
+    bool cursorSet_ = false;
+    std::filesystem::path cursorFile_;
+    int cursorLine_ = 0;
+    int cursorId_ = -1;
+    // Set Next Statement through gdb's jump: the next stop is where it went
+    bool jumping_ = false;
     DapClient::Json capabilities_ = DapClient::Json::object();
     bool configured_ = false;
     // Each session's posts carry its generation, so a late one from an earlier session is dropped

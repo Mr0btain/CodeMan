@@ -41,6 +41,18 @@ nlohmann::json launchArguments(DebugAdapter::Kind kind, const std::filesystem::p
                                const std::vector<std::string>& args, const std::filesystem::path& cwd,
                                const std::vector<std::pair<std::string, std::string>>& environment);
 
+/**
+ * The attach request's arguments for process [pid] under [kind]. [program] is its executable, when known: gdb reads
+ * its symbols from it before attaching, so breakpoints are placed at once
+ */
+nlohmann::json attachArguments(DebugAdapter::Kind kind, int pid, const std::filesystem::path& program);
+
+/**
+ * A place in gdb's explicit location form, for its commands (tbreak, jump): -source "file" -line N, with [line] from
+ * 0. The path is written with forward slashes and quoted, so spaces and backslashes are safe
+ */
+std::string gdbLocation(const std::filesystem::path& file, int line);
+
 struct LineBreakpoint {
     std::filesystem::path file;
     /** From 0 */

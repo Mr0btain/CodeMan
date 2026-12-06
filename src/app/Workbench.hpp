@@ -76,6 +76,8 @@ public:
     EditorArea& editors() { return *editors_; }
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
+    /** Attach to Process: the running processes to pick from (the project's own first), by name, id or command line */
+    void attachToProcess(std::string query = {});
     FindInFilesView& findInFiles() { return *findInFiles_; }
     bool findWindowVisible() const { return tools_->visible("find"); }
     ToolWindows& toolWindows() { return *tools_; }
@@ -141,6 +143,7 @@ private:
 
     void gotoFile(std::string query = {});
     void findAction(std::string query = {});
+    std::vector<QuickItem> processItems(const std::string& query, std::size_t count);
     void searchEverywhere();
     void recentFiles();
     std::vector<QuickItem> fileItems(const std::string& query, std::size_t count);
@@ -203,6 +206,8 @@ private:
     bool debugRenderPending_ = false;
     /** Saves the files and debugs the chosen configuration, showing the Debug window */
     void startDebug();
+    /** lldb-dap first: for code Clang built, and on macOS */
+    bool preferLldb() const;
     /** Toggles a breakpoint on [line] of [file] (from 0) */
     void toggleBreakpoint(const std::filesystem::path& file, std::size_t line);
     /** Edits the breakpoint on [line] of [file]: its condition, hit count and log message; adds one if there's none */

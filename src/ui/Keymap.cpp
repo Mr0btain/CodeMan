@@ -253,6 +253,8 @@ Keymap Keymap::defaults()
     keymap.bind("debug.toggleBreakpoint", "Mod+F8");
     keymap.bind("debug.editBreakpoint", "Mod+Shift+F8");
     keymap.bind("debug.evaluate", "Alt+F8");
+    keymap.bind("debug.runToCursor", "Alt+F9");
+    keymap.bind("debug.attach", "Mod+Alt+F5");
     keymap.bind("view.hideToolWindows", "Mod+Shift+F12");
     keymap.bind("view.focusEditor", "Escape");
     return keymap;

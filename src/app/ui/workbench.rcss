@@ -652,7 +652,7 @@ cm-editor {
 /* The top bar's build target and Build button */
 #build-target { max-width: 240dp; }
 #build-target-name { overflow: hidden; white-space: nowrap; }
-#build-target.cm-hidden, #build-button.cm-hidden, #debug-button.cm-hidden, .cm-debug-main.cm-hidden, .cm-debug-console.cm-hidden, .cm-debug-breakpoints.cm-hidden { display: none; }
+#build-target.cm-hidden, #build-button.cm-hidden, #debug-button.cm-hidden, .cm-debug-main.cm-hidden, .cm-debug-threads.cm-hidden, .cm-debug-console.cm-hidden, .cm-debug-breakpoints.cm-hidden { display: none; }
 .cm-widget-icon { width: 16dp; height: 16dp; image-color: var(--tm-text-muted); }
 #build-stop-button { image-color: var(--tm-danger); }
 /* Run Configurations */
@@ -687,6 +687,7 @@ cm-editor {
 .cm-debug-main { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; }
 .cm-debug-frames-pane { display: flex; flex-direction: column; width: 34%; min-width: 220dp; min-height: 0; border-right: 1dp var(--tm-hairline); }
 .cm-debug-status { padding: 4dp 12dp; white-space: normal; }
+.cm-debug-threads { padding: 0 8dp 4dp 8dp; }
 .cm-debug-frames { flex: 1 1 0; min-height: 0; padding: 0 4dp 4dp 4dp; focus: auto; }
 .cm-debug-values { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
 .cm-evaluate-result { min-height: 24dp; padding: 6dp 2dp; white-space: pre-wrap; font-family: var(--tm-font-mono); }

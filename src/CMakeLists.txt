@@ -3,6 +3,7 @@ add_library(codeman-core STATIC
     core/Commands.cpp
     core/FileWatcher.cpp
     core/Process.cpp
+    core/Processes.cpp
     core/Search.cpp
     core/Sha256.cpp
     core/Zip.cpp

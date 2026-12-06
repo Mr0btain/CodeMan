@@ -1,5 +1,6 @@
 #include "TempDir.hpp"
 #include "core/Process.hpp"
+#include "core/Processes.hpp"
 #include "dap/DapClient.hpp"
 #include "dap/Debugger.hpp"
 
@@ -9,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <thread>
 
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
@@ -200,6 +202,32 @@ TEST_CASE("debug adapters and launching")
     const Json lldb = cm::launchArguments(Kind::LldbDap, "/p/demo", {}, "/p", {{"X", "1"}});
     CHECK(lldb["env"] == Json{"X=1"});
     CHECK(lldb["stopOnEntry"] == false);
+
+    const Json attachGdb = cm::attachArguments(Kind::Gdb, 42, "/p/demo");
+    CHECK(attachGdb["pid"] == 42);
+    CHECK(attachGdb["program"] == "/p/demo");
+    CHECK_FALSE(attachGdb.contains("stopOnEntry"));
+    const Json attachLldb = cm::attachArguments(Kind::LldbDap, 42, {});
+    CHECK_FALSE(attachLldb.contains("program"));
+    CHECK(attachLldb["stopOnEntry"] == false);
+
+    CHECK(cm::gdbLocation("/p/main.cpp", 6) == "-source \"/p/main.cpp\" -line 7");
+    CHECK(cm::gdbLocation("/my \"p\"/a b.cpp", 0) == "-source \"/my \\\"p\\\"/a b.cpp\" -line 1");
+}
+
+TEST_CASE("the processes to attach to")
+{
+    const std::vector<cm::ProcessInfo> processes = cm::runningProcesses();
+#ifdef __linux__
+    // At least the test runner's parent; never the runner itself
+    CHECK_FALSE(processes.empty());
+#endif
+    for (const cm::ProcessInfo& p : processes) {
+        CHECK(p.pid > 0);
+        CHECK_FALSE(p.command.empty());
+    }
+    CHECK(std::is_sorted(processes.begin(), processes.end(),
+                         [](const cm::ProcessInfo& a, const cm::ProcessInfo& b) { return a.pid > b.pid; }));
 }
 
 namespace {
@@ -448,4 +476,128 @@ TEST_CASE("breakpoint kinds with gdb")
     ask("disconnect", Json::object());
     inbox.wait("<disconnect");
     client.reset();
+}
+
+TEST_CASE("moving the execution point, and attaching, with gdb")
+{
+    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", false);
+    if (!gdb || cm::findOnPath("c++").empty()) {
+        MESSAGE("gdb or c++ isn't installed: skipped");
+        return;
+    }
+    TempDir dir;
+    // It lets any debugger attach (Yama's ptrace_scope), then waits a while
+    const fs::path source = dir.write("main.cpp", "#include <cstdio>\n"
+                                                  "#include <unistd.h>\n"
+                                                  "#ifdef __linux__\n"
+                                                  "#include <sys/prctl.h>\n"
+                                                  "#endif\n"
+                                                  "int main(int argc, char**) {\n"
+                                                  "#ifdef __linux__\n"
+                                                  "    prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY, 0, 0, 0);\n"
+                                                  "#endif\n"
+                                                  "    int a = 1;\n"
+                                                  "    a = 2;\n"
+                                                  "    a = 3;\n"
+                                                  "    std::printf(\"a=%d\\n\", a);\n"
+                                                  "    for (int i = 0; argc > 1 && i < 300; ++i)\n"
+                                                  "        usleep(100000);\n"
+                                                  "    return a;\n"
+                                                  "}\n");
+    const fs::path program = dir.path / "demo";
+    auto compiler = cm::Process::start({"c++", "-g", "-O0", source.string(), "-o", program.string()}, dir.path.string(), true);
+    REQUIRE(compiler);
+    char sink[4096];
+    while (compiler->read(sink, sizeof sink)) {
+    }
+    REQUIRE(compiler->wait() == 0);
+
+    auto session = [&](auto&& body) {
+        Inbox inbox;
+        cm::DapClient::Options options;
+        options.command = gdb->command;
+        options.workingDir = dir.path.string();
+        options.onEvent = [&](const std::string& name, const Json& b) { inbox.add(name, b); };
+        options.onExit = [&](bool) {
+            std::lock_guard lock(inbox.mutex);
+            inbox.exited = true;
+            inbox.changed.notify_all();
+        };
+        auto client = cm::DapClient::start(options);
+        REQUIRE(client);
+        auto ask = [&](const std::string& command, Json args) {
+            client->request(command, std::move(args), [&, command](const Json& b) { inbox.add("<" + command, b); },
+                            [&, command](const std::string& why) { inbox.add("!" + command, {{"why", why}}); });
+        };
+        ask("initialize", cm::DapClient::initializeArguments("gdb"));
+        REQUIRE(inbox.wait("<initialize") >= 0);
+        body(inbox, ask);
+        ask("disconnect", {{"terminateDebuggee", false}});
+        inbox.wait("<disconnect");
+        client.reset();
+    };
+
+    SUBCASE("set next statement: tbreak and jump")
+    {
+        session([&](Inbox& inbox, auto& ask) {
+            ask("launch", cm::launchArguments(gdb->kind, program, {}, dir.path, {}));
+            REQUIRE(inbox.wait("initialized") >= 0);
+            ask("setBreakpoints", {{"source", {{"path", source.string()}}}, {"breakpoints", {{{"line", 12}}}}});
+            ask("configurationDone", Json::object());
+            int stop = inbox.wait("stopped");
+            REQUIRE(stop >= 0);
+            ask("stackTrace", {{"threadId", 1}});
+            REQUIRE(inbox.wait("<stackTrace") >= 0);
+            // Back to "a = 2;" (line 11, from 0 10), past it again, and a is still 2 there
+            ask("evaluate", {{"expression", "tbreak " + cm::gdbLocation(source, 10)}, {"context", "repl"}, {"frameId", 0}});
+            ask("evaluate", {{"expression", "jump " + cm::gdbLocation(source, 10)}, {"context", "repl"}, {"frameId", 0}});
+            stop = inbox.wait("stopped", std::size_t(stop) + 1);
+            REQUIRE(stop >= 0);
+            CHECK(inbox.body(stop)["reason"] == "breakpoint");
+            const std::size_t after = inbox.events.size();
+            ask("stackTrace", {{"threadId", 1}});
+            const int trace = inbox.wait("<stackTrace", after);
+            REQUIRE(trace >= 0);
+            CHECK(inbox.body(trace)["stackFrames"][0]["line"] == 11);
+            ask("next", {{"threadId", 1}});
+            stop = inbox.wait("stopped", std::size_t(stop) + 1);
+            REQUIRE(stop >= 0);
+            ask("continue", {{"threadId", 1}});
+            const int exited = inbox.wait("exited", std::size_t(stop));
+            REQUIRE(exited >= 0);
+            CHECK(inbox.body(exited)["exitCode"] == 3);
+        });
+    }
+
+    SUBCASE("attach to a running process, and detach")
+    {
+        if (!cm::attachRestriction().empty() && cm::attachRestriction().find("is 1") == std::string::npos) {
+            MESSAGE("attaching isn't allowed here: skipped");
+            return;
+        }
+        auto target = cm::Process::start({program.string(), "wait"}, dir.path.string());
+        REQUIRE(target);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        int pid = 0;
+        for (const cm::ProcessInfo& p : cm::runningProcesses())
+            if (p.executable == program)
+                pid = p.pid;
+        REQUIRE(pid > 0);
+        session([&](Inbox& inbox, auto& ask) {
+            ask("attach", cm::attachArguments(gdb->kind, pid, program));
+            REQUIRE(inbox.wait("initialized") >= 0);
+            ask("configurationDone", Json::object());
+            const int stop = inbox.wait("stopped");
+            REQUIRE(stop >= 0);
+            CHECK(inbox.body(stop)["reason"] == "attach");
+            CHECK(inbox.wait("<attach") >= 0);
+            ask("threads", Json::object());
+            const int threads = inbox.wait("<threads");
+            REQUIRE(threads >= 0);
+            CHECK(inbox.body(threads)["threads"].size() >= 1);
+        });
+        // Detached, it goes on: stopping it ends it
+        target->terminate();
+        CHECK(target->wait() == -1);
+    }
 }
