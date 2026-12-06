@@ -1,6 +1,6 @@
 # Phase 5: Debugger
 
-Status: **in progress**. Parts 1 to 4 are done.
+Status: **done**. All five parts are done.
 
 - **Part 1: a first debug session.** A DAP client, gdb's DAP mode and lldb-dap, Debug from a run configuration,
   line breakpoints in the gutter, the execution point, stepping, and a Debug window with frames, a lazy variables
@@ -11,8 +11,8 @@ Status: **in progress**. Parts 1 to 4 are done.
   variable.
 - **Part 4: getting places.** Run to Cursor, Set Next Statement, threads to switch between, and attaching to a
   running process.
-- **Part 5: the adapter per toolchain.** lldb-dap downloaded when there's no debugger, the adapter chosen per
-  toolchain, and the Windows question (code MSVC builds; see the plan's open questions).
+- **Part 5: the adapter per toolchain.** The adapter chosen by what compiled the program, CodeLLDB downloaded when
+  there's no debugger, and the Windows question (code MSVC builds) decided.
 - Later: disassembly, a memory view, and core dumps.
 
 ## A first debug session (part 1)
@@ -182,9 +182,58 @@ Status: **in progress**. Parts 1 to 4 are done.
 
   ![Attach to Process](phase5/attach.png)
 
-## Self-test (175 of 175 pass)
+## The adapter per toolchain (part 5)
 
-The Phase 4 checks pass. These are new in part 4:
+- **Three adapters.** gdb's DAP mode, lldb-dap, and now CodeLLDB's `codelldb` (MIT; its own DAP adapter over LLDB,
+  which it ships beside it). debugger.adapter takes `gdb`, `lldb-dap` or `codelldb`; debugger.path still wins, its
+  program's name saying which kind it is.
+- **Chosen by what compiled the program**, from the project's toolchain (`adapterOrder`):
+
+  | Built by | Tried in order |
+  |---|---|
+  | GCC, MinGW | gdb, lldb-dap, CodeLLDB |
+  | Clang | lldb-dap, CodeLLDB, gdb |
+  | MSVC | lldb-dap, CodeLLDB. Never gdb: it can't read PDBs |
+  | anything, on macOS | lldb-dap, CodeLLDB. gdb doesn't run on Apple silicon, and needs signing elsewhere |
+
+  With no toolchain chosen, it's the system's compiler: GCC, or Clang on macOS.
+- **Where each is looked for**:
+  - gdb: PATH, and on Windows MSYS2's `ucrt64`, `mingw64` and `clang64` folders.
+  - lldb-dap: PATH (also `lldb-dap-19` and the like, and the old `lldb-vscode`), then where LLVM, Xcode and Homebrew
+    put it: `/usr/lib/llvm-*/bin`, the Command Line Tools and Xcode (which ship lldb-dap since Xcode 16),
+    `C:/Program Files/LLVM/bin`.
+  - CodeLLDB: CodeMan's download, then VS Code's CodeLLDB extension (`~/.vscode/extensions/vadimcn.vscode-lldb-*`).
+- **Downloading CodeLLDB.** There's no lldb-dap to download on its own: LLVM publishes only whole toolchains, 250 MB
+  to 2 GB, as tar.xz or tar.zst. CodeLLDB's per-platform packages are zips of 45 to 56 MB.
+  - The cpp pack names it in a new `debugAdapters` section, pinned to 1.12.3, with the SHA-256s GitHub gives:
+    Linux x86_64 and arm64, macOS x86_64 and arm64, Windows x86_64. Windows on ARM has no build, so nothing is offered
+    there.
+  - **Download Debugger** (the Run menu) fetches it with the same installer as clangd: curl, the checksum, then the
+    zip unpacked beside its folder and moved into `<data folder>/servers/codelldb/1.12.3`. **Cancel Debugger
+    Download** stops it, leaving nothing behind. The status bar shows the percentage.
+  - When Debug or Attach finds no debugger, the message says what to install for that toolchain, and has a
+    **Download** button. Once the download is done, what was asked for starts.
+- **Speaking to CodeLLDB.**
+  - It's started with `--liblldb` and the library it ships (`lldb/lib/liblldb.so`, `.dylib`, or
+    `lldb/bin/liblldb.dll`), and talks DAP on stdio.
+  - Launch takes the environment as an object, and `"console": "internalConsole"` (with the older
+    `"terminal": "console"`), so the program's output comes as output events.
+  - A hit count is sent as `>= N`. Exceptions use `cpp_throw` and `cpp_catch`, as lldb-dap's do.
+  - Set Next Statement goes through its `gotoTargets` and `goto`.
+- **MSVC-built code** (the plan's open question 2) is debugged with LLDB, which reads PDBs with its own reader:
+  lldb-dap from the LLVM installer, or CodeLLDB. Microsoft's adapter (`vsdbg`) is licensed only for Microsoft's
+  products. LLDB has no `.natvis` support, so standard library types show their insides rather than their elements.
+  Not tried on Windows yet.
+
+## Self-test (179 of 179 pass)
+
+The Phase 4 checks pass. These are new in part 5:
+
+- Download Debugger offers CodeLLDB 1.12.3, which isn't downloaded yet; Cancel isn't on offer.
+- With no adapter set, code GCC built gets gdb, and code MSVC built never does.
+- With `codelldb` asked for and not there, Debug doesn't start; the message says so and offers the download.
+
+These are new in part 4:
 
 - Paused with two threads, the choice of them shows. Choosing the other shows its frames (not `main`), and choosing
   the first again shows `main` again.
@@ -241,12 +290,19 @@ The unit tests cover:
 - The request arguments for each adapter, the exception filters for each, finding an adapter, and launch and attach
   arguments. gdb's explicit locations, with quotes and spaces in the path.
 - The process list: none of them CodeMan itself, newest first.
+- The adapter order for each toolchain; CodeLLDB's kind, command (with `--liblldb`), launch arguments and hit counts;
+  a downloaded CodeLLDB found when asked for, and MSVC never given gdb.
+- A pack's `debugAdapters`: parsed, an http URL refused, the download installed and found where it went.
+- The cpp pack offers CodeLLDB 1.12.3 for this platform.
 - Two sessions with the real gdb, when it's installed:
   - initialize, launch, a breakpoint, the stack, an evaluation and a failing one, continue, the exit code and
     `terminated`;
   - a logpoint, a hit count, a function breakpoint with a condition, and a C++ throw;
   - a `tbreak` and `jump` back to an earlier line, which runs again;
   - attaching to a running program by its id, and detaching from it.
+- A session with the real CodeLLDB, when `CODEMAN_CODELLDB` names its adapter: a hit count stopping at the third
+  call, an evaluation, `gotoTargets`, the program's output in the console, and the exit code. Run with CodeLLDB 1.12.3
+  on Linux arm64.
 
 ## Findings
 
@@ -280,3 +336,7 @@ The unit tests cover:
 11. **Linux may refuse to attach.** With Yama's `ptrace_scope` at 1 (Ubuntu's default), a debugger may attach only to
     its own children. A program can allow any debugger with `prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY)`, which is what
     the tests' programs do.
+12. **There's no small lldb-dap.** LLVM's releases have only whole toolchains (250 MB to 2 GB, tar.xz or tar.zst).
+    CodeLLDB packages LLDB with its own adapter as a 45 to 56 MB zip per platform, which the clangd installer already
+    handles. It talks DAP on stdio when given no port, and passed the same kind of session test as gdb on its first
+    run.

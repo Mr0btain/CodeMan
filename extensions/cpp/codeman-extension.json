@@ -1,13 +1,34 @@
 {
     "id": "cpp",
     "name": "C and C++",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "C and C++: highlighting, folding and structure through tree-sitter, and clangd for diagnostics, hover and navigation.",
     "languages": [
         {
             "id": "cpp",
             "name": "C++",
-            "extensions": [".c", ".h", ".cc", ".cpp", ".cxx", ".c++", ".hpp", ".hh", ".hxx", ".h++", ".inl", ".ipp", ".tpp", ".ixx", ".cppm", ".ino", ".cu", ".cuh", ".m", ".mm"],
+            "extensions": [
+                ".c",
+                ".h",
+                ".cc",
+                ".cpp",
+                ".cxx",
+                ".c++",
+                ".hpp",
+                ".hh",
+                ".hxx",
+                ".h++",
+                ".inl",
+                ".ipp",
+                ".tpp",
+                ".ixx",
+                ".cppm",
+                ".ino",
+                ".cu",
+                ".cuh",
+                ".m",
+                ".mm"
+            ],
             "grammar": "builtin:cpp",
             "queries": {
                 "highlights": [
@@ -98,6 +119,46 @@
                 }
             },
             "install": "Install clangd (Ubuntu: sudo apt install clangd. macOS: xcode-select --install, or brew install llvm. Windows: the LLVM installer), or set lsp.clangd.path."
+        }
+    ],
+    "debugAdapters": [
+        {
+            "id": "codelldb",
+            "name": "CodeLLDB",
+            "languages": [
+                "cpp"
+            ],
+            "download": {
+                "version": "1.12.3",
+                "program": "extension/adapter/codelldb",
+                "files": {
+                    "linux-x86_64": {
+                        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-x64.vsix",
+                        "sha256": "1cd7f386598022b51a5b93b9ffa23e812b23f519cfe1833384ec4bef4bfd1be1",
+                        "size": 55571094
+                    },
+                    "linux-arm64": {
+                        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-linux-arm64.vsix",
+                        "sha256": "0887f67d440554617894266f80706b700907c36b95e6e49d23b95a0e05318101",
+                        "size": 54544514
+                    },
+                    "macos-x86_64": {
+                        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-darwin-x64.vsix",
+                        "sha256": "e25cc716b94c62c07fec268ff2785d2b797245b160502baef8b9c970a0c4d8e8",
+                        "size": 47735596
+                    },
+                    "macos-arm64": {
+                        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-darwin-arm64.vsix",
+                        "sha256": "2f114a990e1b368dd1dbd33c80c0e719767af2d228391ec0df0571c957f9ac91",
+                        "size": 45390048
+                    },
+                    "windows-x86_64": {
+                        "url": "https://github.com/vadimcn/codelldb/releases/download/v1.12.3/codelldb-win32-x64.vsix",
+                        "sha256": "a916e509308dac817732f63ca604a8b93ed29cd16f38a2fa9f0b64ed58e8f51a",
+                        "size": 50943475
+                    }
+                }
+            }
         }
     ]
 }

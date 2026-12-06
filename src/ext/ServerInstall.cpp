@@ -15,13 +15,19 @@ namespace fs = std::filesystem;
 InstallResult installServer(const LanguageServerDef& def, const std::function<void(const InstallProgress&)>& progress,
                             const std::atomic<bool>& cancel)
 {
+    return installDownload(def.name, def.id, def.download, progress, cancel);
+}
+
+InstallResult installDownload(const std::string& name, const std::string& id, const std::optional<PackDownload>& download,
+                              const std::function<void(const InstallProgress&)>& progress, const std::atomic<bool>& cancel)
+{
     InstallResult result;
-    const fs::path folder = serverInstallFolder(def);
+    const fs::path folder = installFolder(id, download);
     if (folder.empty()) {
-        result.error = def.name + " has no download for this platform";
+        result.error = name + " has no download for this platform";
         return result;
     }
-    const LanguageServerDef::Download& d = *def.download;
+    const PackDownload& d = *download;
     const fs::path dir = folder.parent_path();
     const fs::path part = dir / (d.version + ".zip.part");
     const fs::path staging = dir / (d.version + ".partial");

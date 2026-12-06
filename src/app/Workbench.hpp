@@ -138,7 +138,8 @@ private:
     void showSettings();
     void showAbout();
     void openUserSettings();
-    void message(const std::string& text);
+    /** A snackbar (with [action], when given), kept in Notifications */
+    void message(const std::string& text, const std::string& action = {}, std::function<void()> onAction = {});
     void status(const std::string& text);
 
     void gotoFile(std::string query = {});
@@ -206,8 +207,10 @@ private:
     bool debugRenderPending_ = false;
     /** Saves the files and debugs the chosen configuration, showing the Debug window */
     void startDebug();
-    /** lldb-dap first: for code Clang built, and on macOS */
-    bool preferLldb() const;
+    /** What compiled the project's code, which decides the debugger (adapterOrder) */
+    DebugToolchain debugToolchain() const;
+    /** What Debug or Attach was doing when no debugger was found: done again once one is downloaded */
+    std::function<void()> debugRetry_;
     /** Toggles a breakpoint on [line] of [file] (from 0) */
     void toggleBreakpoint(const std::filesystem::path& file, std::size_t line);
     /** Edits the breakpoint on [line] of [file]: its condition, hit count and log message; adds one if there's none */

@@ -43,6 +43,17 @@ struct LanguageDef {
     std::string lspLanguageId(const std::filesystem::path& path) const;
 };
 
+/** A pinned build CodeMan can download for this platform (a manifest's "download"), for a server or a debugger */
+struct PackDownload {
+    std::string version;
+    /** The program inside the archive, without .exe ("clangd_23.1.0/bin/clangd") */
+    std::string program;
+    std::string url;
+    /** The archive's SHA-256, lower-case hex */
+    std::string sha256;
+    std::uint64_t size = 0;
+};
+
 /** A language server a pack names: how to find and start it, and the languages it serves */
 struct LanguageServerDef {
     std::string id;
@@ -61,16 +72,20 @@ struct LanguageServerDef {
     /** An argument pointing the server at a compile_commands.json folder, with "{dir}" for it, or empty */
     std::string compileCommandsArgument;
     /** A pinned build CodeMan can download for this platform (the manifest's "download"), if there is one */
-    struct Download {
-        std::string version;
-        /** The program inside the archive, without .exe ("clangd_23.1.0/bin/clangd") */
-        std::string program;
-        std::string url;
-        /** The archive's SHA-256, lower-case hex */
-        std::string sha256;
-        std::uint64_t size = 0;
-    };
+    using Download = PackDownload;
     std::optional<Download> download;
+    std::string pack;
+};
+
+/**
+ * A debug adapter a pack offers to download, for when the system has none (the manifest's "debugAdapters"): the
+ * cpp pack's CodeLLDB. Adapters on the system (gdb, lldb-dap) are found by the debugger itself
+ */
+struct DebugAdapterDef {
+    std::string id;
+    std::string name;
+    std::vector<std::string> languages;
+    std::optional<PackDownload> download;
     std::string pack;
 };
 
@@ -109,6 +124,9 @@ public:
     /** The server for a language, or null (the last pack added wins) */
     const LanguageServerDef* serverFor(const std::string& languageId) const;
     const LanguageServerDef* server(const std::string& id) const;
+    /** The debug adapters packs offer to download, and one by id */
+    std::vector<const DebugAdapterDef*> debugAdapters() const;
+    const DebugAdapterDef* debugAdapter(const std::string& id) const;
 
     const std::vector<PackInfo>& packs() const { return packs_; }
     /** What went wrong loading packs, one line each */
@@ -118,6 +136,7 @@ private:
     // Pointers stay valid: a replaced language is overwritten in place
     std::vector<std::unique_ptr<LanguageDef>> languages_;
     std::vector<std::unique_ptr<LanguageServerDef>> servers_;
+    std::vector<std::unique_ptr<DebugAdapterDef>> debugAdapters_;
     std::vector<PackInfo> packs_;
     std::vector<std::string> errors_;
     std::vector<std::filesystem::path> folders_;
@@ -139,6 +158,9 @@ const std::filesystem::path& serverInstallRoot();
 std::filesystem::path serverInstallFolder(const LanguageServerDef& def);
 /** The downloaded program for [def], if it's been installed; else empty */
 std::string installedServerProgram(const LanguageServerDef& def);
+/** The same for any download, by the id it's installed under: debug adapters go beside the servers */
+std::filesystem::path installFolder(const std::string& id, const std::optional<PackDownload>& download);
+std::string installedProgram(const std::string& id, const std::optional<PackDownload>& download);
 /** This platform as download keys name it, most specific first: {"linux-x86_64", "linux"} */
 std::vector<std::string> platformKeys();
 

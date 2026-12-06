@@ -1,6 +1,6 @@
 #pragma once
 
-// Downloading a language server's pinned build: the archive a pack names for this platform is fetched with curl
+// Downloading a pack's pinned build (a language server, or a debug adapter): the archive a pack names for this platform is fetched with curl
 // (on every desktop OS CodeMan supports), checked against its SHA-256, extracted beside it, and only then moved into
 // <install root>/<id>/<version>. A failure or a cancel leaves nothing behind, and a half-done install is never found.
 
@@ -33,5 +33,9 @@ struct InstallResult {
  */
 InstallResult installServer(const LanguageServerDef& def, const std::function<void(const InstallProgress&)>& progress,
                             const std::atomic<bool>& cancel);
+
+/** The same for any pack download: [name] for messages, installed in installFolder([id], [download]) */
+InstallResult installDownload(const std::string& name, const std::string& id, const std::optional<PackDownload>& download,
+                              const std::function<void(const InstallProgress&)>& progress, const std::atomic<bool>& cancel);
 
 } // namespace cm

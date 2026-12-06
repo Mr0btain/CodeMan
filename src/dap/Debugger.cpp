@@ -4,16 +4,32 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 
 namespace cm {
 
 namespace fs = std::filesystem;
+
+std::string adapterId(DebugAdapter::Kind kind)
+{
+    switch (kind) {
+    case DebugAdapter::Kind::Gdb:
+        return "gdb";
+    case DebugAdapter::Kind::LldbDap:
+        return "lldb-dap";
+    case DebugAdapter::Kind::CodeLldb:
+        return "codelldb";
+    }
+    return "gdb";
+}
 
 DebugAdapter::Kind adapterKindOf(const fs::path& program)
 {
     std::string name = program.filename().string();
     for (char& c : name)
         c = char(std::tolower(static_cast<unsigned char>(c)));
+    if (name.find("codelldb") != std::string::npos)
+        return DebugAdapter::Kind::CodeLldb;
     return name.find("lldb") != std::string::npos ? DebugAdapter::Kind::LldbDap : DebugAdapter::Kind::Gdb;
 }
 
@@ -21,15 +37,111 @@ std::vector<std::string> adapterCommand(DebugAdapter::Kind kind, const std::stri
 {
     if (kind == DebugAdapter::Kind::Gdb)
         return {program, "-q", "-i=dap"};
+    if (kind == DebugAdapter::Kind::CodeLldb) {
+        // CodeLLDB ships its LLDB beside the adapter: extension/adapter/codelldb, extension/lldb/...
+        const fs::path lldb = fs::path(program).parent_path().parent_path() / "lldb";
+#if defined(_WIN32)
+        const fs::path library = lldb / "bin" / "liblldb.dll";
+#elif defined(__APPLE__)
+        const fs::path library = lldb / "lib" / "liblldb.dylib";
+#else
+        const fs::path library = lldb / "lib" / "liblldb.so";
+#endif
+        std::error_code ec;
+        if (fs::is_regular_file(library, ec))
+            return {program, "--liblldb", library.string()};
+    }
     return {program};
 }
 
-std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const std::string& path, bool preferLldb)
+std::vector<DebugAdapter::Kind> adapterOrder(DebugToolchain toolchain, bool macos)
+{
+    using Kind = DebugAdapter::Kind;
+    if (toolchain == DebugToolchain::Msvc)
+        return {Kind::LldbDap, Kind::CodeLldb};
+    if (macos)
+        return {Kind::LldbDap, Kind::CodeLldb};
+    if (toolchain == DebugToolchain::Clang)
+        return {Kind::LldbDap, Kind::CodeLldb, Kind::Gdb};
+    return {Kind::Gdb, Kind::LldbDap, Kind::CodeLldb};
+}
+
+namespace {
+
+/**
+ * [pattern]'s folders: a "*" in one of its parts matches any name there (llvm-* in /usr/lib); the highest version
+ * (the number the "*" starts with) first
+ */
+std::vector<fs::path> expandFolder(const std::string& pattern)
+{
+    const fs::path path(pattern);
+    fs::path base, rest;
+    std::string wild;
+    for (const fs::path& part : path) {
+        if (!wild.empty())
+            rest /= part;
+        else if (part.string().find('*') != std::string::npos)
+            wild = part.string();
+        else
+            base /= part;
+    }
+    if (wild.empty())
+        return {path};
+    const std::size_t star = wild.find('*');
+    const std::string before = wild.substr(0, star), after = wild.substr(star + 1);
+    std::vector<std::pair<int, fs::path>> found;
+    std::error_code ec;
+    for (fs::directory_iterator it(base, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.size() < before.size() + after.size() || name.compare(0, before.size(), before) != 0 ||
+            name.compare(name.size() - after.size(), after.size(), after) != 0)
+            continue;
+        int version = 0;
+        for (std::size_t i = before.size(); i < name.size() && name[i] >= '0' && name[i] <= '9'; ++i)
+            version = version * 10 + (name[i] - '0');
+        found.emplace_back(version, rest.empty() ? it->path() : it->path() / rest);
+    }
+    std::sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    std::vector<fs::path> out;
+    for (const auto& entry : found)
+        out.push_back(entry.second);
+    return out;
+}
+
+/** [names] in each of [folders] (with .exe on Windows); the first that's a file */
+std::string findIn(const std::vector<std::string>& folders, const std::vector<std::string>& names)
+{
+#ifdef _WIN32
+    const std::string suffix = ".exe";
+#else
+    const std::string suffix;
+#endif
+    std::error_code ec;
+    for (const std::string& pattern : folders)
+        for (const fs::path& folder : expandFolder(pattern))
+            for (const std::string& name : names)
+                if (const fs::path candidate = folder / (name + suffix); fs::is_regular_file(candidate, ec))
+                    return candidate.string();
+    return {};
+}
+
+std::string home()
+{
+#ifdef _WIN32
+    const char* value = std::getenv("USERPROFILE");
+#else
+    const char* value = std::getenv("HOME");
+#endif
+    return value ? value : "";
+}
+
+} // namespace
+
+std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const std::string& path, DebugToolchain toolchain,
+                                             const std::string& downloaded)
 {
     auto make = [](DebugAdapter::Kind kind, const std::string& program) {
-        return DebugAdapter{.kind = kind,
-                            .id = kind == DebugAdapter::Kind::Gdb ? "gdb" : "lldb-dap",
-                            .command = adapterCommand(kind, program)};
+        return DebugAdapter{.kind = kind, .id = adapterId(kind), .command = adapterCommand(kind, program)};
     };
     if (!path.empty()) {
         const std::string found = findOnPath(path);
@@ -46,38 +158,89 @@ std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const st
             for (const char* name : {"lldb-dap-", "lldb-vscode-"})
                 if (const std::string found = findOnPath(name + std::to_string(version)); !found.empty())
                     return make(DebugAdapter::Kind::LldbDap, found);
+        // Where LLVM, Xcode and Homebrew put it, off PATH
+#if defined(_WIN32)
+        const std::vector<std::string> folders{"C:/Program Files/LLVM/bin", "C:/Program Files (x86)/LLVM/bin"};
+#elif defined(__APPLE__)
+        const std::vector<std::string> folders{"/Library/Developer/CommandLineTools/usr/bin",
+                                               "/Applications/Xcode.app/Contents/Developer/usr/bin",
+                                               "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin"};
+#else
+        const std::vector<std::string> folders{"/usr/lib/llvm-*/bin", "/usr/local/opt/llvm/bin"};
+#endif
+        if (const std::string found = findIn(folders, {"lldb-dap", "lldb-vscode"}); !found.empty())
+            return make(DebugAdapter::Kind::LldbDap, found);
         return std::nullopt;
     };
     auto gdb = [&]() -> std::optional<DebugAdapter> {
         if (const std::string found = findOnPath("gdb"); !found.empty())
             return make(DebugAdapter::Kind::Gdb, found);
+#ifdef _WIN32
+        if (const std::string found = findIn({"C:/msys64/ucrt64/bin", "C:/msys64/mingw64/bin", "C:/msys64/clang64/bin"}, {"gdb"});
+            !found.empty())
+            return make(DebugAdapter::Kind::Gdb, found);
+#endif
         return std::nullopt;
+    };
+    auto codelldb = [&]() -> std::optional<DebugAdapter> {
+        std::error_code ec;
+        if (!downloaded.empty() && fs::is_regular_file(downloaded, ec))
+            return make(DebugAdapter::Kind::CodeLldb, downloaded);
+        // VS Code's CodeLLDB extension has it too
+        if (const std::string h = home(); !h.empty())
+            if (const std::string found = findIn({h + "/.vscode/extensions/vadimcn.vscode-lldb-*/adapter"}, {"codelldb"});
+                !found.empty())
+                return make(DebugAdapter::Kind::CodeLldb, found);
+        return std::nullopt;
+    };
+    auto find = [&](DebugAdapter::Kind kind) {
+        switch (kind) {
+        case DebugAdapter::Kind::Gdb:
+            return gdb();
+        case DebugAdapter::Kind::LldbDap:
+            return lldb();
+        case DebugAdapter::Kind::CodeLldb:
+            return codelldb();
+        }
+        return std::optional<DebugAdapter>();
     };
     if (choice == "gdb")
         return gdb();
     if (choice == "lldb-dap")
         return lldb();
-    if (preferLldb) {
-        if (auto found = lldb())
+    if (choice == "codelldb")
+        return codelldb();
+#ifdef __APPLE__
+    const bool macos = true;
+#else
+    const bool macos = false;
+#endif
+    for (DebugAdapter::Kind kind : adapterOrder(toolchain, macos))
+        if (auto found = find(kind))
             return found;
-        return gdb();
-    }
-    if (auto found = gdb())
-        return found;
-    return lldb();
+    return std::nullopt;
 }
 
 nlohmann::json launchArguments(DebugAdapter::Kind kind, const fs::path& program, const std::vector<std::string>& args,
                                const fs::path& cwd, const std::vector<std::pair<std::string, std::string>>& environment)
 {
     nlohmann::json json = {{"program", program.string()}, {"args", args}, {"cwd", cwd.string()}};
-    if (kind == DebugAdapter::Kind::Gdb) {
-        // gdb takes the environment as an object, and stops only where breakpoints say
+    if (kind == DebugAdapter::Kind::Gdb || kind == DebugAdapter::Kind::CodeLldb) {
+        // gdb and CodeLLDB take the environment as an object
         nlohmann::json env = nlohmann::json::object();
         for (const auto& [name, value] : environment)
             env[name] = value;
         json["env"] = std::move(env);
-        json["stopAtBeginningOfMainSubprogram"] = false;
+        if (kind == DebugAdapter::Kind::Gdb) {
+            json["stopAtBeginningOfMainSubprogram"] = false; // it stops only where breakpoints say
+        } else {
+            json["stopOnEntry"] = false;
+            // The program's output comes as output events, as with the others, not through a terminal CodeMan would
+            // be asked for (runInTerminal). "terminal" is the older name
+            json["console"] = "internalConsole";
+            json["terminal"] = "console";
+            json["sourceLanguages"] = {"cpp"};
+        }
     } else {
         // lldb-dap takes "NAME=value" strings
         nlohmann::json env = nlohmann::json::array();
@@ -94,7 +257,7 @@ nlohmann::json attachArguments(DebugAdapter::Kind kind, int pid, const fs::path&
     nlohmann::json json = {{"pid", pid}};
     if (!program.empty())
         json["program"] = program.string();
-    if (kind == DebugAdapter::Kind::LldbDap)
+    if (kind != DebugAdapter::Kind::Gdb)
         json["stopOnEntry"] = false;
     return json;
 }
@@ -119,10 +282,12 @@ void putConditions(nlohmann::json& json, const std::string& condition, const std
         json["condition"] = condition;
     if (!validHitCondition(hitCondition))
         return;
-    // gdb makes it the ignore count; lldb-dap ignores one fewer
+    // gdb makes it the ignore count; lldb-dap ignores one fewer; CodeLLDB takes a comparison
     const int hit = std::stoi(hitCondition);
     if (kind == DebugAdapter::Kind::LldbDap)
         json["hitCondition"] = hitCondition;
+    else if (kind == DebugAdapter::Kind::CodeLldb)
+        json["hitCondition"] = ">= " + hitCondition;
     else if (hit > 1)
         json["hitCondition"] = std::to_string(hit - 1);
 }

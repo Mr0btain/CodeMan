@@ -1,5 +1,6 @@
 #include "core/Sha256.hpp"
 #include "core/Zip.hpp"
+#include "dap/Debugger.hpp"
 #include "ext/Packs.hpp"
 #include "ext/ServerInstall.hpp"
 #include "lsp/LspClient.hpp"
@@ -177,4 +178,81 @@ TEST_CASE("a pack's download entry is checked")
     CHECK(errors.find("escape-ls's download needs a \"program\"") != std::string::npos);
     CHECK(errors.find("version-ls's download needs a \"version\"") != std::string::npos);
     CHECK(errors.find("elsewhere") == std::string::npos);
+}
+
+TEST_CASE("a debug adapter's download: from a pack, installed and found")
+{
+    TempDir dir;
+    // Laid out as CodeLLDB's is: the adapter, and its LLDB beside it
+#if defined(_WIN32)
+    const std::string library = "extension/lldb/bin/liblldb.dll";
+#elif defined(__APPLE__)
+    const std::string library = "extension/lldb/lib/liblldb.dylib";
+#else
+    const std::string library = "extension/lldb/lib/liblldb.so";
+#endif
+    const fs::path archive = dir.path / "codelldb.vsix";
+    REQUIRE(cm::writeZip(archive, {{"extension/adapter/codelldb", "#!/bin/sh\nexit 0\n"}, {library, "lib"}}));
+    nlohmann::json files = nlohmann::json::object();
+    files[cm::platformKeys().front()] = {{"url", cm::LspClient::fileUri(archive.string())},
+                                         {"sha256", *cm::sha256File(archive)},
+                                         {"size", fs::file_size(archive)}};
+    const nlohmann::json manifest = {
+        {"id", "dbg"},
+        {"name", "Debugging"},
+        {"version", "1.0.0"},
+        {"debugAdapters",
+         {{{"id", "codelldb"},
+           {"name", "CodeLLDB"},
+           {"languages", {"cpp"}},
+           {"download", {{"version", "1.12.3"}, {"program", "extension/adapter/codelldb"}, {"files", files}}}},
+          {{"id", "broken"}, {"download", {{"version", "1"}, {"program", "x"}, {"files", {{cm::platformKeys().front(), {{"url", "http://x"}}}}}}}}}}};
+    cm::PackRegistry registry;
+    registry.addPack(manifest.dump(), [](const std::string&) { return std::nullopt; }, "test");
+    const cm::DebugAdapterDef* def = registry.debugAdapter("codelldb");
+    REQUIRE(def);
+    CHECK(def->name == "CodeLLDB");
+    CHECK(def->pack == "dbg");
+    REQUIRE(def->download);
+    CHECK(def->download->version == "1.12.3");
+    // An http URL is refused, and said so
+    CHECK(registry.debugAdapter("broken"));
+    CHECK_FALSE(registry.debugAdapter("broken")->download);
+    REQUIRE_FALSE(registry.errors().empty());
+    CHECK(registry.errors().back().find("debug adapter broken's download") != std::string::npos);
+
+    cm::setServerInstallRoot(dir.path / "servers");
+    CHECK(cm::installedProgram(def->id, def->download).empty());
+    std::atomic<bool> cancel{false};
+    const cm::InstallResult result = cm::installDownload(def->name, def->id, def->download, {}, cancel);
+    INFO(result.error);
+    REQUIRE(result.ok);
+    CHECK(cm::installedProgram(def->id, def->download) == result.program);
+    CHECK(fs::path(result.program).parent_path() == dir.path / "servers/codelldb/1.12.3/extension/adapter");
+
+    // The debugger finds it when asked for codelldb, and starts it with its own LLDB
+    const std::optional<cm::DebugAdapter> found =
+        cm::findDebugAdapter("codelldb", "", cm::DebugToolchain::Gcc, result.program);
+    REQUIRE(found);
+    CHECK(found->kind == cm::DebugAdapter::Kind::CodeLldb);
+    CHECK(found->id == "codelldb");
+    REQUIRE(found->command.size() == 3);
+    CHECK(found->command[1] == "--liblldb");
+    CHECK(fs::path(found->command[2]) == dir.path / "servers/codelldb/1.12.3" / library);
+}
+
+TEST_CASE("the cpp pack offers CodeLLDB")
+{
+    const cm::DebugAdapterDef* def = cm::packRegistry().debugAdapter("codelldb");
+    REQUIRE(def);
+#if (defined(__linux__) || defined(__APPLE__) || defined(_WIN32)) && (defined(__x86_64__) || defined(_M_X64))
+    REQUIRE(def->download);
+#elif (defined(__linux__) || defined(__APPLE__)) && defined(__aarch64__)
+    REQUIRE(def->download);
+#endif
+    if (def->download) {
+        CHECK(def->download->version == "1.12.3");
+        CHECK(def->download->url.rfind("https://github.com/vadimcn/codelldb/releases/download/v1.12.3/", 0) == 0);
+        CHECK(def->download->size > 40'000'000);
+    }
 }

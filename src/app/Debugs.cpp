@@ -5,6 +5,8 @@
 
 #include "core/Processes.hpp"
 #include "core/Settings.hpp"
+#include "ext/Packs.hpp"
+#include "ext/ServerInstall.hpp"
 
 #include <tmui/App.hpp>
 
@@ -50,6 +52,10 @@ Debugs::Debugs(tmui::App& app, Builds& builds, Runs& runs, Settings& settings, B
 
 Debugs::~Debugs()
 {
+    if (downloadThread_.joinable()) {
+        *downloadCancel_ = true;
+        downloadThread_.join();
+    }
     alive_.reset();
     client_.reset();
     dying_.reset();
@@ -104,15 +110,115 @@ void Debugs::line(const std::string& text, const std::string& tone)
         onLine(text, tone);
 }
 
-bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, bool preferLldb)
+namespace {
+
+/** The pack's downloadable adapter: CodeLLDB */
+const DebugAdapterDef* downloadableAdapter()
 {
-    const std::optional<DebugAdapter> adapter =
-        findDebugAdapter(settings_.getFromUser("debugger.adapter", std::string()),
-                         settings_.getFromUser("debugger.path", std::string()), preferLldb);
+    for (const DebugAdapterDef* def : packRegistry().debugAdapters())
+        if (def->download)
+            return def;
+    return nullptr;
+}
+
+} // namespace
+
+std::optional<DebugAdapter> Debugs::findAdapter(DebugToolchain toolchain) const
+{
+    std::string downloaded;
+    if (const DebugAdapterDef* def = downloadableAdapter())
+        downloaded = installedProgram(def->id, def->download);
+    return findDebugAdapter(settings_.getFromUser("debugger.adapter", std::string()),
+                            settings_.getFromUser("debugger.path", std::string()), toolchain, downloaded);
+}
+
+void Debugs::missing(DebugToolchain toolchain)
+{
+    std::string text = "No debugger was found. ";
+    if (!settings_.getFromUser("debugger.path", std::string()).empty())
+        text = "The debugger in debugger.path wasn't found. ";
+    else if (const std::string choice = settings_.getFromUser("debugger.adapter", std::string()); !choice.empty())
+        text = "No " + choice + " was found (debugger.adapter). ";
+    if (toolchain == DebugToolchain::Msvc)
+        text += "Code MSVC built needs lldb-dap (from the LLVM installer) or CodeLLDB: gdb can't read its PDBs.";
+    else
+#ifdef __APPLE__
+        text += "Install lldb-dap (xcode-select --install, or brew install llvm), or set debugger.path.";
+#else
+        text += "Install gdb (14 or newer) or lldb-dap, or set debugger.path in your settings.";
+#endif
+    if (const std::string offer = downloadable(); !offer.empty())
+        text += " Or download " + offer + ".";
+    if (onMissing)
+        onMissing(text);
+    else if (onMessage)
+        onMessage(text);
+}
+
+std::string Debugs::downloadable() const
+{
+    const DebugAdapterDef* def = downloadableAdapter();
+    if (!def || serverInstallRoot().empty() || !installedProgram(def->id, def->download).empty())
+        return {};
+    std::string text = def->name + " " + def->download->version;
+    if (def->download->size > 0)
+        text += " (" + std::to_string((def->download->size + 500'000) / 1'000'000) + " MB)";
+    return text;
+}
+
+void Debugs::download()
+{
+    const DebugAdapterDef* def = downloadableAdapter();
+    if (!def || downloading() || downloadable().empty())
+        return;
+    downloadCancel_ = std::make_shared<std::atomic<bool>>(false);
+    downloadProgress_ = "Downloading " + def->name;
+    changed();
+    const std::weak_ptr<char> alive = alive_;
+    auto post = [this, alive](std::function<void()> work) {
+        app_.post([alive, work = std::move(work)] {
+            if (!alive.expired())
+                work();
+        });
+    };
+    // The definition outlives the thread: the registry keeps it
+    downloadThread_ = std::thread([this, def, post, cancel = downloadCancel_] {
+        int shown = -1;
+        const InstallResult result = installDownload(
+            def->name, def->id, def->download,
+            [&](const InstallProgress& p) {
+                const int percent = p.extracting ? 101 : p.total ? int(std::min<std::uint64_t>(100, p.bytes * 100 / p.total)) : 0;
+                if (percent == shown)
+                    return;
+                shown = percent;
+                post([this, name = def->name, percent] {
+                    downloadProgress_ = percent > 100 ? "Unpacking " + name : "Downloading " + name + ": " + std::to_string(percent) + "%";
+                    changed();
+                });
+            },
+            *cancel);
+        post([this, result, cancelled = cancel->load()] {
+            if (downloadThread_.joinable())
+                downloadThread_.join(); // this was its last word
+            downloadProgress_.clear();
+            changed();
+            if (onDownloaded)
+                onDownloaded(result.ok, result.ok || cancelled ? std::string() : result.error);
+        });
+    });
+}
+
+void Debugs::cancelDownload()
+{
+    if (downloadCancel_)
+        *downloadCancel_ = true;
+}
+
+bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, DebugToolchain toolchain)
+{
+    const std::optional<DebugAdapter> adapter = findAdapter(toolchain);
     if (!adapter) {
-        if (onMessage)
-            onMessage("No debugger was found. Install gdb (14 or newer) or lldb-dap, or set debugger.path in your "
-                      "settings.");
+        missing(toolchain);
         return false;
     }
     if (busy())
@@ -121,7 +227,7 @@ bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, 
     config_ = config;
     current_ = config.name;
     root_ = projectRoot;
-    preferLldb_ = preferLldb;
+    toolchain_ = toolchain;
     console_.clear();
     partial_.clear();
     exitCode_ = 0;
@@ -251,15 +357,12 @@ void Debugs::launch()
         fail(adapter_.command.front() + " didn't start");
 }
 
-bool Debugs::attach(int pid, const std::string& name, const fs::path& program, const fs::path& projectRoot, bool preferLldb)
+bool Debugs::attach(int pid, const std::string& name, const fs::path& program, const fs::path& projectRoot,
+                    DebugToolchain toolchain)
 {
-    const std::optional<DebugAdapter> adapter =
-        findDebugAdapter(settings_.getFromUser("debugger.adapter", std::string()),
-                         settings_.getFromUser("debugger.path", std::string()), preferLldb);
+    const std::optional<DebugAdapter> adapter = findAdapter(toolchain);
     if (!adapter) {
-        if (onMessage)
-            onMessage("No debugger was found. Install gdb (14 or newer) or lldb-dap, or set debugger.path in your "
-                      "settings.");
+        missing(toolchain);
         return false;
     }
     if (busy())
@@ -268,7 +371,7 @@ bool Debugs::attach(int pid, const std::string& name, const fs::path& program, c
     config_ = {};
     current_ = name + " (" + std::to_string(pid) + ")";
     root_ = projectRoot;
-    preferLldb_ = preferLldb;
+    toolchain_ = toolchain;
     console_.clear();
     partial_.clear();
     exitCode_ = 0;

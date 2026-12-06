@@ -69,3 +69,26 @@ The outline and indents queries, and the C++ folds, are CodeMan's own.
 - `languages`: the language ids it serves. The last pack loaded wins a language.
 - `settings`: answers `workspace/configuration`, by section.
 - Users can add arguments with `lsp.<id>.args`, and turn a server off with `lsp.<id>.enabled`.
+- `download` (optional): a pinned build CodeMan offers when the program isn't found, checked and unpacked into the
+  data folder:
+
+  ```json
+  "download": { "version": "23.1.0", "program": "clangd_23.1.0/bin/clangd",
+                "files": { "linux-x86_64": { "url": "https://…", "sha256": "…", "size": 117949007 } } }
+  ```
+
+  The keys are `linux`, `macos` and `windows`, with `-x86_64` or `-arm64` for one architecture (that wins). URLs must
+  be https; archives are zips; `program` is a path inside the archive, without `.exe`.
+
+## Debug adapters
+
+```json
+"debugAdapters": [{
+    "id": "codelldb", "name": "CodeLLDB", "languages": ["cpp"],
+    "download": { "version": "1.12.3", "program": "extension/adapter/codelldb", "files": { … } }
+}]
+```
+
+- A debug adapter CodeMan can download when the system has none, in the `download` form above. It goes beside the
+  language servers, in `<data folder>/servers/<id>/<version>`.
+- For now the debugger only knows how to start CodeLLDB (`codelldb`) this way; gdb and lldb-dap are found on the system.

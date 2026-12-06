@@ -1274,7 +1274,7 @@ public:
         }
 
         // Phase 5, part 1: debugging with gdb
-        if (cm::findOnPath("cmake").empty() || !cm::findDebugAdapter("gdb", "", false)) {
+        if (cm::findOnPath("cmake").empty() || !cm::findDebugAdapter("gdb", "", cm::DebugToolchain::Gcc)) {
             std::printf("[skip] cmake or gdb isn't installed, so the debugger checks didn't run\n");
         } else {
             auto& cmake = bench_.cmake();
@@ -1769,6 +1769,28 @@ public:
                 check("It was still running", running->wait() == -1);
             }
             running.reset();
+
+            // Phase 5, part 5: the debugger per toolchain, and CodeLLDB to download
+            check("Download Debugger offers CodeLLDB, which isn't downloaded yet",
+                  debugs.downloadable().rfind("CodeLLDB 1.12.3 (", 0) == 0 && bench_.commands().isEnabled("debug.downloadDebugger") &&
+                      !bench_.commands().isEnabled("debug.cancelDownload"));
+            // By toolchain, with no adapter asked for in the settings
+            bench_.settings().set("debugger.adapter", "");
+            check("GCC-built code gets gdb", debugs.findAdapter(cm::DebugToolchain::Gcc) &&
+                                                 debugs.findAdapter(cm::DebugToolchain::Gcc)->id == "gdb");
+            check("MSVC-built code never gets gdb",
+                  !debugs.findAdapter(cm::DebugToolchain::Msvc) || debugs.findAdapter(cm::DebugToolchain::Msvc)->id != "gdb");
+            bench_.settings().set("debugger.adapter", "codelldb");
+            const int sessions8 = debugs.sessions();
+            bench_.commands().run("debug.debug");
+            frames(2);
+            const std::string said = bench_.notifications().empty() ? "" : bench_.notifications().front().second;
+            check("With CodeLLDB asked for and not there, Debug says so and offers the download",
+                  debugs.sessions() == sessions8 && !debugs.busy() && said.find("No codelldb was found") != std::string::npos &&
+                      said.find("Or download CodeLLDB 1.12.3") != std::string::npos);
+            if (said.find("No codelldb was found") == std::string::npos)
+                std::printf("       %s\n", said.c_str());
+            bench_.settings().set("debugger.adapter", "gdb");
             tools.hide("debug");
             frames(1);
         }

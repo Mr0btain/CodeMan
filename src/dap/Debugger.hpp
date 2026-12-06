@@ -1,6 +1,7 @@
 #pragma once
 
-// Debugging, as data: which debug adapter runs (gdb's DAP mode, or lldb-dap), what launching a program asks it, and
+// Debugging, as data: which debug adapter runs (gdb's DAP mode, lldb-dap, or CodeLLDB's codelldb, which CodeMan can
+// download), chosen by what compiled the program; what launching a program asks it; and
 // the breakpoints: on lines (the gutter's, which move with their lines as the text changes), on functions, and on C++
 // exceptions. Talking to the adapter is DapClient's; a session is the app's (Debugs).
 
@@ -15,28 +16,56 @@
 namespace cm {
 
 struct DebugAdapter {
-    enum class Kind { Gdb, LldbDap };
+    enum class Kind { Gdb, LldbDap, CodeLldb };
     Kind kind = Kind::Gdb;
-    /** "gdb" or "lldb-dap": the adapterID, and the value of debugger.adapter */
+    /** "gdb", "lldb-dap" or "codelldb": the adapterID, and the value of debugger.adapter */
     std::string id;
     /** The command that starts it speaking DAP on stdio */
     std::vector<std::string> command;
 };
 
-/** The adapter's kind from its program's name: one with "lldb" in it is lldb-dap, anything else gdb */
+/** What compiled the program: it decides which adapters can read its debug information */
+enum class DebugToolchain { Gcc, Clang, Msvc };
+
+/** "gdb", "lldb-dap" or "codelldb" */
+std::string adapterId(DebugAdapter::Kind kind);
+
+/**
+ * The adapter's kind from its program's name: one with "codelldb" in it is CodeLLDB's, one with "lldb" lldb-dap,
+ * anything else gdb
+ */
 DebugAdapter::Kind adapterKindOf(const std::filesystem::path& program);
 
-/** The command for [program] of [kind]: gdb gets -q -i=dap */
+/**
+ * The command for [program] of [kind]: gdb gets -q -i=dap; codelldb gets --liblldb with the library CodeLLDB ships
+ * beside it (../lldb/lib/liblldb.so, .dylib, or ../lldb/bin/liblldb.dll), when it's there
+ */
 std::vector<std::string> adapterCommand(DebugAdapter::Kind kind, const std::string& program);
 
 /**
- * The adapter to use. [path] (debugger.path) wins when set. Otherwise [choice] (debugger.adapter: "gdb", "lldb-dap",
- * or empty for either) is looked for on PATH: lldb-dap (also versioned, lldb-dap-19, and the old lldb-vscode) and
- * gdb. With no choice, [preferLldb] (a Clang toolchain, or macOS) puts lldb-dap first. Nothing when none is found
+ * The kinds to try, in order, for code [toolchain] built, on macOS when [macos]:
+ * - MSVC: lldb-dap, then CodeLLDB. They read PDBs (LLDB's own reader); gdb can't.
+ * - Clang, or anything on macOS: lldb-dap, CodeLLDB, then gdb (not on macOS, where gdb doesn't run on arm64 and
+ *   needs signing).
+ * - GCC (and MinGW): gdb, lldb-dap, then CodeLLDB.
  */
-std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const std::string& path, bool preferLldb);
+std::vector<DebugAdapter::Kind> adapterOrder(DebugToolchain toolchain, bool macos);
 
-/** The launch request's arguments for running [program] under [kind] */
+/**
+ * The adapter to use. [path] (debugger.path) wins when set. Otherwise [choice] (debugger.adapter: "gdb", "lldb-dap",
+ * "codelldb", or empty for any) is looked for, or each of adapterOrder() in turn:
+ * - gdb on PATH (and MSYS2's folders on Windows);
+ * - lldb-dap on PATH (also versioned, lldb-dap-19, and the old lldb-vscode), then where LLVM and Xcode put it;
+ * - codelldb: [downloaded] (CodeMan's copy), then VS Code's CodeLLDB extension.
+ * Nothing when none is found
+ */
+std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const std::string& path, DebugToolchain toolchain,
+                                             const std::string& downloaded = {});
+
+/**
+ * The launch request's arguments for running [program] under [kind]. CodeLLDB is told to send the program's output to
+ * the console rather than ask for a terminal
+ */
 nlohmann::json launchArguments(DebugAdapter::Kind kind, const std::filesystem::path& program,
                                const std::vector<std::string>& args, const std::filesystem::path& cwd,
                                const std::vector<std::pair<std::string, std::string>>& environment);
@@ -84,7 +113,7 @@ struct FunctionBreakpoint {
 
 /**
  * The setBreakpoints (or setFunctionBreakpoints) entry for [b] under [kind]: its line (from 1) and what it says. The
- * hit count is the adapter's own: gdb takes how many hits to let go by, lldb-dap the hit to stop at
+ * hit count is the adapter's own: gdb takes how many hits to let go by, lldb-dap the hit to stop at, CodeLLDB ">= N"
  */
 nlohmann::json breakpointArguments(const LineBreakpoint& b, DebugAdapter::Kind kind);
 nlohmann::json breakpointArguments(const FunctionBreakpoint& b, DebugAdapter::Kind kind);

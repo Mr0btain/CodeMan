@@ -14,6 +14,8 @@
 //   Statement moves the top frame to another line without running what's between (gotoTargets and goto, or gdb's
 //   tbreak and jump, as gdb's DAP mode has no goto).
 // - Attach: a running process, by its id, instead of launching. The stop that attaching makes is gone on from.
+// - The adapter is chosen by what compiled the program (adapterOrder). With none on the system, the cpp pack's
+//   CodeLLDB can be downloaded: on a thread, through the same installer as language servers.
 // - Breakpoints (on lines, on functions, on C++ exceptions) changed while a session runs are sent at once; the
 //   adapter's word on each (verified or not) is kept. A stop says which kind stopped it.
 // - Watches: expressions evaluated in the chosen frame at each stop, shown above the scopes in the variables tree,
@@ -26,11 +28,14 @@
 #include "dap/Debugger.hpp"
 #include "project/RunConfigs.hpp"
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -94,13 +99,24 @@ public:
     ~Debugs();
 
     /** Debugs [config]; false (and onMessage says why) if it can't start */
-    bool debug(const RunConfiguration& config, const std::filesystem::path& projectRoot, bool preferLldb);
+    bool debug(const RunConfiguration& config, const std::filesystem::path& projectRoot, DebugToolchain toolchain);
     /**
      * Attaches to process [pid] ([name] for the status; [program] its executable, if known); false (and onMessage
      * says why) if it can't start
      */
     bool attach(int pid, const std::string& name, const std::filesystem::path& program,
-                const std::filesystem::path& projectRoot, bool preferLldb);
+                const std::filesystem::path& projectRoot, DebugToolchain toolchain);
+    /** The adapter debugging code [toolchain] built would use: the user's settings, the system's, or the download */
+    std::optional<DebugAdapter> findAdapter(DebugToolchain toolchain) const;
+
+    /** What can be downloaded when there's no debugger ("CodeLLDB 1.12.3 (56 MB)"), or empty */
+    std::string downloadable() const;
+    /** Downloads it, on a thread; onDownloaded hears how it went */
+    void download();
+    void cancelDownload();
+    bool downloading() const { return downloadThread_.joinable(); }
+    /** "Downloading 40%", "Unpacking", or empty */
+    const std::string& downloadProgress() const { return downloadProgress_; }
     /** The session attached to a running process, rather than launching one: Stop detaches */
     bool attached() const { return attached_; }
     /** A build finished: starts the session that waited for it */
@@ -193,6 +209,10 @@ public:
     std::function<void()> onLocation;
     /** The adapter said something about breakpoints (verified, or moved) */
     std::function<void()> onBreakpoints;
+    /** No debugger was found: [text] says so, and what to install (and whether one can be downloaded) */
+    std::function<void(const std::string& text)> onMissing;
+    /** A download ended: [ok], or [error] says why (empty when cancelled) */
+    std::function<void(bool ok, const std::string& error)> onDownloaded;
 
 private:
     void launch();
@@ -231,7 +251,12 @@ private:
     State state_ = State::Idle;
     std::string current_;
     std::filesystem::path root_;
-    bool preferLldb_ = false;
+    DebugToolchain toolchain_ = DebugToolchain::Gcc;
+    /** No adapter: tells onMissing (or onMessage) why, and what to do */
+    void missing(DebugToolchain toolchain);
+    std::thread downloadThread_;
+    std::shared_ptr<std::atomic<bool>> downloadCancel_;
+    std::string downloadProgress_;
     DebugAdapter adapter_;
     RunConfiguration config_;
     std::unique_ptr<DapClient> client_;

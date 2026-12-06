@@ -59,7 +59,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
                "cmake.reload", "cmake.stop", "make.reload", "make.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "debug.debug", "run.stop", "run.editConfigurations", "build.chooseTarget", "debug.resume",
-             "debug.attach", "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.runToCursor",
+             "debug.attach", "debug.downloadDebugger", "debug.pause", "debug.stepOver", "debug.stepInto", "debug.stepOut", "debug.runToCursor",
              "debug.setNextStatement", "debug.evaluate", "debug.addWatch",
              "debug.toggleBreakpoint",
              "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
@@ -231,6 +231,27 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     debugs_->onStart = [this] { debugView_->console().clear(); };
     debugs_->onLine = [this](const std::string& text, const std::string& tone) { debugView_->console().addLine(text, -1, tone, false); };
     debugs_->onMessage = [this](const std::string& text) { message(text); };
+    debugs_->onMissing = [this](const std::string& text) {
+        // With a download on offer, the message carries it
+        const std::string offer = debugs_->downloadable();
+        if (offer.empty() || debugs_->downloading()) {
+            message(text);
+            return;
+        }
+        message(text, "Download", [this] { commands_.run("debug.downloadDebugger"); });
+    };
+    debugs_->onDownloaded = [this](bool ok, const std::string& error) {
+        std::function<void()> retry;
+        retry.swap(debugRetry_);
+        if (ok) {
+            const std::optional<DebugAdapter> found = debugs_->findAdapter(debugToolchain());
+            message("Downloaded " + (found ? found->id : std::string("the debugger")) + ".");
+            if (retry)
+                retry();
+        } else if (!error.empty()) {
+            message("Couldn't download the debugger: " + error);
+        }
+    };
     debugs_->onChange = [this] {
         showDebug();
         showBuildTarget();
@@ -673,6 +694,14 @@ void Workbench::addCommands()
                    pausedInEditor});
     commands_.add({"debug.attach", "Attach to Process\u2026", "Run", [this] { attachToProcess(); },
                    [this] { return hasProject(); }});
+    commands_.add({"debug.downloadDebugger", "Download Debugger", "Run",
+                   [this] {
+                       message("Downloading " + debugs_->downloadable() + "…");
+                       debugs_->download();
+                   },
+                   [this] { return !debugs_->downloadable().empty() && !debugs_->downloading(); }});
+    commands_.add({"debug.cancelDownload", "Cancel Debugger Download", "Run", [this] { debugs_->cancelDownload(); },
+                   [this] { return debugs_->downloading(); }});
     commands_.add({"debug.evaluate", "Evaluate Expression\u2026", "Run", [this] { evaluateExpression(); }, paused});
     commands_.add({"debug.addWatch", "Add to Watches", "Run",
                    [this] {
@@ -1743,18 +1772,34 @@ void Workbench::startDebug()
     saveQuietly();
     // A session opens on the frames and variables; the build's output is in the Build window
     debugView_->showPane(DebugView::Pane::Debugger);
-    if (debugs_->debug(*config, root_, preferLldb()))
+    // With no debugger, it starts once one is downloaded
+    debugRetry_ = {};
+    if (!debugs_->findAdapter(debugToolchain()))
+        debugRetry_ = [this] { startDebug(); };
+    if (debugs_->debug(*config, root_, debugToolchain()))
         tools_->show("debug", false);
 }
 
-bool Workbench::preferLldb() const
+DebugToolchain Workbench::debugToolchain() const
 {
-#ifdef __APPLE__
-    return true;
-#else
     const Toolchain* toolchain = cmake_->toolchain();
-    return toolchain && toolchain->kind == Toolchain::Kind::Clang;
+    if (!toolchain) {
+        // The project's default compiler: what the system's is
+#if defined(__APPLE__)
+        return DebugToolchain::Clang;
+#else
+        return DebugToolchain::Gcc;
 #endif
+    }
+    switch (toolchain->kind) {
+    case Toolchain::Kind::MSVC:
+        return DebugToolchain::Msvc;
+    case Toolchain::Kind::Clang:
+        return DebugToolchain::Clang;
+    case Toolchain::Kind::GCC:
+        break;
+    }
+    return DebugToolchain::Gcc;
 }
 
 std::vector<QuickItem> Workbench::processItems(const std::string& query, std::size_t count)
@@ -1796,7 +1841,13 @@ std::vector<QuickItem> Workbench::processItems(const std::string& query, std::si
             item.section = "This project's programs";
         item.run = [this, pid = p.pid, name = p.name, exe = p.executable] {
             debugView_->showPane(DebugView::Pane::Debugger);
-            if (debugs_->attach(pid, name, exe, root_, preferLldb()))
+            debugRetry_ = {};
+            if (!debugs_->findAdapter(debugToolchain()))
+                debugRetry_ = [this, pid, name, exe] {
+                    if (debugs_->attach(pid, name, exe, root_, debugToolchain()))
+                        tools_->show("debug", false);
+                };
+            if (debugs_->attach(pid, name, exe, root_, debugToolchain()))
                 tools_->show("debug", false);
         };
         scored.push_back({score + (ours ? 50000 : 0), std::move(item)});
@@ -2431,9 +2482,12 @@ void Workbench::revealActive()
 
 // --- Status ---
 
-void Workbench::message(const std::string& text)
+void Workbench::message(const std::string& text, const std::string& action, std::function<void()> onAction)
 {
-    tmui::showSnackbar(app_.context(), text);
+    if (action.empty())
+        tmui::showSnackbar(app_.context(), text);
+    else
+        tmui::showSnackbar(app_.context(), text, {.actionLabel = action, .onAction = std::move(onAction)});
     status(text);
     // Kept in the Notifications window too
     const std::time_t now = std::time(nullptr);
@@ -2568,6 +2622,7 @@ void Workbench::afterFrame()
                                  : debugs_->paused()         ? "Debugging " + debugs_->current() + ": paused"
                                  : debugs_->state() == Debugs::State::Running ? "Debugging " + debugs_->current() + "…"
                                  : tests_->state() == Tests::State::Running ? "Running tests…"
+                                 : !debugs_->downloadProgress().empty() ? debugs_->downloadProgress()
                                                              : serverProgress;
     if (progress != shownProgress_) {
         shownProgress_ = progress;

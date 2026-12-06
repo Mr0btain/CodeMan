@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <mutex>
 #include <thread>
 
@@ -192,7 +193,7 @@ TEST_CASE("debug adapters and launching")
     CHECK(cm::adapterKindOf("C:\\LLVM\\bin\\lldb-vscode.exe") == Kind::LldbDap);
     CHECK(cm::adapterCommand(Kind::Gdb, "gdb") == std::vector<std::string>{"gdb", "-q", "-i=dap"});
     CHECK(cm::adapterCommand(Kind::LldbDap, "lldb-dap") == std::vector<std::string>{"lldb-dap"});
-    CHECK_FALSE(cm::findDebugAdapter("", "/no/such/debugger", false));
+    CHECK_FALSE(cm::findDebugAdapter("", "/no/such/debugger", cm::DebugToolchain::Gcc));
 
     const Json gdb = cm::launchArguments(Kind::Gdb, "/p/demo", {"a b"}, "/p", {{"X", "1"}});
     CHECK(gdb["program"] == "/p/demo");
@@ -211,8 +212,50 @@ TEST_CASE("debug adapters and launching")
     CHECK_FALSE(attachLldb.contains("program"));
     CHECK(attachLldb["stopOnEntry"] == false);
 
+    // CodeLLDB: its environment is an object, its output goes to the console, and its hit count is a comparison
+    CHECK(cm::adapterKindOf("/x/extension/adapter/codelldb") == Kind::CodeLldb);
+    CHECK(cm::adapterKindOf("C:\\x\\codelldb.exe") == Kind::CodeLldb);
+    CHECK(cm::adapterId(Kind::CodeLldb) == "codelldb");
+    CHECK(cm::adapterCommand(Kind::CodeLldb, "/no/such/codelldb") == std::vector<std::string>{"/no/such/codelldb"});
+    const Json code = cm::launchArguments(Kind::CodeLldb, "/p/demo", {}, "/p", {{"X", "1"}});
+    CHECK(code["env"] == Json{{"X", "1"}});
+    CHECK(code["console"] == "internalConsole");
+    CHECK(code["stopOnEntry"] == false);
+    CHECK(cm::attachArguments(Kind::CodeLldb, 7, {})["stopOnEntry"] == false);
+    cm::LineBreakpoint b{.file = "/p/a.cpp", .line = 2, .hitCondition = "3"};
+    CHECK(cm::breakpointArguments(b, Kind::CodeLldb)["hitCondition"] == ">= 3");
+    CHECK(cm::breakpointArguments(b, Kind::LldbDap)["hitCondition"] == "3");
+    CHECK(cm::breakpointArguments(b, Kind::Gdb)["hitCondition"] == "2");
+
     CHECK(cm::gdbLocation("/p/main.cpp", 6) == "-source \"/p/main.cpp\" -line 7");
     CHECK(cm::gdbLocation("/my \"p\"/a b.cpp", 0) == "-source \"/my \\\"p\\\"/a b.cpp\" -line 1");
+}
+
+TEST_CASE("the debugger for each toolchain")
+{
+    using Kind = cm::DebugAdapter::Kind;
+    using Order = std::vector<Kind>;
+    // gdb can't read MSVC's PDBs, and doesn't run on macOS: LLDB there
+    CHECK(cm::adapterOrder(cm::DebugToolchain::Msvc, false) == Order{Kind::LldbDap, Kind::CodeLldb});
+    CHECK(cm::adapterOrder(cm::DebugToolchain::Gcc, true) == Order{Kind::LldbDap, Kind::CodeLldb});
+    CHECK(cm::adapterOrder(cm::DebugToolchain::Clang, false) == Order{Kind::LldbDap, Kind::CodeLldb, Kind::Gdb});
+    CHECK(cm::adapterOrder(cm::DebugToolchain::Gcc, false) == Order{Kind::Gdb, Kind::LldbDap, Kind::CodeLldb});
+
+    // A downloaded CodeLLDB is used when nothing else is asked for and found
+    TempDir dir;
+    const fs::path codelldb = dir.write("extension/adapter/codelldb", "");
+    const std::optional<cm::DebugAdapter> asked = cm::findDebugAdapter("codelldb", "", cm::DebugToolchain::Gcc, codelldb.string());
+    REQUIRE(asked);
+    CHECK(asked->kind == Kind::CodeLldb);
+    CHECK_FALSE(cm::findDebugAdapter("codelldb", "", cm::DebugToolchain::Gcc, (dir.path / "gone").string()));
+    // MSVC never gets gdb, even when it's all there is: CodeLLDB, if downloaded, or nothing
+    const std::optional<cm::DebugAdapter> msvc = cm::findDebugAdapter("", "", cm::DebugToolchain::Msvc, codelldb.string());
+    REQUIRE(msvc);
+    CHECK(msvc->kind != Kind::Gdb);
+    // debugger.path wins, and its name says its kind
+    const std::optional<cm::DebugAdapter> path = cm::findDebugAdapter("gdb", codelldb.string(), cm::DebugToolchain::Gcc);
+    REQUIRE(path);
+    CHECK(path->kind == Kind::CodeLldb);
 }
 
 TEST_CASE("the processes to attach to")
@@ -271,7 +314,7 @@ struct Inbox {
 
 TEST_CASE("a debug session with gdb")
 {
-    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", false);
+    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", cm::DebugToolchain::Gcc);
     if (!gdb || cm::findOnPath("c++").empty()) {
         MESSAGE("gdb or c++ isn't installed: skipped");
         return;
@@ -355,7 +398,7 @@ TEST_CASE("a debug session with gdb")
 
 TEST_CASE("breakpoint kinds with gdb")
 {
-    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", false);
+    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", cm::DebugToolchain::Gcc);
     if (!gdb || cm::findOnPath("c++").empty()) {
         MESSAGE("gdb or c++ isn't installed: skipped");
         return;
@@ -480,7 +523,7 @@ TEST_CASE("breakpoint kinds with gdb")
 
 TEST_CASE("moving the execution point, and attaching, with gdb")
 {
-    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", false);
+    const std::optional<cm::DebugAdapter> gdb = cm::findDebugAdapter("gdb", "", cm::DebugToolchain::Gcc);
     if (!gdb || cm::findOnPath("c++").empty()) {
         MESSAGE("gdb or c++ isn't installed: skipped");
         return;
@@ -600,4 +643,103 @@ TEST_CASE("moving the execution point, and attaching, with gdb")
         target->terminate();
         CHECK(target->wait() == -1);
     }
+}
+
+TEST_CASE("a debug session with CodeLLDB")
+{
+    // CodeLLDB isn't on systems by default: CODEMAN_CODELLDB names its adapter (extension/adapter/codelldb)
+    const char* path = std::getenv("CODEMAN_CODELLDB");
+    if (!path || !*path || cm::findOnPath("c++").empty()) {
+        MESSAGE("CODEMAN_CODELLDB isn't set, or c++ isn't installed: skipped");
+        return;
+    }
+    const std::optional<cm::DebugAdapter> adapter = cm::findDebugAdapter("codelldb", "", cm::DebugToolchain::Clang, path);
+    REQUIRE(adapter);
+    TempDir dir;
+    const fs::path source = dir.write("main.cpp", "#include <cstdio>\n"
+                                                  "int twice(int n) {\n"
+                                                  "    int r = n * 2;\n"
+                                                  "    return r;\n"
+                                                  "}\n"
+                                                  "int main() {\n"
+                                                  "    int x = 0;\n"
+                                                  "    for (int i = 1; i <= 4; ++i)\n"
+                                                  "        x += twice(i);\n"
+                                                  "    std::printf(\"x=%d\\n\", x);\n"
+                                                  "    return 5;\n"
+                                                  "}\n");
+    const fs::path program = dir.path / "demo";
+    auto compiler = cm::Process::start({"c++", "-g", "-O0", source.string(), "-o", program.string()}, dir.path.string(), true);
+    REQUIRE(compiler);
+    char sink[4096];
+    while (compiler->read(sink, sizeof sink)) {
+    }
+    REQUIRE(compiler->wait() == 0);
+
+    Inbox inbox;
+    cm::DapClient::Options options;
+    options.command = adapter->command;
+    options.workingDir = dir.path.string();
+    options.onEvent = [&](const std::string& name, const Json& body) { inbox.add(name, body); };
+    options.onExit = [&](bool) {
+        std::lock_guard lock(inbox.mutex);
+        inbox.exited = true;
+        inbox.changed.notify_all();
+    };
+    auto client = cm::DapClient::start(options);
+    REQUIRE(client);
+    auto ask = [&](const std::string& command, Json args) {
+        client->request(command, std::move(args), [&, command](const Json& body) { inbox.add("<" + command, body); },
+                        [&, command](const std::string& why) { inbox.add("!" + command, {{"why", why}}); });
+    };
+    ask("initialize", cm::DapClient::initializeArguments("codelldb"));
+    const int init = inbox.wait("<initialize");
+    REQUIRE(init >= 0);
+    const Json capabilities = inbox.body(init);
+    CHECK(capabilities.value("supportsGotoTargetsRequest", false));
+    CHECK_FALSE(cm::exceptionFilters(capabilities.value("exceptionBreakpointFilters", Json::array()), true, false).empty());
+    ask("launch", cm::launchArguments(adapter->kind, program, {}, dir.path, {}));
+    REQUIRE(inbox.wait("initialized") >= 0);
+    // twice()'s first line, from its third call: n is 3
+    cm::LineBreakpoint b{.file = source, .line = 2, .hitCondition = "3"};
+    ask("setBreakpoints", {{"source", {{"path", source.string()}}}, {"breakpoints", {cm::breakpointArguments(b, adapter->kind)}}});
+    REQUIRE(inbox.wait("<setBreakpoints") >= 0);
+    ask("configurationDone", Json::object());
+    const int stop = inbox.wait("stopped");
+    REQUIRE(stop >= 0);
+    const int thread = inbox.body(stop).value("threadId", 0);
+    ask("stackTrace", {{"threadId", thread}});
+    const int trace = inbox.wait("<stackTrace");
+    REQUIRE(trace >= 0);
+    const Json frames = inbox.body(trace)["stackFrames"];
+    REQUIRE(frames.size() >= 2);
+    CHECK(frames[0]["line"] == 3);
+    ask("evaluate", {{"expression", "n"}, {"frameId", frames[0]["id"]}, {"context", "watch"}});
+    const int value = inbox.wait("<evaluate");
+    REQUIRE(value >= 0);
+    CHECK(inbox.body(value)["result"] == "3");
+
+    // Set Next Statement: gotoTargets and goto, back to the same line, which stops there
+    ask("gotoTargets", {{"source", {{"path", source.string()}}}, {"line", 3}});
+    const int targets = inbox.wait("<gotoTargets");
+    REQUIRE(targets >= 0);
+    REQUIRE_FALSE(inbox.body(targets).value("targets", Json::array()).empty());
+
+    // The rest: the breakpoint goes, and the program ends with its output in output events
+    ask("setBreakpoints", {{"source", {{"path", source.string()}}}, {"breakpoints", Json::array()}});
+    inbox.wait("<setBreakpoints", std::size_t(stop));
+    ask("continue", {{"threadId", thread}});
+    const int exited = inbox.wait("exited", std::size_t(stop));
+    REQUIRE(exited >= 0);
+    CHECK(inbox.body(exited)["exitCode"] == 5);
+    bool printed = false;
+    {
+        std::lock_guard lock(inbox.mutex);
+        for (const auto& [name, body] : inbox.events)
+            printed = printed || (name == "output" && body.value("output", "").find("x=20") != std::string::npos);
+    }
+    CHECK(printed);
+    ask("disconnect", Json::object());
+    inbox.wait("<disconnect");
+    client.reset();
 }

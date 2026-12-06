@@ -99,18 +99,19 @@ std::vector<std::string> stringList(const Json& value)
  * "size"}, "macos": {...}}}. A platform key with an architecture wins over one without. Nothing if there's no build
  * for this platform; [fail] hears what's wrong with a broken entry
  */
-std::optional<LanguageServerDef::Download> parseDownload(const Json& entry, const std::string& id,
-                                                         const std::function<void(const std::string&)>& fail)
+std::optional<PackDownload> parseDownload(const Json& entry, const std::string& id,
+                                          const std::function<void(const std::string&)>& fail,
+                                          const std::string& what = "language server")
 {
     if (entry.is_null())
         return std::nullopt;
     auto broken = [&](const std::string& why) {
-        fail("language server " + id + "'s download " + why);
+        fail(what + " " + id + "'s download " + why);
         return std::nullopt;
     };
     if (!entry.is_object())
         return broken("isn't an object");
-    LanguageServerDef::Download d;
+    PackDownload d;
     d.version = entry.value("version", std::string());
     d.program = entry.value("program", std::string());
     const bool plainVersion = !d.version.empty() && d.version.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyz"
@@ -342,6 +343,27 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     } catch (const Json::exception& e) {
         fail(std::string("a language server's manifest entry: ") + e.what());
     }
+    const Json adapters = manifest.value("debugAdapters", Json::array());
+    for (const Json& entry : adapters.is_array() ? adapters : Json::array()) try {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+            fail("a debug adapter needs an \"id\"");
+            continue;
+        }
+        DebugAdapterDef def;
+        def.id = entry["id"].get<std::string>();
+        def.name = entry.value("name", def.id);
+        def.pack = info.id;
+        def.languages = stringList(entry.value("languages", Json::array()));
+        def.download = parseDownload(entry.value("download", Json()), def.id, fail, "debug adapter");
+        auto existing = std::find_if(debugAdapters_.begin(), debugAdapters_.end(),
+                                     [&](const std::unique_ptr<DebugAdapterDef>& a) { return a->id == def.id; });
+        if (existing != debugAdapters_.end())
+            **existing = std::move(def);
+        else
+            debugAdapters_.push_back(std::make_unique<DebugAdapterDef>(std::move(def)));
+    } catch (const Json::exception& e) {
+        fail(std::string("a debug adapter's manifest entry: ") + e.what());
+    }
     packs_.push_back(std::move(info));
     return true;
 }
@@ -365,6 +387,22 @@ const LanguageServerDef* PackRegistry::server(const std::string& id) const
     for (const auto& s : servers_)
         if (s->id == id)
             return s.get();
+    return nullptr;
+}
+
+std::vector<const DebugAdapterDef*> PackRegistry::debugAdapters() const
+{
+    std::vector<const DebugAdapterDef*> out;
+    for (const auto& a : debugAdapters_)
+        out.push_back(a.get());
+    return out;
+}
+
+const DebugAdapterDef* PackRegistry::debugAdapter(const std::string& id) const
+{
+    for (const auto& a : debugAdapters_)
+        if (a->id == id)
+            return a.get();
     return nullptr;
 }
 
@@ -406,22 +444,26 @@ void setServerInstallRoot(const fs::path& root) { installRoot() = root; }
 
 const fs::path& serverInstallRoot() { return installRoot(); }
 
-fs::path serverInstallFolder(const LanguageServerDef& def)
+fs::path installFolder(const std::string& id, const std::optional<PackDownload>& download)
 {
-    if (!def.download || installRoot().empty())
+    if (!download || installRoot().empty())
         return {};
-    return installRoot() / def.id / def.download->version;
+    return installRoot() / id / download->version;
 }
 
-std::string installedServerProgram(const LanguageServerDef& def)
+std::string installedProgram(const std::string& id, const std::optional<PackDownload>& download)
 {
-    const fs::path folder = serverInstallFolder(def);
+    const fs::path folder = installFolder(id, download);
     if (folder.empty())
         return {};
     std::error_code ec;
-    const fs::path program = folder / fs::path(def.download->program + programSuffix);
+    const fs::path program = folder / fs::path(download->program + programSuffix);
     return fs::is_regular_file(program, ec) ? program.string() : std::string();
 }
+
+fs::path serverInstallFolder(const LanguageServerDef& def) { return installFolder(def.id, def.download); }
+
+std::string installedServerProgram(const LanguageServerDef& def) { return installedProgram(def.id, def.download); }
 
 std::string findServerProgram(const LanguageServerDef& def, const std::string& configured)
 {

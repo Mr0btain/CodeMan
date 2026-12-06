@@ -391,10 +391,9 @@ and Makefile and plain compile_commands.json projects.
 
 ### Phase 5: Debugger (4–6 weeks)
 
-Status: in progress; see [PHASE5.md](PHASE5.md). Part 1 (a DAP client, gdb and lldb-dap, line breakpoints, stepping,
-frames, variables and the console), part 2 (conditions, hit counts, logpoints, function and exception breakpoints,
-and a list of them all), part 3 (watches, Evaluate Expression, values in the editor and on hover, setting a value)
-and part 4 (Run to Cursor, Set Next Statement, switching threads, attaching to a running process) are done.
+Status: **done**, in five parts ([PHASE5.md](PHASE5.md)): a first debug session, more breakpoints, looking at values,
+getting places (Run to Cursor, Set Next Statement, threads, attaching), and the adapter per toolchain, with CodeLLDB
+to download when there's no debugger. Disassembly, a memory view and core dumps are left for later.
 
 - A DAP client, plus lldb-dap and `gdb -i=dap` adapters, chosen per toolchain (LLDB on macOS; GDB or LLDB on Linux;
   on Windows, lldb-dap for Clang and MinGW builds. MSVC-built code needs a separate decision: see open questions).
@@ -447,7 +446,7 @@ CodeMan and the kit in CodeMan.
 | Completion and hover popups take focus away from the editor | Needed in the kit (it's already on its list); do it before Phase 3 |
 | Kotlin LSP is alpha | Pin a version, and keep fwcd's server as a setting. Kotlin is M2, so the server will have had more time |
 | Language servers differ in quality | A server per language is a setting, so users can switch. Protocol tests against recorded sessions |
-| Debugging MSVC-built code on Windows | lldb-dap's PDB support is partial. Look at it before Phase 5 (see open questions) |
+| Debugging MSVC-built code on Windows | Decided in Phase 5: LLDB (lldb-dap or CodeLLDB) with its own PDB reader. No `.natvis`, so standard library types show raw. Not yet tried on Windows |
 | wasmtime is a Rust project | Use its prebuilt C API release artifacts. If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
 | Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Download servers on first use, with pinned versions and checksums. The system's copy works too |
 | Scope: JetBrains has hundreds of people | Protocols over custom engines; C++ first; M1 is the bar before anything else |
@@ -458,8 +457,10 @@ CodeMan and the kit in CodeMan.
 
 1. **Kit or CodeMan?** Do split panes, the tree view and tooltips go into the kit (recommended, since they are
    generic), and should docking go there later?
-2. **Windows C++ debugging:** is lldb-dap enough, or do we need an adapter for Microsoft's debug engine?
-   Microsoft's own adapter (`vsdbg`) is licensed for Microsoft products only, so it can't be used.
+2. **Windows C++ debugging:** decided in Phase 5. MSVC-built code is debugged with LLDB (lldb-dap from the LLVM
+   installer, or the CodeLLDB CodeMan downloads), which reads PDBs with its own reader. gdb is never chosen for it.
+   Microsoft's own adapter (`vsdbg`) is licensed for Microsoft products only, so it can't be used. What LLDB lacks is
+   `.natvis`: standard library types show their insides. Revisit if that's too rough in use.
 3. **License** for CodeMan: MIT like the kit, or something else (Apache-2.0, or a copyleft license)?
 4. **Extension languages:** is Rust plus C/C++ enough for Tier 2 authors at first, or does Kotlin/Wasm matter early,
    given the Kotlin audience?
