@@ -1964,9 +1964,110 @@ public:
             frames(2);
             check("A repository whose config runs commands isn't read, and says why",
                   !vcs.active() && vcs.blocked() == "its own config runs commands (filter.x.clean); check .git/config" && document_->GetElementById("status-branch")->IsClassSet("cm-hidden"));
+
             writeFile(project_ / ".git/config", config);
             vcs.setRoot(project_);
             waitFor([&] { return vcs.reads() > 0; }, 5000);
+
+            // Phase 6, part 3: the Commit window and the diff viewer
+            cm::CommitView& commit = bench_.commitView();
+            cm::DiffView& diff = bench_.diffView();
+            using Group = cm::CommitView::Group;
+            tab->editor->setCaret(tab->editor->buffer().lineStart(4));
+            tab->editor->insertText("// part 3\n");
+            bench_.commands().run("file.save");
+            writeFile(project_ / "src/notes.txt", "notes\n");
+            bench_.commands().run("view.toggleCommit");
+            const bool listed = waitFor([&] { return commit.count(Group::Changes) == 1 && commit.count(Group::Unversioned) == 1; }, 8000);
+            check("The Commit window lists changed and unversioned files", listed && commit.paths(Group::Changes)[0] == mainFile &&
+                                                                               tools.visible("commit"));
+            // The row's + stages it
+            Rml::ElementList actions;
+            document_->GetElementById("commit")->GetElementsByClassName(actions, "cm-commit-action");
+            Rml::Element* stageMain = nullptr;
+            for (Rml::Element* a : actions) {
+                Rml::ElementList n;
+                a->GetParentNode()->GetElementsByClassName(n, "cm-commit-name");
+                if (!n.empty() && n[0]->GetInnerRML() == "main.cpp")
+                    stageMain = a;
+            }
+            if (stageMain)
+                click(stageMain);
+            const bool staged = waitFor([&] { return commit.count(Group::Staged) == 1 && commit.count(Group::Changes) == 0; }, 8000);
+            check("A row's + stages the file", stageMain && staged && commit.paths(Group::Staged)[0] == mainFile);
+            check("Commit needs a message", !commit.canCommit());
+            commit.setMessage("Part 3 from the Commit window\n\nWith a body.");
+            check("With a message and something staged, Commit is on", commit.canCommit());
+            frames(3);
+            snap("commit.png");
+
+            // Its diff: HEAD against what's staged
+            bench_.showChangeDiff(mainFile, Group::Staged);
+            const bool shown = waitFor([&] { return diff.visible(); }, 5000);
+            frames(2);
+            check("A staged file's diff shows HEAD against the staged text, side by side",
+                  shown && !visible("editors") && diff.changes().size() == 1 && diff.changes()[0].kind == cm::LineChange::Kind::Added &&
+                      diff.changes()[0].line == 4 && diff.left()->buffer().lineCount() + 1 == diff.right()->buffer().lineCount() &&
+                      diff.right()->lineShades().size() == 1);
+            snap("diff.png");
+            diff.close();
+            frames(1);
+            check("Closing the diff brings the editors back", !diff.visible() && visible("editors"));
+
+            // The editor's own text against HEAD, with two changes to step through
+            tab->editor->setCaret(tab->editor->buffer().lineStart(14));
+            tab->editor->insertText("// unsaved\n");
+            bench_.commands().run("vcs.showDiff");
+            waitFor([&] { return diff.visible(); }, 5000);
+            frames(2);
+            diff.right()->Focus();
+            const int before = diff.current();
+            key(SDLK_F7);
+            const int after = diff.current();
+            key(SDLK_ESCAPE);
+            check("Show Diff compares the editor's text; F7 steps to the next change, Escape closes",
+                  diff.changes().size() == 2 && before == 0 && after == 1 && !diff.visible());
+            tab->editor->undo();
+            bench_.commands().run("file.save");
+
+            // Commit
+            const int head0 = gitRun({"rev-parse", "-q", "--verify", "HEAD"});
+            bench_.commitChanges(commit.message(), false);
+            const bool committedHere = waitFor([&] { return commit.count(Group::Staged) == 0 && commit.message().empty(); }, 8000);
+            check("Commit commits what's staged with the message, and clears the box",
+                  head0 == 0 && committedHere &&
+                      cm::runGit(git, project_, {"log", "-1", "--format=%B"}).out == "Part 3 from the Commit window\n\nWith a body.\n\n" &&
+                      commit.count(Group::Unversioned) == 1);
+            // Amend starts from the last message
+            commit.setAmend(true);
+            commit.onAmend(true);
+            check("Amend fills in the last commit's message",
+                  waitFor([&] { return commit.message() == "Part 3 from the Commit window\n\nWith a body."; }, 5000) && commit.canCommit());
+            commit.setAmend(false);
+            commit.setMessage({});
+
+            // A hook that comes with the repository: asked first, and skipped if the user says so
+            writeFile(project_ / ".git/hooks/pre-commit", "#!/bin/sh\ntouch hooked.txt\n");
+            fs::permissions(project_ / ".git/hooks/pre-commit", fs::perms::owner_all, fs::perm_options::add);
+            bench_.commitView().onStage({project_ / "src/notes.txt"});
+            waitFor([&] { return commit.count(Group::Staged) == 1; }, 5000);
+            bench_.commitChanges("Notes", false);
+            frames(3);
+            Rml::Element* without = nullptr;
+            for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                Rml::ElementList buttons;
+                app_.context()->GetDocument(d)->GetElementsByTagName(buttons, "tm-button");
+                for (Rml::Element* b : buttons)
+                    if (b->GetInnerRML().find("Commit Without Them") != std::string::npos)
+                        without = b;
+            }
+            const bool asked = without != nullptr && commit.count(Group::Staged) == 1;
+            if (without)
+                click(without);
+            const bool skipped = waitFor([&] { return commit.count(Group::Staged) == 0; }, 8000);
+            check("A repository's own hook is asked about first, and Commit Without Them skips it",
+                  asked && skipped && !fs::exists(project_ / "hooked.txt"));
+            fs::remove(project_ / ".git/hooks/pre-commit");
         } else {
             std::printf("       (no git: the git checks are skipped)\n");
         }

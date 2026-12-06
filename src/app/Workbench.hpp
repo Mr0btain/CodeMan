@@ -17,6 +17,8 @@
 #include "DebugView.hpp"
 #include "TerminalView.hpp"
 #include "Vcs.hpp"
+#include "CommitView.hpp"
+#include "DiffView.hpp"
 #include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
@@ -104,6 +106,12 @@ public:
     DebugView& debugView() { return *debugView_; }
     TerminalView& terminalView() { return *terminalView_; }
     Vcs& vcs() { return *vcs_; }
+    CommitView& commitView() { return *commitView_; }
+    DiffView& diffView() { return *diffView_; }
+    /** Shows [path]'s diff for its row in the Commit window */
+    void showChangeDiff(const std::filesystem::path& path, CommitView::Group group);
+    /** Commits what's staged, asking first if the repository's own commands (hooks, signing) would run */
+    void commitChanges(const std::string& message, bool amend);
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -223,6 +231,14 @@ private:
     /** Reads git status again soon */
     void vcsChanged();
     std::string vcsClass(const std::filesystem::path& path) const;
+    std::unique_ptr<CommitView> commitView_;
+    std::unique_ptr<DiffView> diffView_;
+    /** The repository's commit commands the user let run (Session::gitAllowedCommands) */
+    std::string gitAllowedCommands_;
+    void runCommit(const std::string& message, bool amend, bool repositoryCommands);
+    /** The active editor's text against HEAD */
+    void showFileDiff();
+    void renderCommitView();
     /** Whether the IDE takes a key from the terminal: tool windows, Go to File, Settings; never Escape or Ctrl+letter */
     bool terminalShortcut(Rml::Event& event);
     bool debugRenderPending_ = false;

@@ -1,6 +1,6 @@
 # Phase 6: Terminal, VCS and search
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1, 2 and 3 are done.
 
 - **Part 1: the Terminal window.** libvterm and a pseudo-terminal, the user's shell in tabs, colors, scrollback,
   selection and the clipboard, and links to `file:line` in the output.
@@ -96,9 +96,55 @@ Status: **in progress**. Parts 1 and 2 are done.
   not checked, so their changes don't show yet. `core.fsmonitor` is
   turned off on every command line instead, and HEAD's text comes from `git cat-file`, which runs no filters.
 
-## Self-test (199 of 199 pass)
+## Committing (part 3)
 
-The Phase 5 checks pass. These are new in part 2. They make the sample project a git repository first, and are
+![The Commit window](phase6/commit.png)
+
+- **The Commit window** (`src/app/CommitView.cpp`; View > Commit, Alt+0, in the left dock) lists git status in
+  three groups: Staged, Changes and Unversioned Files. A file staged and changed again shows in both. Each row has
+  the file's icon, its name colored by its change, its folder, git's letter for it (M, A, D, R, U, ?) and a + to
+  stage it or a − to unstage it. Each group's header has Stage All or Unstage All. Up and Down move, Space stages or
+  unstages the selected row, and Enter or a double click shows its diff.
+- **Staging** is `git add -A -- paths`, so new, changed and deleted files stage the same way. **Unstaging** is
+  `git restore --staged -- paths`, or `git rm --cached` before the first commit, when there's nothing to restore
+  from. Paths are literal (`--literal-pathspecs`), so a file named `*.txt` is that file only.
+- **Committing.** The message box takes several lines; Commit (or Ctrl+Enter in the box) needs a message, and
+  something staged unless it amends. It runs `git commit --cleanup=strip -F -` with the message on stdin, so a
+  message can say anything, and lines starting with `#` are dropped as git does. Files are saved first. Amend
+  replaces the last commit; turned on with an empty box, it fills in the last commit's message. A failed commit
+  shows git's own words: a hook's refusal, or that git needs `user.name`. Git > Commit… (Mod+K) opens the window
+  at the message box.
+- **The repository's own commands.** Committing runs hooks (`.git/hooks`, or `core.hooksPath`) and, if the
+  repository's config says so, a signing program. A folder from someone else can carry both. So before committing,
+  CodeMan lists the hooks a commit would run and any `core.hooksPath` or `gpg.*program` in the repository's own
+  config; if there are any, it asks: Cancel, Commit Without Them (hooks off, nothing signed, `--no-verify`), or Run
+  Them. The answer is kept with the project's session, in CodeMan's data folder, and asked again when the list
+  changes. Staging and unstaging never run hooks (writing the index would otherwise run `post-index-change`).
+
+![The diff viewer](phase6/diff.png)
+
+- **The diff viewer** (`src/app/DiffView.cpp`) takes the editors' place until it's closed (Escape, or its ×). Two
+  read-only editors, with the file's highlighting, side by side: lines removed shaded red on the left, added green
+  on the right, changed blue on both, and a rule where one side has nothing. The sides scroll together, line for
+  line, mapped through the changes. F7 and Shift+F7, or the arrows in its header, go to the next and previous
+  change; the header says which ("2 of 3 changes").
+- **What it compares.** A staged row: HEAD against what's staged. A changed row: what's staged (or HEAD) against
+  the file on disk. An unversioned one: nothing against the file. Git > Show Diff: HEAD against the active editor's
+  text, saved or not. Texts are read with `git cat-file` on git's worker thread.
+
+## Self-test (209 of 209 pass)
+
+The Phase 5 checks pass. These are new in part 3, in the same repository:
+
+- The Commit window lists the changed `main.cpp` and the unversioned `notes.txt`; a click on the row's + stages it.
+- Commit is off without a message and on with one.
+- A staged file's diff shows HEAD against the staged text: one added line, shaded. Closing it brings the editors
+  back.
+- Show Diff compares the editor's unsaved text with HEAD; F7 goes to the second change and Escape closes.
+- Commit commits what's staged with the message (body and all) and clears the box; Amend then fills in that message.
+- A `pre-commit` hook in the repository is asked about first, and Commit Without Them commits without running it.
+
+These are new in part 2. They make the sample project a git repository first, and are
 skipped where there's no git:
 
 - The branch (`main`) shows in the status bar.
@@ -125,7 +171,9 @@ The unit tests in `tests/vcs_tests.cpp` cover the line diff (added, changed, del
 nothing, CRLF, the edit limit, repeated lines), status parsing (every record kind, renames, conflicts, untracked and
 ignored folders, ahead and behind, a detached HEAD, no commits), the config check (LFS allowed, a filter command and
 an include found), and a real repository: status, HEAD's text of a file and of a dotfile, and none for an untracked
-one.
+one. For part 3 they cover staging and unstaging (a file named `*.txt`, before and after the first commit, a deleted
+file, the staged text), that staging runs no `post-index-change` hook, and what a commit would run: a hook found and
+`gpg.program` found, a commit without them that doesn't run the hook, and one with them that does.
 
 The unit tests in `tests/terminal_tests.cpp` cover the screen (text, 256 and 24-bit colors, the title, scrollback
 and its limit, the alternate screen, wide characters, resizing), keys to bytes (application cursor keys, bracketed
@@ -147,5 +195,7 @@ code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says
 5. **Read config the way git does.** git takes an unquoted `;` in a value as the start of a comment, so
    `clean = git-lfs clean -- %f; touch x` is just LFS's command to git, while a quoted one keeps the rest. A
    home-made parser disagrees with git in cases like this, which is why git reads the config for the check.
-6. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+6. **Writing the index runs a hook.** `git add` runs the repository's `post-index-change` hook, which is easy to
+   miss when thinking of hooks as commit-time only. Stage and unstage turn hooks off.
+7. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
    compile only there.

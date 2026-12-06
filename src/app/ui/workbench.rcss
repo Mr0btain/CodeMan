@@ -785,3 +785,47 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-tab .cm-tab-name.cm-vcs-added { color: var(--tm-success); }
 .cm-tab .cm-tab-name.cm-vcs-untracked { color: var(--tm-warning); }
 .cm-tab .cm-tab-name.cm-vcs-conflicted { color: var(--tm-danger); }
+
+/* Commit window */
+.cm-commit, #commit { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-commit-list { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 2dp 4dp; focus: auto; tab-index: auto; }
+.cm-commit-note { padding: 12dp 8dp; }
+.cm-commit-group {
+    display: flex; flex-direction: row; align-items: center; gap: 6dp;
+    height: 26dp; padding: 0 6dp; margin-top: 4dp; white-space: nowrap;
+}
+.cm-commit-group-action { color: var(--tm-accent); cursor: pointer; padding: 2dp 4dp; border-radius: var(--tm-radius-chip); }
+.cm-commit-group-action:hover { background-color: var(--tm-neutral-soft); }
+.cm-commit-row {
+    display: flex; flex-direction: row; align-items: center; gap: 6dp;
+    height: 24dp; padding: 0 6dp 0 14dp; white-space: nowrap; border-radius: var(--tm-radius-chip); cursor: pointer;
+}
+.cm-commit-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-commit-row.cm-selected { background-color: var(--tm-neutral-soft); }
+.cm-commit-list:focus .cm-commit-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-commit-name { white-space: nowrap; }
+.cm-commit-folder { white-space: nowrap; overflow: hidden; }
+.cm-commit-letter { width: 12dp; text-align: center; flex: 0 0 auto; }
+.cm-commit-action {
+    width: 16dp; height: 16dp; padding: 2dp; flex: 0 0 auto;
+    image-color: var(--tm-text-muted); border-radius: var(--tm-radius-chip);
+}
+.cm-commit-action:hover { image-color: var(--tm-text); background-color: var(--tm-neutral-soft); }
+.cm-commit-box { display: flex; flex-direction: column; gap: 6dp; padding: 6dp 8dp 8dp 8dp; flex: 0 0 auto; }
+.cm-commit-actions { display: flex; flex-direction: row; align-items: center; gap: 8dp; }
+
+/* Diff viewer */
+#editors.cm-hidden, #diff-view.cm-hidden { display: none; }
+#diff-view { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.cm-diff-header {
+    display: flex; flex-direction: row; align-items: center; gap: 8dp;
+    height: 32dp; padding: 0 8dp 0 12dp; flex: 0 0 auto;
+}
+.cm-diff-button {
+    width: 22dp; height: 22dp; padding: 4dp; flex: 0 0 auto; cursor: pointer;
+    image-color: var(--tm-text-muted); border-radius: var(--tm-radius-control);
+}
+.cm-diff-button:hover { image-color: var(--tm-text); background-color: var(--tm-neutral-soft); }
+.cm-diff-sides { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; gap: 1dp; }
+.cm-diff-side { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
+.cm-diff-caption { padding: 2dp 12dp 4dp 12dp; flex: 0 0 auto; }

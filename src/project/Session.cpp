@@ -96,7 +96,7 @@ Json Session::toJson() const
             {"activeGroup", activeGroup}, {"groups", groups},
             {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
-            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"buildTarget", buildTarget},
+            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"gitAllowedCommands", gitAllowedCommands}, {"buildTarget", buildTarget},
             {"runConfigurations", runConfigurations}, {"runConfiguration", runConfiguration},
             {"breakpoints", breakpoints.is_array() || breakpoints.is_object() ? breakpoints : nlohmann::json::array()},
             {"watches", watches}};
@@ -123,6 +123,7 @@ Session Session::fromJson(const Json& json)
             session.toolWindows = json["toolWindows"];
         session.cmakeProfile = json.value("cmakeProfile", std::string());
         session.trusted = json.value("trusted", false);
+        session.gitAllowedCommands = json.value("gitAllowedCommands", std::string());
         session.buildTarget = json.value("buildTarget", std::string());
         if (json.contains("runConfigurations") && json["runConfigurations"].is_array())
             session.runConfigurations = json["runConfigurations"];

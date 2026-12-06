@@ -18,6 +18,7 @@
             <span class="cm-menu tm-label" data-menu="code">Code</span>
             <span class="cm-menu tm-label" data-menu="build">Build</span>
             <span class="cm-menu tm-label" data-menu="run">Run</span>
+            <span class="cm-menu tm-label" data-menu="git">Git</span>
             <span class="cm-menu tm-label" data-menu="help">Help</span>
         </div>
         <div id="project-widget" class="cm-topbar-widget">
@@ -58,6 +59,7 @@
                     <div id="left-panel" class="cm-island cm-tool-panel"/>
                     <div id="left-splitter" class="cm-split-v"/>
                     <div id="editors"/>
+                    <div id="diff-view" class="cm-island"/>
                     <div id="right-splitter" class="cm-split-v"/>
                     <div id="right-panel" class="cm-island cm-tool-panel"/>
                 </div>

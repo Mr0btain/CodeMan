@@ -22,6 +22,8 @@ add_executable(codeman
     DebugView.cpp
     TerminalView.cpp
     Vcs.cpp
+    CommitView.cpp
+    DiffView.cpp
     Tests.cpp
     TestsView.cpp
     OutputView.cpp

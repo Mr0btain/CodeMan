@@ -409,7 +409,8 @@ CodeMan and the kit in CodeMan.
 
 Status: **in progress** ([PHASE6.md](PHASE6.md)). Part 1, the Terminal window, is done: libvterm and a pty, the
 user's shell in tabs, colors, scrollback, the clipboard, and links to `file:line`. Part 2, git status, is done:
-changed-line markers, file colors in the tree and tabs, and the branch in the status bar.
+changed-line markers, file colors in the tree and tabs, and the branch in the status bar. Part 3, committing, is
+done: a Commit window (stage, unstage, commit, amend) and a side-by-side diff viewer.
 
 
 - Terminal tool window: libvterm plus a PTY, several tabs, the user's shell, links to `file:line` in output.

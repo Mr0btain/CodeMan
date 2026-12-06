@@ -364,9 +364,24 @@ std::vector<std::string> gitPaths(const fs::path& root, const std::vector<fs::pa
     return out;
 }
 
+namespace {
+
+/** Hooks point nowhere: writing the index would otherwise run the repository's post-index-change hook */
+std::vector<std::string> noHooks()
+{
+#ifdef _WIN32
+    return {"-c", "core.hooksPath=NUL"};
+#else
+    return {"-c", "core.hooksPath=/dev/null"};
+#endif
+}
+
+} // namespace
+
 std::vector<std::string> stageArgs(const fs::path& root, const std::vector<fs::path>& paths)
 {
-    std::vector<std::string> args = {"add", "-A", "--"};
+    std::vector<std::string> args = noHooks();
+    args.insert(args.end(), {"add", "-A", "--"});
     for (std::string& p : gitPaths(root, paths))
         args.push_back(std::move(p));
     return args;
@@ -375,19 +390,80 @@ std::vector<std::string> stageArgs(const fs::path& root, const std::vector<fs::p
 std::vector<std::string> unstageArgs(const fs::path& root, const std::vector<fs::path>& paths, bool hasHead)
 {
     // Before the first commit there's nothing to restore from: the files leave the index
-    std::vector<std::string> args = hasHead ? std::vector<std::string>{"restore", "--staged", "--"}
-                                            : std::vector<std::string>{"rm", "--cached", "-q", "-r", "--"};
+    std::vector<std::string> args = noHooks();
+    if (hasHead)
+        args.insert(args.end(), {"restore", "--staged", "--"});
+    else
+        args.insert(args.end(), {"rm", "--cached", "-q", "-r", "--"});
     for (std::string& p : gitPaths(root, paths))
         args.push_back(std::move(p));
     return args;
 }
 
-std::vector<std::string> commitArgs(bool amend)
+std::vector<std::string> commitArgs(bool amend, bool repositoryCommands)
 {
-    std::vector<std::string> args = {"commit", "-q", "--cleanup=strip", "-F", "-"};
+    std::vector<std::string> args;
+    if (!repositoryCommands) {
+        args = noHooks();
+        args.insert(args.end(), {"-c", "commit.gpgSign=false"});
+    }
+    args.insert(args.end(), {"commit", "-q", "--cleanup=strip", "-F", "-"});
+    if (!repositoryCommands)
+        args.push_back("--no-verify");
     if (amend)
         args.push_back("--amend");
     return args;
+}
+
+std::vector<std::string> commitCommands(const std::string& git, const fs::path& root)
+{
+    std::vector<std::string> found;
+    const fs::path dir = gitDir(root);
+    if (dir.empty())
+        return found;
+    fs::path hooks = dir / "hooks";
+    std::vector<fs::path> files = {dir / "config", dir / "config.worktree"};
+    std::ifstream common(dir / "commondir");
+    std::string commonDir;
+    if (std::getline(common, commonDir)) {
+        fs::path p(trimmed(commonDir));
+        p = (p.is_relative() ? dir / p : p).lexically_normal();
+        files.push_back(p / "config");
+        hooks = p / "hooks";
+    }
+    for (const fs::path& file : files) {
+        const auto settings = readConfig(git, file);
+        if (!settings) {
+            found.push_back(file.filename().string() + " (unreadable)");
+            continue;
+        }
+        for (const auto& [key, value] : *settings) {
+            const bool program = key == "gpg.program" || (key.rfind("gpg.", 0) == 0 && key.size() > 8 &&
+                                                          key.compare(key.size() - 8, 8, ".program") == 0);
+            if (key == "core.hookspath") {
+                found.push_back("core.hooksPath");
+                fs::path p(value);
+                hooks = p.is_relative() ? root / p : p;
+            } else if (program && std::find(found.begin(), found.end(), key) == found.end()) {
+                found.push_back(key);
+            }
+        }
+    }
+    // The hooks a commit runs, where they're executable files (the .sample ones git puts there aren't run)
+    std::error_code ec;
+    for (const char* hook : {"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-auto-gc",
+                             "post-rewrite", "reference-transaction", "post-index-change"}) {
+        const fs::path file = hooks / hook;
+        if (!fs::is_regular_file(file, ec))
+            continue;
+#ifndef _WIN32
+        const fs::perms perms = fs::status(file, ec).permissions();
+        if ((perms & (fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec)) == fs::perms::none)
+            continue;
+#endif
+        found.push_back(std::string(hook) + " hook");
+    }
+    return found;
 }
 
 std::optional<std::string> indexText(const std::string& git, const fs::path& root, const fs::path& path)

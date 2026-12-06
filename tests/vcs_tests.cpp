@@ -183,3 +183,77 @@ TEST_CASE("git in a real repository")
     CHECK(changes[0].kind == LineChange::Kind::Modified);
     CHECK(changes[1].kind == LineChange::Kind::Added);
 }
+
+TEST_CASE("what a commit would run")
+{
+    const std::string git = findOnPath("git");
+    if (git.empty())
+        return;
+    TempDir dir;
+    const fs::path root = fs::canonical(dir.path);
+    REQUIRE(runGit(git, root, {"init", "-q", "-b", "main"}).exitCode == 0);
+    CHECK(commitCommands(git, root).empty()); // only the samples
+    write(root / ".git/hooks/pre-commit", "#!/bin/sh\necho hooked > hooked.txt\nexit 0\n");
+    fs::permissions(root / ".git/hooks/pre-commit", fs::perms::owner_all, fs::perm_options::add);
+    CHECK(commitCommands(git, root) == std::vector<std::string>{"pre-commit hook"});
+    runGit(git, root, {"config", "gpg.program", "/tmp/x"});
+    CHECK(commitCommands(git, root) == std::vector<std::string>{"gpg.program", "pre-commit hook"});
+    runGit(git, root, {"config", "--unset", "gpg.program"});
+
+    // Without the repository's commands, the hook doesn't run
+    write(root / "a.txt", "a\n");
+    runGit(git, root, stageArgs(root, {root / "a.txt"}));
+    std::vector<std::string> args = {"-c", "user.name=T", "-c", "user.email=t@example.com"};
+    for (const std::string& a : commitArgs(false, false))
+        args.push_back(a);
+    const GitResult r = runGit(git, root, args, true, std::string("first\n\n# a comment\n"));
+    CHECK(r.exitCode == 0);
+    CHECK_FALSE(fs::exists(root / "hooked.txt"));
+    CHECK(runGit(git, root, {"log", "-1", "--format=%B"}).out == "first\n\n");
+    // With them, it does
+    write(root / "b.txt", "b\n");
+    runGit(git, root, stageArgs(root, {root / "b.txt"}));
+    args.resize(4);
+    for (const std::string& a : commitArgs(false, true))
+        args.push_back(a);
+    CHECK(runGit(git, root, args, true, std::string("second")).exitCode == 0);
+    CHECK(fs::exists(root / "hooked.txt"));
+}
+
+TEST_CASE("staging and unstaging")
+{
+    const std::string git = findOnPath("git");
+    if (git.empty())
+        return;
+    TempDir dir;
+    const fs::path root = fs::canonical(dir.path);
+    REQUIRE(runGit(git, root, {"init", "-q", "-b", "main"}).exitCode == 0);
+    // A file whose name looks like a pattern is still just a file
+    write(root / "*.txt", "star\n");
+    write(root / "x.txt", "x\n");
+    auto status = [&] { return parseStatus(runGit(git, root, {"status", "--porcelain=v2", "-z"}).out, root); };
+    write(root / ".git/hooks/post-index-change", "#!/bin/sh\ntouch indexed\n");
+    fs::permissions(root / ".git/hooks/post-index-change", fs::perms::owner_all, fs::perm_options::add);
+    REQUIRE(runGit(git, root, stageArgs(root, {root / "*.txt"})).exitCode == 0);
+    CHECK_FALSE(fs::exists(root / "indexed")); // staging runs no hooks
+    fs::remove(root / ".git/hooks/post-index-change");
+    CHECK(status().files.at(root / "*.txt").staged == 'A');
+    CHECK(status().changeOf(root / "x.txt") == GitChange::Untracked);
+    // Before the first commit, unstaging takes it out of the index
+    REQUIRE(runGit(git, root, unstageArgs(root, {root / "*.txt"}, false)).exitCode == 0);
+    CHECK(status().changeOf(root / "*.txt") == GitChange::Untracked);
+    runGit(git, root, stageArgs(root, {root / "*.txt", root / "x.txt"}));
+    REQUIRE(runGit(git, root, {"-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "c"}).exitCode == 0);
+    write(root / "x.txt", "changed\n");
+    runGit(git, root, stageArgs(root, {root / "x.txt"}));
+    CHECK(status().files.at(root / "x.txt").staged == 'M');
+    CHECK(indexText(git, root, root / "x.txt") == std::optional<std::string>("changed\n"));
+    CHECK(headText(git, root, root / "x.txt") == std::optional<std::string>("x\n"));
+    REQUIRE(runGit(git, root, unstageArgs(root, {root / "x.txt"}, true)).exitCode == 0);
+    CHECK(status().files.at(root / "x.txt").staged == '.');
+    CHECK(status().files.at(root / "x.txt").unstaged == 'M');
+    // Deleted files stage too
+    fs::remove(root / "x.txt");
+    REQUIRE(runGit(git, root, stageArgs(root, {root / "x.txt"})).exitCode == 0);
+    CHECK(status().files.at(root / "x.txt").staged == 'D');
+}

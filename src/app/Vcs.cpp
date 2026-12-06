@@ -171,9 +171,9 @@ void Vcs::unstage(const std::vector<fs::path>& paths, Done done)
         command(unstageArgs(repository_, paths, !status_.head.empty()), std::nullopt, std::move(done));
 }
 
-void Vcs::commit(const std::string& message, bool amend, Done done)
+void Vcs::commit(const std::string& message, bool amend, bool repositoryCommands, Done done)
 {
-    command(commitArgs(amend), message, std::move(done));
+    command(commitArgs(amend, repositoryCommands), message, std::move(done));
 }
 
 void Vcs::lastMessage(std::function<void(const std::string&)> done)

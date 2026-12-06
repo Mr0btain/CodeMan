@@ -1703,7 +1703,7 @@ void EditorElement::OnRender()
         for (std::size_t line = std::max(shade.line, first); line < std::min(shade.line + shade.count, last + 1); ++line)
             if (!lineHidden(line))
                 quad(behind, origin.x, lineY(line), size.x - bar,
-                     lineHeight_ * float(mapped() ? std::max<std::size_t>(1, rows_.rows(line)) : 1), premultiplied(tone, 0.16f));
+                     lineHeight_ * float(mapped() ? std::max<std::size_t>(1, rows_.rows(line)) : 1), premultiplied(tone, 0.22f));
     }
 
     // Inlay hints sit on a faint chip

@@ -48,7 +48,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleTerminal", "terminal.newTab", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleCommit", "view.toggleTerminal", "terminal.newTab", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
@@ -65,6 +65,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
              "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
              "debug.viewBreakpoints", "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
              "view.toggleDebug", "view.toggleTests"}},
+    {"git", {"vcs.commit", "vcs.showDiff", "vcs.refresh", "view.toggleCommit"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -120,6 +121,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         ++vcsVersion_;
         project_->restyle();
         editors_->restyleTabs();
+        renderCommitView();
     };
     vcs_->onBase = [this](const fs::path&) { ++vcsVersion_; };
     structure_ = std::make_unique<StructureView>(document_->GetElementById("structure"));
@@ -238,6 +240,32 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     testsView_->onSelect = [this] { showTests(); };
     debugs_ = std::make_unique<Debugs>(app_, *builds_, *runs_, settings_, breakpoints_);
     debugView_ = std::make_unique<DebugView>(document_->GetElementById("debug"));
+    commitView_ = std::make_unique<CommitView>(document_->GetElementById("commit"));
+    commitView_->onStage = [this](const std::vector<fs::path>& paths) {
+        vcs_->stage(paths, [this](const GitResult& r) {
+            if (r.exitCode != 0)
+                message("Couldn't stage: " + r.out.substr(0, r.out.find('\n')));
+        });
+    };
+    commitView_->onUnstage = [this](const std::vector<fs::path>& paths) {
+        vcs_->unstage(paths, [this](const GitResult& r) {
+            if (r.exitCode != 0)
+                message("Couldn't unstage: " + r.out.substr(0, r.out.find('\n')));
+        });
+    };
+    commitView_->onCommit = [this](const std::string& text, bool amend) { commitChanges(text, amend); };
+    commitView_->onDiff = [this](const fs::path& path, CommitView::Group group) { showChangeDiff(path, group); };
+    commitView_->onAmend = [this](bool amend) {
+        // Amending starts from the last commit's message
+        if (amend && commitView_->message().find_first_not_of(" \t\r\n") == std::string::npos)
+            vcs_->lastMessage([this](const std::string& last) {
+                if (commitView_->amend() && commitView_->message().find_first_not_of(" \t\r\n") == std::string::npos)
+                    commitView_->setMessage(last);
+            });
+    };
+    diffView_ = std::make_unique<DiffView>(document_->GetElementById("diff-view"), document_->GetElementById("editors"));
+    diffView_->setColors(app_.theme().colors());
+    diffView_->onClose = [this] { editors_->focusActive(); };
     terminalView_ = std::make_unique<TerminalView>(app_, document_->GetElementById("terminal"));
     terminalView_->folder = [this] { return root_; };
     terminalView_->shell = [this] {
@@ -800,6 +828,18 @@ void Workbench::addCommands()
                    [this] { return hasProject() && cmake_->active() && !runs_->configurations().empty(); }});
     commands_.add({"view.toggleRun", "Run", "View", [this] { tools_->activate("run"); }, canBuild,
                    "codeman://icons/run.svg"});
+    commands_.add({"view.toggleCommit", "Commit", "View", [this] { tools_->activate("commit"); }, haveProject,
+                   "codeman://icons/git-commit.svg"});
+    commands_.add({"vcs.commit", "Commit…", "Git",
+                   [this] {
+                       tools_->show("commit", false);
+                       commitView_->focus();
+                   },
+                   [this] { return vcs_->active(); }, "codeman://icons/git-commit.svg"});
+    commands_.add({"vcs.showDiff", "Show Diff", "Git", [this] { showFileDiff(); },
+                   [this] { return vcs_->active() && editors_->active(); }});
+    commands_.add({"vcs.refresh", "Refresh Git Status", "Git", [this] { vcs_->refresh(); }, [this] { return vcs_->active(); },
+                   "refresh-cw"});
     commands_.add({"view.toggleTerminal", "Terminal", "View", [this] { tools_->activate("terminal"); }, {},
                    "codeman://icons/terminal.svg"});
     commands_.add({"terminal.newTab", "New Terminal Tab", "View", [this] {
@@ -1071,6 +1111,122 @@ std::string Workbench::vcsClass(const fs::path& path) const
     return change == GitChange::None ? std::string() : std::string("cm-vcs-") + gitChangeName(change);
 }
 
+void Workbench::renderCommitView()
+{
+    std::string note;
+    if (!hasProject())
+        note = "Open a project to see its changes.";
+    else if (vcs_->repository().empty())
+        note = "This project isn't in a git repository.";
+    else if (vcs_->git().empty())
+        note = "git wasn't found. Install it, or set git.path in your settings.";
+    else if (!vcs_->blocked().empty())
+        note = "Git is off for this project: " + vcs_->blocked() + ".";
+    commitView_->show(vcs_->status(), vcs_->repository(), note);
+}
+
+void Workbench::commitChanges(const std::string& text, bool amend)
+{
+    if (!vcs_->active())
+        return;
+    saveQuietly(); // so a file changed again after staging shows as changed in the window afterwards
+    std::string commands;
+    for (const std::string& c : commitCommands(vcs_->git(), vcs_->repository()))
+        commands += (commands.empty() ? "" : ", ") + c;
+    if (commands.empty() || commands == gitAllowedCommands_) {
+        runCommit(text, amend, true);
+        return;
+    }
+    // The repository's own hooks or signing program: a folder from someone else can carry them
+    auto dialog = std::make_shared<tmui::Dialog>(tmui::Dialog::open(
+        app_.context(), {.title = "Run this repository's commit commands?",
+                         .description = "Committing runs commands that come with this repository, not with your own git "
+                                        "settings: " + commands + ". A folder from someone else can carry them. Run them "
+                                        "only if you trust where it came from."}));
+    dialog->addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog] { dialog->close(); });
+    dialog->addAction("Commit Without Them", {.variant = tmui::Variant::Secondary}, [this, dialog, text, amend] {
+        dialog->close();
+        runCommit(text, amend, false);
+    });
+    dialog->addAction("Run Them", {}, [this, dialog, text, amend, commands] {
+        dialog->close();
+        gitAllowedCommands_ = commands;
+        saveSessionNow();
+        runCommit(text, amend, true);
+    });
+}
+
+void Workbench::runCommit(const std::string& text, bool amend, bool repositoryCommands)
+{
+    commitView_->setBusy(true);
+    vcs_->commit(text, amend, repositoryCommands, [this, text, amend](const GitResult& r) {
+        if (r.exitCode == 0) {
+            const std::string first = text.substr(0, text.find('\n'));
+            status(std::string(amend ? "Amended: " : "Committed: ") + first);
+            commitView_->setMessage({});
+            commitView_->setAmend(false);
+            return;
+        }
+        // A hook said no, or git wants an identity: its words
+        std::string why = r.out;
+        while (!why.empty() && (why.back() == '\n' || why.back() == ' '))
+            why.pop_back();
+        message("Commit failed: " + (why.empty() ? "git exited with " + std::to_string(r.exitCode) : why));
+    });
+}
+
+void Workbench::showChangeDiff(const fs::path& path, CommitView::Group group)
+{
+    if (!vcs_->active())
+        return;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    const GitStatus status = vcs_->status();
+    const auto entry = status.files.find(path);
+    const fs::path from = entry != status.files.end() && !entry->second.from.empty() ? entry->second.from : path;
+    const bool stagedToo = entry != status.files.end() && entry->second.staged != '.' && entry->second.staged != '?';
+    const std::string title = path.lexically_relative(root).generic_string();
+    vcs_->background([this, git, root, path, from, group, stagedToo, title]() -> std::function<void()> {
+        DiffSide left, right;
+        auto disk = [&]() -> std::string {
+            std::ifstream in(path, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        };
+        if (group == CommitView::Group::Staged) {
+            left = {"HEAD", headText(git, root, from).value_or("")};
+            right = {"Staged", indexText(git, root, path).value_or("")};
+        } else if (group == CommitView::Group::Changes) {
+            left = {stagedToo ? "Staged" : "HEAD", indexText(git, root, path).value_or("")};
+            right = {"Working tree", disk()};
+        } else {
+            left = {"Not in git", ""};
+            right = {"Working tree", disk()};
+        }
+        return [this, path, title, left = std::move(left), right = std::move(right)]() mutable {
+            diffView_->show(path, title, std::move(left), std::move(right));
+        };
+    });
+}
+
+void Workbench::showFileDiff()
+{
+    EditorTab* tab = editors_->active();
+    if (!tab || !vcs_->active())
+        return;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    const fs::path path = tab->path;
+    std::string text = tab->editor->buffer().text();
+    vcs_->background([this, git, root, path, text = std::move(text)]() mutable -> std::function<void()> {
+        DiffSide left{"HEAD", headText(git, root, path).value_or("")};
+        DiffSide right{"Your version", std::move(text)};
+        const std::string title = path.lexically_relative(root).generic_string();
+        return [this, path, title, left = std::move(left), right = std::move(right)]() mutable {
+            diffView_->show(path, title, std::move(left), std::move(right));
+        };
+    });
+}
+
 void Workbench::vcsChanged()
 {
     if (!vcs_->active())
@@ -1149,6 +1305,8 @@ void Workbench::applySettings()
         editors_->setColors(app_.theme().colors());
         if (terminalView_)
             terminalView_->setColors(app_.theme().terminalColors());
+        if (diffView_)
+            diffView_->setColors(app_.theme().colors());
     }
     if (terminalView_)
         terminalView_->scrollback = std::size_t(std::clamp(settings_.get("terminal.scrollback", 10000), 100, 1000000));
@@ -1338,6 +1496,7 @@ bool Workbench::openProject(const fs::path& path)
     // Before the files open, so the language servers start with compile_commands.json
     cmake_->setStateFolder(sessionFile_.parent_path());
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
+    gitAllowedCommands_ = session.gitAllowedCommands;
     builds_->reset();
     builds_->setTarget(session.buildTarget);
     tests_->reset();
@@ -1494,6 +1653,7 @@ Session Workbench::captureSession()
     session.projectVisible = tools_->visible("project");
     session.toolWindows = tools_->save();
     session.trusted = cmake_->trusted();
+    session.gitAllowedCommands = gitAllowedCommands_;
     if (const CMakeProfile* profile = cmake_->profile())
         session.cmakeProfile = profile->name;
     session.buildTarget = builds_->target();
@@ -2690,6 +2850,8 @@ void Workbench::afterFrame()
         show("status-branch-name", name);
     }
     updateLineChanges();
+    commitView_->setBusy(vcs_->pending() > 0);
+    diffView_->update();
     renderBreadcrumb();
     updateIslandFocus();
     if (projectView_ == "Open Files" && tools_->visible("project"))
@@ -3144,6 +3306,14 @@ void Workbench::addToolWindows()
                      showDebug();
                  },
                  .restore = false});
+    tools_->add({.id = "commit",
+                 .title = "Commit",
+                 .icon = "codeman://icons/git-commit.svg",
+                 .dock = Dock::Left,
+                 .command = "view.toggleCommit",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"commit\"/>"); },
+                 .focus = [this] { commitView_->focus(); },
+                 .actions = {{"refresh-cw", "Refresh", [this] { vcs_->refresh(); }}}});
     tools_->add({.id = "terminal",
                  .title = "Terminal",
                  .icon = "codeman://icons/terminal.svg",

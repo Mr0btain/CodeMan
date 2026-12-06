@@ -67,7 +67,7 @@ public:
     void stage(const std::vector<std::filesystem::path>& paths, Done done = {});
     void unstage(const std::vector<std::filesystem::path>& paths, Done done = {});
     /** Commits what's staged with [message]; [amend] replaces the last commit instead */
-    void commit(const std::string& message, bool amend, Done done);
+    void commit(const std::string& message, bool amend, bool repositoryCommands, Done done);
     /** The last commit's message, for Amend */
     void lastMessage(std::function<void(const std::string&)> done);
     /**

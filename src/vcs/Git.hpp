@@ -94,13 +94,23 @@ std::string checkRepository(const std::string& git, const std::filesystem::path&
 /** [paths] relative to [root], with forward slashes, for git's command line (after "--") */
 std::vector<std::string> gitPaths(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths);
 
-/** The arguments for staging [paths] (new, changed and deleted files alike) */
+/** The arguments for staging [paths] (new, changed and deleted files alike); no hooks run */
 std::vector<std::string> stageArgs(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths);
-/** The arguments for unstaging [paths]; [hasHead] false before the first commit */
+/** The arguments for unstaging [paths]; [hasHead] false before the first commit. No hooks run */
 std::vector<std::string> unstageArgs(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths,
                                      bool hasHead);
-/** The arguments for a commit whose message comes on stdin */
-std::vector<std::string> commitArgs(bool amend);
+/**
+ * The arguments for a commit whose message comes on stdin. Without [repositoryCommands], the repository's own
+ * hooks and signing program don't run: hooks point nowhere and nothing is signed
+ */
+std::vector<std::string> commitArgs(bool amend, bool repositoryCommands = true);
+
+/**
+ * What a commit would run that the repository itself supplies (not the user's own git config): its hooks
+ * ("pre-commit hook", ...), and core.hooksPath, gpg.program or another signing program set in its config. A
+ * folder that came as an archive could carry any of them; empty when there are none
+ */
+std::vector<std::string> commitCommands(const std::string& git, const std::filesystem::path& root);
 
 /** HEAD's text of [path] (absolute, in [root]); nullopt when HEAD has no such file or there's no HEAD */
 std::optional<std::string> headText(const std::string& git, const std::filesystem::path& root, const std::filesystem::path& path);
