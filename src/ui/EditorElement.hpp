@@ -135,6 +135,16 @@ public:
      */
     void setLineChanges(std::vector<LineChange> changes);
     const std::vector<LineChange>& lineChanges() const { return lineChanges_; }
+    /** Lines shaded behind the text, as a diff shows them; a shade of no lines is a rule between two */
+    struct LineShade {
+        enum class Tone { Added, Removed, Changed };
+        std::size_t line = 0;
+        std::size_t count = 0;
+        Tone tone = Tone::Changed;
+        bool operator==(const LineShade&) const = default;
+    };
+    void setLineShades(std::vector<LineShade> shades) { lineShades_ = std::move(shades); }
+    const std::vector<LineShade>& lineShades() const { return lineShades_; }
     /** The line a debugged program is stopped at, marked in the gutter and behind the text; npos for none */
     void setExecutionLine(std::size_t line);
     std::size_t executionLine() const { return executionLine_; }
@@ -368,6 +378,7 @@ private:
     std::vector<GutterBreakpoint> breakpoints_;
     std::size_t executionLine_ = std::size_t(-1);
     std::vector<LineChange> lineChanges_;
+    std::vector<LineShade> lineShades_;
     std::function<void()> caretHandler_;
     std::function<bool(Rml::Event&)> shortcutHandler_;
     EditorStats stats_;

@@ -70,9 +70,14 @@ void Vcs::setRoot(const fs::path& projectRoot)
     git_ = findOnPath(chosen.empty() ? "git" : chosen);
     repository_ = findRepository(projectRoot);
     if (!repository_.empty() && !git_.empty()) {
-        const std::vector<std::string> commands = repositoryCommands(git_, repository_);
-        for (const std::string& key : commands)
-            blocked_ += (blocked_.empty() ? "" : ", ") + key;
+        blocked_ = checkRepository(git_, repository_);
+        if (blocked_.empty()) {
+            std::string keys;
+            for (const std::string& key : repositoryCommands(git_, repository_))
+                keys += (keys.empty() ? "" : ", ") + key;
+            if (!keys.empty())
+                blocked_ = "its own config runs commands (" + keys + "); check .git/config";
+        }
     }
     if (onStatus)
         onStatus();
@@ -126,6 +131,70 @@ void Vcs::readStatus()
                 again_ = false;
                 readStatus();
             }
+        });
+    });
+}
+
+void Vcs::command(std::vector<std::string> args, std::optional<std::string> input, Done done)
+{
+    if (!active())
+        return;
+    ++pending_;
+    const int generation = generation_;
+    const std::string git = git_;
+    const fs::path root = repository_;
+    std::weak_ptr<char> alive = alive_;
+    run([this, generation, git, root, alive, args = std::move(args), input = std::move(input), done = std::move(done)] {
+        GitResult r = runGit(git, root, args, true, input);
+        app_.post([this, generation, alive, done, r = std::move(r)] {
+            if (alive.expired())
+                return;
+            --pending_;
+            if (generation != generation_)
+                return;
+            if (done)
+                done(r);
+            refresh();
+        });
+    });
+}
+
+void Vcs::stage(const std::vector<fs::path>& paths, Done done)
+{
+    if (!paths.empty())
+        command(stageArgs(repository_, paths), std::nullopt, std::move(done));
+}
+
+void Vcs::unstage(const std::vector<fs::path>& paths, Done done)
+{
+    if (!paths.empty())
+        command(unstageArgs(repository_, paths, !status_.head.empty()), std::nullopt, std::move(done));
+}
+
+void Vcs::commit(const std::string& message, bool amend, Done done)
+{
+    command(commitArgs(amend), message, std::move(done));
+}
+
+void Vcs::lastMessage(std::function<void(const std::string&)> done)
+{
+    command({"log", "-1", "--format=%B"}, std::nullopt, [done = std::move(done)](const GitResult& r) {
+        std::string message = r.exitCode == 0 ? r.out : std::string();
+        while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
+            message.pop_back();
+        done(message);
+    });
+}
+
+void Vcs::background(std::function<std::function<void()>()> work)
+{
+    const int generation = generation_;
+    std::weak_ptr<char> alive = alive_;
+    run([this, generation, alive, work = std::move(work)] {
+        std::function<void()> then = work();
+        app_.post([this, generation, alive, then = std::move(then)] {
+            if (!alive.expired() && generation == generation_ && then)
+                then();
         });
     });
 }

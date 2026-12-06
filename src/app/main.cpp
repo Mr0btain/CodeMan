@@ -1963,7 +1963,7 @@ public:
             vcs.setRoot(project_);
             frames(2);
             check("A repository whose config runs commands isn't read, and says why",
-                  !vcs.active() && vcs.blocked() == "filter.x.clean" && document_->GetElementById("status-branch")->IsClassSet("cm-hidden"));
+                  !vcs.active() && vcs.blocked() == "its own config runs commands (filter.x.clean); check .git/config" && document_->GetElementById("status-branch")->IsClassSet("cm-hidden"));
             writeFile(project_ / ".git/config", config);
             vcs.setRoot(project_);
             waitFor([&] { return vcs.reads() > 0; }, 5000);

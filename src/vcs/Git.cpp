@@ -191,8 +191,8 @@ std::string lower(std::string s)
 
 std::string trimmed(std::string s)
 {
-    s.erase(0, s.find_first_not_of(" \t\r"));
-    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r'))
+    s.erase(0, s.find_first_not_of(" \t\r\n"));
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
         s.pop_back();
     return s;
 }
@@ -282,10 +282,17 @@ std::vector<std::string> repositoryCommands(const std::string& git, const fs::pa
     return found;
 }
 
-GitResult runGit(const std::string& git, const fs::path& root, const std::vector<std::string>& args, bool errors)
+GitResult runGit(const std::string& git, const fs::path& root, const std::vector<std::string>& args, bool errors,
+                 const std::optional<std::string>& input, bool network)
 {
     GitResult result;
-    std::vector<std::string> argv = {git, "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"};
+    // Paths are paths: a file named ":(glob)x" or "*" means itself, never a pattern
+    std::vector<std::string> argv = {git,  "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
+                                     "-c", "core.quotePath=false"};
+    if (!network) {
+        argv.push_back("-c");
+        argv.push_back("protocol.allow=never");
+    }
     // The git folder whose config was checked, named: not one git would find on its own (GIT_DIR, a parent's)
     if (const fs::path dir = gitDir(root); !dir.empty()) {
         argv.push_back("--git-dir=" + dir.string());
@@ -297,17 +304,101 @@ GitResult runGit(const std::string& git, const fs::path& root, const std::vector
     options.mergeErrors = errors;
     // Never ask for anything on a terminal it doesn't have, and speak English for anything parsed
     options.environment = {{"GIT_TERMINAL_PROMPT", "0"}, {"LC_ALL", "C"}, {"GIT_OPTIONAL_LOCKS", "0"}};
+    if (!network)
+        options.environment.emplace_back("GIT_NO_LAZY_FETCH", "1");
     std::unique_ptr<Process> process = Process::start(argv, options);
     if (!process) {
         result.missing = true;
         return result;
     }
+    if (input)
+        process->write(*input);
     process->closeInput();
     char buffer[65536];
     for (std::size_t n; (n = process->read(buffer, sizeof(buffer))) > 0;)
         result.out.append(buffer, n);
     result.exitCode = process->wait();
     return result;
+}
+
+std::string checkRepository(const std::string& git, const fs::path& root)
+{
+    const fs::path dir = gitDir(root);
+    if (dir.empty())
+        return "it has no git folder";
+    // Not runGit: that names the git folder, which skips git's ownership check
+    std::vector<std::string> argv = {git, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "rev-parse", "--absolute-git-dir"};
+    ProcessOptions options;
+    options.workingDir = root.string();
+    options.mergeErrors = true;
+    options.environment = {{"GIT_TERMINAL_PROMPT", "0"}, {"LC_ALL", "C"}, {"GIT_NO_LAZY_FETCH", "1"}};
+    std::unique_ptr<Process> process = Process::start(argv, options);
+    if (!process)
+        return "git couldn't be started";
+    process->closeInput();
+    std::string out;
+    char buffer[4096];
+    for (std::size_t n; (n = process->read(buffer, sizeof(buffer))) > 0;)
+        out.append(buffer, n);
+    const int code = process->wait();
+    if (code != 0) {
+        if (out.find("dubious ownership") != std::string::npos)
+            return "it's owned by someone else (git's safe.directory)";
+        return "git can't read it: " + trimmed(out.substr(0, out.find('\n')));
+    }
+    std::error_code ec;
+    const fs::path found = fs::weakly_canonical(fs::path(trimmed(out)), ec);
+    if (found != fs::weakly_canonical(dir, ec))
+        return "git would use another git folder (" + found.string() + ")";
+    return {};
+}
+
+std::vector<std::string> gitPaths(const fs::path& root, const std::vector<fs::path>& paths)
+{
+    std::vector<std::string> out;
+    for (const fs::path& path : paths) {
+        const fs::path relative = path.lexically_relative(root);
+        if (!relative.empty() && *relative.begin() != "..")
+            out.push_back(relative.generic_string());
+    }
+    return out;
+}
+
+std::vector<std::string> stageArgs(const fs::path& root, const std::vector<fs::path>& paths)
+{
+    std::vector<std::string> args = {"add", "-A", "--"};
+    for (std::string& p : gitPaths(root, paths))
+        args.push_back(std::move(p));
+    return args;
+}
+
+std::vector<std::string> unstageArgs(const fs::path& root, const std::vector<fs::path>& paths, bool hasHead)
+{
+    // Before the first commit there's nothing to restore from: the files leave the index
+    std::vector<std::string> args = hasHead ? std::vector<std::string>{"restore", "--staged", "--"}
+                                            : std::vector<std::string>{"rm", "--cached", "-q", "-r", "--"};
+    for (std::string& p : gitPaths(root, paths))
+        args.push_back(std::move(p));
+    return args;
+}
+
+std::vector<std::string> commitArgs(bool amend)
+{
+    std::vector<std::string> args = {"commit", "-q", "--cleanup=strip", "-F", "-"};
+    if (amend)
+        args.push_back("--amend");
+    return args;
+}
+
+std::optional<std::string> indexText(const std::string& git, const fs::path& root, const fs::path& path)
+{
+    const fs::path relative = path.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == "..")
+        return std::nullopt;
+    GitResult r = runGit(git, root, {"cat-file", "blob", ":" + relative.generic_string()}, true);
+    if (r.exitCode != 0)
+        return std::nullopt;
+    return std::move(r.out);
 }
 
 std::optional<std::string> headText(const std::string& git, const fs::path& root, const fs::path& path)

@@ -1407,8 +1407,7 @@ bool Workbench::openProject(const fs::path& path)
 
     vcs_->setRoot(root_);
     if (!vcs_->blocked().empty())
-        message("Git is off for this project: its repository's own config runs commands (" + vcs_->blocked() +
-                "). Check .git/config");
+        message("Git is off for this project: " + vcs_->blocked());
     watcher_ = FileWatcher::start(
         root_, [this](std::function<void()> task) { app_.post(std::move(task)); },
         [this](const std::set<fs::path>& folders) { onDiskChange(folders); });

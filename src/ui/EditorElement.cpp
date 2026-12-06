@@ -1687,6 +1687,25 @@ void EditorElement::OnRender()
              lineHeight_ * float(mapped() ? std::max<std::size_t>(1, rows_.rows(executionLine_)) : 1),
              premultiplied(colors_.accent.color, 0.22f));
 
+    // A diff's shaded lines
+    for (const LineShade& shade : lineShades_) {
+        const tmui::Color tone = shade.tone == LineShade::Tone::Added     ? colors_.success.color
+                                 : shade.tone == LineShade::Tone::Removed ? colors_.danger.color
+                                                                          : colors_.accent.color;
+        if (shade.count == 0) {
+            const std::size_t line = std::min(shade.line, b.lineCount());
+            if (line + 1 < first || line > last + 1)
+                continue;
+            const float y = line < b.lineCount() ? lineY(line) : lineY(b.lineCount() - 1) + lineHeight_;
+            quad(behind, origin.x, y - stroke, size.x - bar, stroke * 2, premultiplied(tone, 0.7f));
+            continue;
+        }
+        for (std::size_t line = std::max(shade.line, first); line < std::min(shade.line + shade.count, last + 1); ++line)
+            if (!lineHidden(line))
+                quad(behind, origin.x, lineY(line), size.x - bar,
+                     lineHeight_ * float(mapped() ? std::max<std::size_t>(1, rows_.rows(line)) : 1), premultiplied(tone, 0.16f));
+    }
+
     // Inlay hints sit on a faint chip
     if (showInlays()) {
         const Paint chip = premultiplied(colors_.text, 0.07f);

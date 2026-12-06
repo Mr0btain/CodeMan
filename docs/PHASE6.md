@@ -85,7 +85,11 @@ Status: **in progress**. Parts 1 and 2 are done.
   repository's own config (`.git/config`, `config.worktree`, and a worktree's main config) is read first, by git
   itself (`git config --file … --list --null`, which runs nothing), so what's checked is what git would use; a file
   git can't read blocks git too. Every command then names that git folder (`--git-dir`, `--work-tree`), so git can't
-  pick up another one (from `GIT_DIR` or a parent folder). If it has a
+  pick up another one (from `GIT_DIR` or a parent folder). Because naming it skips git's own ownership check, git
+  first finds the repository itself (`git rev-parse --absolute-git-dir`, without network or fsmonitor): one it
+  refuses (`safe.directory`: owned by another user), or where it finds another git folder, isn't used. And git reads
+  never reach a remote: no transport (`protocol.allow=never`) and no partial clone's lazy fetch
+  (`GIT_NO_LAZY_FETCH`), either of which would run the repository's ssh or upload-pack commands. If it has a
   filter command (`filter.*.clean`, `smudge` or `process`, except Git LFS's exactly as `git lfs install` writes
   them) or includes another config file, git isn't run there, and CodeMan says which setting and to check
   `.git/config`. Status ignores submodules (`--ignore-submodules=all`): each is a repository with its own config,

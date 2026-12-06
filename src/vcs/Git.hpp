@@ -76,12 +76,35 @@ struct GitResult {
 /**
  * Runs `git [args]` in [root] and waits: its output (stdout; stderr merged in when [errors]). Optional locks are off
  * (so it never blocks the user's own git), and so are core.fsmonitor and paths quoted as octal. The git folder is
- * named (--git-dir, --work-tree) so git uses the one repositoryCommands() checked
+ * named (--git-dir, --work-tree) so git uses the one repositoryCommands() and checkRepository() checked. Unless
+ * [network] (push, pull, fetch: what the user asks for), git may not reach a remote at all: no transport
+ * (protocol.allow=never) and no partial clone's lazy fetch, which would run the repository's ssh or upload-pack
+ * commands
  */
 GitResult runGit(const std::string& git, const std::filesystem::path& root, const std::vector<std::string>& args,
-                 bool errors = false);
+                 bool errors = false, const std::optional<std::string>& input = std::nullopt, bool network = false);
+
+/**
+ * Whether git itself will use [root]'s repository as CodeMan would: run without --git-dir, so git's own checks apply
+ * (safe.directory: a repository owned by another user is refused), and the git folder it finds must be gitDir(root).
+ * Empty if so; otherwise what's wrong, for the user
+ */
+std::string checkRepository(const std::string& git, const std::filesystem::path& root);
+
+/** [paths] relative to [root], with forward slashes, for git's command line (after "--") */
+std::vector<std::string> gitPaths(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths);
+
+/** The arguments for staging [paths] (new, changed and deleted files alike) */
+std::vector<std::string> stageArgs(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths);
+/** The arguments for unstaging [paths]; [hasHead] false before the first commit */
+std::vector<std::string> unstageArgs(const std::filesystem::path& root, const std::vector<std::filesystem::path>& paths,
+                                     bool hasHead);
+/** The arguments for a commit whose message comes on stdin */
+std::vector<std::string> commitArgs(bool amend);
 
 /** HEAD's text of [path] (absolute, in [root]); nullopt when HEAD has no such file or there's no HEAD */
 std::optional<std::string> headText(const std::string& git, const std::filesystem::path& root, const std::filesystem::path& path);
+/** The staged (index) text of [path]; nullopt when the index has no such file */
+std::optional<std::string> indexText(const std::string& git, const std::filesystem::path& root, const std::filesystem::path& path);
 
 } // namespace cm

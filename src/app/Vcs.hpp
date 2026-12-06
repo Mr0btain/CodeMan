@@ -56,6 +56,28 @@ public:
      */
     std::optional<std::string> base(const std::filesystem::path& path);
 
+    const std::string& git() const { return git_; }
+
+    using Done = std::function<void(const GitResult&)>;
+    /**
+     * Runs `git [args]` in the repository (with [input] on stdin), then [done] on the UI thread with its output
+     * (stderr in it), then reads the status again. Commands run one at a time, in order
+     */
+    void command(std::vector<std::string> args, std::optional<std::string> input, Done done);
+    void stage(const std::vector<std::filesystem::path>& paths, Done done = {});
+    void unstage(const std::vector<std::filesystem::path>& paths, Done done = {});
+    /** Commits what's staged with [message]; [amend] replaces the last commit instead */
+    void commit(const std::string& message, bool amend, Done done);
+    /** The last commit's message, for Amend */
+    void lastMessage(std::function<void(const std::string&)> done);
+    /**
+     * Runs [work] on git's thread; what it returns runs on the UI thread after, unless the project changed. For
+     * reads that need several git calls (a diff's two texts)
+     */
+    void background(std::function<std::function<void()>()> work);
+    /** Commands queued or running */
+    int pending() const { return pending_; }
+
     /** The status changed */
     std::function<void()> onStatus;
     /** HEAD's text of [path] arrived */
@@ -73,6 +95,7 @@ private:
     std::string blocked_;
     GitStatus status_;
     int reads_ = 0;
+    int pending_ = 0;
     bool reading_ = false;
     bool again_ = false;
     int generation_ = 0;

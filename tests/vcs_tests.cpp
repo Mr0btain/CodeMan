@@ -168,6 +168,11 @@ TEST_CASE("git in a real repository")
     CHECK(s.changeOf(root / "build/out.o") == GitChange::Ignored);
     CHECK(s.changeOf(root / ".gitignore") == GitChange::None);
 
+    CHECK(checkRepository(git, root).empty());
+    CHECK(checkRepository(git, root / "sub") == "it has no git folder");
+    // The repository's own config can't fetch: no transport for reads
+    CHECK(runGit(git, root, {"ls-remote", "https://example.invalid/x.git"}, true).out.find("not allowed") != std::string::npos);
+
     const auto head = headText(git, root, root / "a.txt");
     REQUIRE(head);
     CHECK(*head == "one\ntwo\nthree\n");
