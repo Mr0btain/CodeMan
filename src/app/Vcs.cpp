@@ -178,7 +178,7 @@ void Vcs::commit(const std::string& message, bool amend, bool repositoryCommands
 
 void Vcs::lastMessage(std::function<void(const std::string&)> done)
 {
-    command({"log", "-1", "--format=%B"}, std::nullopt, [done = std::move(done)](const GitResult& r) {
+    command({"log", "-1", "--no-show-signature", "--format=%B"}, std::nullopt, [done = std::move(done)](const GitResult& r) {
         std::string message = r.exitCode == 0 ? r.out : std::string();
         while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
             message.pop_back();

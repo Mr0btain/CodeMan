@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <fstream>
 #include <sstream>
 
@@ -287,8 +288,9 @@ GitResult runGit(const std::string& git, const fs::path& root, const std::vector
 {
     GitResult result;
     // Paths are paths: a file named ":(glob)x" or "*" means itself, never a pattern
+    // log.showSignature off: verifying a signature runs the (repository's) signing program
     std::vector<std::string> argv = {git,  "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false",
-                                     "-c", "core.quotePath=false"};
+                                     "-c", "core.quotePath=false", "-c", "log.showSignature=false"};
     if (!network) {
         argv.push_back("-c");
         argv.push_back("protocol.allow=never");
@@ -405,7 +407,9 @@ std::vector<std::string> commitArgs(bool amend, bool repositoryCommands)
     std::vector<std::string> args;
     if (!repositoryCommands) {
         args = noHooks();
-        args.insert(args.end(), {"-c", "commit.gpgSign=false"});
+        // Nothing signed, and the repository's signing programs replaced by git's defaults all the same
+        args.insert(args.end(), {"-c", "commit.gpgSign=false", "-c", "gpg.program=gpg", "-c", "gpg.ssh.program=ssh-keygen",
+                                 "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.defaultKeyCommand="});
     }
     args.insert(args.end(), {"commit", "-q", "--cleanup=strip", "-F", "-"});
     if (!repositoryCommands)
@@ -415,13 +419,17 @@ std::vector<std::string> commitArgs(bool amend, bool repositoryCommands)
     return args;
 }
 
-std::vector<std::string> commitCommands(const std::string& git, const fs::path& root)
+std::vector<std::string> commitCommands(const std::string& git, const fs::path& root, std::string* fingerprint)
 {
     std::vector<std::string> found;
+    std::string print;
+    auto note = [&](const std::string& what, const std::string& detail) {
+        found.push_back(what);
+        print += what + '\0' + detail + '\0';
+    };
     const fs::path dir = gitDir(root);
     if (dir.empty())
         return found;
-    fs::path hooks = dir / "hooks";
     std::vector<fs::path> files = {dir / "config", dir / "config.worktree"};
     std::ifstream common(dir / "commondir");
     std::string commonDir;
@@ -429,40 +437,58 @@ std::vector<std::string> commitCommands(const std::string& git, const fs::path& 
         fs::path p(trimmed(commonDir));
         p = (p.is_relative() ? dir / p : p).lexically_normal();
         files.push_back(p / "config");
-        hooks = p / "hooks";
     }
     for (const fs::path& file : files) {
         const auto settings = readConfig(git, file);
         if (!settings) {
-            found.push_back(file.filename().string() + " (unreadable)");
+            note(file.filename().string() + " (unreadable)", {});
             continue;
         }
         for (const auto& [key, value] : *settings) {
-            const bool program = key == "gpg.program" || (key.rfind("gpg.", 0) == 0 && key.size() > 8 &&
-                                                          key.compare(key.size() - 8, 8, ".program") == 0);
-            if (key == "core.hookspath") {
-                found.push_back("core.hooksPath");
-                fs::path p(value);
-                hooks = p.is_relative() ? root / p : p;
-            } else if (program && std::find(found.begin(), found.end(), key) == found.end()) {
-                found.push_back(key);
-            }
+            auto ends = [&](const char* tail) {
+                const std::size_t n = std::char_traits<char>::length(tail);
+                return key.size() > n && key.compare(key.size() - n, n, tail) == 0;
+            };
+            // Signing programs (gpg.program, gpg.<format>.program, gpg.ssh.defaultKeyCommand), where hooks are,
+            // and hooks defined in config (hook.<name>.command)
+            if ((key.rfind("gpg.", 0) == 0 && (ends("program") || ends("command"))) || key == "core.hookspath" ||
+                key.rfind("hook.", 0) == 0)
+                note(key == "core.hookspath" ? "core.hooksPath" : key, value);
         }
     }
-    // The hooks a commit runs, where they're executable files (the .sample ones git puts there aren't run)
+    // The hooks folder git uses (core.hooksPath from any config, or the git folder's), and every program in it:
+    // the .sample files git puts there aren't run
+    const GitResult where = runGit(git, root, {"rev-parse", "--git-path", "hooks"});
+    fs::path hooks = trimmed(where.out);
+    if (where.exitCode != 0 || hooks.empty())
+        hooks = dir / "hooks";
+    else if (hooks.is_relative())
+        hooks = root / hooks;
     std::error_code ec;
-    for (const char* hook : {"pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "pre-auto-gc",
-                             "post-rewrite", "reference-transaction", "post-index-change"}) {
-        const fs::path file = hooks / hook;
-        if (!fs::is_regular_file(file, ec))
+    std::vector<fs::path> programs;
+    for (fs::directory_iterator it(hooks, ec), last; !ec && it != last; it.increment(ec)) {
+        const fs::path& file = it->path();
+        if (file.extension() == ".sample" || !fs::is_regular_file(file, ec))
             continue;
 #ifndef _WIN32
         const fs::perms perms = fs::status(file, ec).permissions();
         if ((perms & (fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec)) == fs::perms::none)
             continue;
 #endif
-        found.push_back(std::string(hook) + " hook");
+        programs.push_back(file);
     }
+    std::sort(programs.begin(), programs.end());
+    for (const fs::path& file : programs) {
+        // What it says, so a changed hook is asked about again
+        std::ifstream in(file, std::ios::binary);
+        std::string text(std::istreambuf_iterator<char>(in), {});
+        std::uint64_t hash = 1469598103934665603ull;
+        for (unsigned char c : text)
+            hash = (hash ^ c) * 1099511628211ull;
+        note(file.filename().string() + " hook", file.string() + ":" + std::to_string(hash));
+    }
+    if (fingerprint)
+        *fingerprint = print;
     return found;
 }
 

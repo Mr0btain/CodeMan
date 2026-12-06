@@ -195,10 +195,27 @@ TEST_CASE("what a commit would run")
     CHECK(commitCommands(git, root).empty()); // only the samples
     write(root / ".git/hooks/pre-commit", "#!/bin/sh\necho hooked > hooked.txt\nexit 0\n");
     fs::permissions(root / ".git/hooks/pre-commit", fs::perms::owner_all, fs::perm_options::add);
-    CHECK(commitCommands(git, root) == std::vector<std::string>{"pre-commit hook"});
+    std::string before, after;
+    CHECK(commitCommands(git, root, &before) == std::vector<std::string>{"pre-commit hook"});
+    // A changed hook is a different fingerprint, so it's asked about again
+    write(root / ".git/hooks/pre-commit", "#!/bin/sh\necho hooked > hooked.txt\nexit 0 \n");
+    commitCommands(git, root, &after);
+    CHECK(before != after);
+    write(root / ".git/hooks/pre-commit", "#!/bin/sh\necho hooked > hooked.txt\nexit 0\n");
+    // A hooks folder from the repository's config is the one looked in
+    fs::create_directories(root / "my-hooks");
+    write(root / "my-hooks/commit-msg", "#!/bin/sh\n");
+    fs::permissions(root / "my-hooks/commit-msg", fs::perms::owner_all, fs::perm_options::add);
+    runGit(git, root, {"config", "core.hooksPath", "my-hooks"});
+    CHECK(commitCommands(git, root) == std::vector<std::string>{"core.hooksPath", "commit-msg hook"});
+    runGit(git, root, {"config", "--unset", "core.hooksPath"});
+    fs::remove_all(root / "my-hooks");
     runGit(git, root, {"config", "gpg.program", "/tmp/x"});
     CHECK(commitCommands(git, root) == std::vector<std::string>{"gpg.program", "pre-commit hook"});
     runGit(git, root, {"config", "--unset", "gpg.program"});
+    runGit(git, root, {"config", "gpg.ssh.defaultKeyCommand", "touch x"});
+    CHECK(commitCommands(git, root) == std::vector<std::string>{"gpg.ssh.defaultkeycommand", "pre-commit hook"});
+    runGit(git, root, {"config", "--unset", "gpg.ssh.defaultKeyCommand"});
 
     // Without the repository's commands, the hook doesn't run
     write(root / "a.txt", "a\n");

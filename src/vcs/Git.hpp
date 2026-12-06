@@ -106,11 +106,13 @@ std::vector<std::string> unstageArgs(const std::filesystem::path& root, const st
 std::vector<std::string> commitArgs(bool amend, bool repositoryCommands = true);
 
 /**
- * What a commit would run that the repository itself supplies (not the user's own git config): its hooks
+ * What a commit would run that the repository itself supplies. [fingerprint] gets what they are in full (config
+ * values, each hook's path and a hash of its text), so a change to any of them can be asked about again. (not the user's own git config): its hooks
  * ("pre-commit hook", ...), and core.hooksPath, gpg.program or another signing program set in its config. A
  * folder that came as an archive could carry any of them; empty when there are none
  */
-std::vector<std::string> commitCommands(const std::string& git, const std::filesystem::path& root);
+std::vector<std::string> commitCommands(const std::string& git, const std::filesystem::path& root,
+                                        std::string* fingerprint = nullptr);
 
 /** HEAD's text of [path] (absolute, in [root]); nullopt when HEAD has no such file or there's no HEAD */
 std::optional<std::string> headText(const std::string& git, const std::filesystem::path& root, const std::filesystem::path& path);

@@ -116,10 +116,14 @@ Status: **in progress**. Parts 1, 2 and 3 are done.
   at the message box.
 - **The repository's own commands.** Committing runs hooks (`.git/hooks`, or `core.hooksPath`) and, if the
   repository's config says so, a signing program. A folder from someone else can carry both. So before committing,
-  CodeMan lists the hooks a commit would run and any `core.hooksPath` or `gpg.*program` in the repository's own
-  config; if there are any, it asks: Cancel, Commit Without Them (hooks off, nothing signed, `--no-verify`), or Run
-  Them. The answer is kept with the project's session, in CodeMan's data folder, and asked again when the list
-  changes. Staging and unstaging never run hooks (writing the index would otherwise run `post-index-change`).
+  CodeMan lists every program in the hooks folder git uses (`git rev-parse --git-path hooks`), and any
+  `core.hooksPath`, `hook.*`, or signing program or command (`gpg.program`, `gpg.ssh.defaultKeyCommand`, ...) in
+  the repository's own config. If there are any, it asks: Cancel, Commit Without Them (hooks off, nothing signed,
+  git's default signing programs, `--no-verify`), or Run Them. The answer is kept with the project's session, in
+  CodeMan's data folder, for exactly what was shown (the settings' values, and each hook's path and a hash of its
+  text), so a changed hook is asked about again. Staging and unstaging never run hooks (writing the index would
+  otherwise run `post-index-change`), and no git command checks signatures (`log.showSignature=false`), which
+  would run the signing program.
 
 ![The diff viewer](phase6/diff.png)
 
@@ -129,7 +133,8 @@ Status: **in progress**. Parts 1, 2 and 3 are done.
   line, mapped through the changes. F7 and Shift+F7, or the arrows in its header, go to the next and previous
   change; the header says which ("2 of 3 changes").
 - **What it compares.** A staged row: HEAD against what's staged. A changed row: what's staged (or HEAD) against
-  the file on disk. An unversioned one: nothing against the file. Git > Show Diff: HEAD against the active editor's
+  the file on disk (a symlink as its target's name, as git stores it; over 16 MB, not shown). An unversioned one:
+  nothing against the file. Git > Show Diff: HEAD against the active editor's
   text, saved or not. Texts are read with `git cat-file` on git's worker thread.
 
 ## Self-test (209 of 209 pass)

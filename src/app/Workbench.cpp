@@ -1130,10 +1130,11 @@ void Workbench::commitChanges(const std::string& text, bool amend)
     if (!vcs_->active())
         return;
     saveQuietly(); // so a file changed again after staging shows as changed in the window afterwards
-    std::string commands;
-    for (const std::string& c : commitCommands(vcs_->git(), vcs_->repository()))
+    std::string commands, fingerprint;
+    for (const std::string& c : commitCommands(vcs_->git(), vcs_->repository(), &fingerprint))
         commands += (commands.empty() ? "" : ", ") + c;
-    if (commands.empty() || commands == gitAllowedCommands_) {
+    // The answer holds for exactly what was shown: changed hooks or settings are asked about again
+    if (commands.empty() || fingerprint == gitAllowedCommands_) {
         runCommit(text, amend, true);
         return;
     }
@@ -1148,9 +1149,9 @@ void Workbench::commitChanges(const std::string& text, bool amend)
         dialog->close();
         runCommit(text, amend, false);
     });
-    dialog->addAction("Run Them", {}, [this, dialog, text, amend, commands] {
+    dialog->addAction("Run Them", {}, [this, dialog, text, amend, fingerprint] {
         dialog->close();
-        gitAllowedCommands_ = commands;
+        gitAllowedCommands_ = fingerprint;
         saveSessionNow();
         runCommit(text, amend, true);
     });
@@ -1188,7 +1189,17 @@ void Workbench::showChangeDiff(const fs::path& path, CommitView::Group group)
     const std::string title = path.lexically_relative(root).generic_string();
     vcs_->background([this, git, root, path, from, group, stagedToo, title]() -> std::function<void()> {
         DiffSide left, right;
+        // The file as git sees it: a symlink is its target's name, and anything but a file is nothing
         auto disk = [&]() -> std::string {
+            std::error_code ec;
+            const fs::file_status st = fs::symlink_status(path, ec);
+            if (fs::is_symlink(st))
+                return fs::read_symlink(path, ec).generic_string();
+            if (!fs::is_regular_file(st))
+                return {};
+            constexpr std::uintmax_t limit = 16u << 20;
+            if (fs::file_size(path, ec) > limit)
+                return "(The file is over 16 MB: not shown)\n";
             std::ifstream in(path, std::ios::binary);
             return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         };
