@@ -1,6 +1,6 @@
 # Phase 4: CMake projects, build and run
 
-Status: **in progress**. Parts 1 to 4 are done.
+Status: **in progress**. Parts 1 to 5 are done. Left: plain `compile_commands.json` and Makefile projects.
 
 - **Part 1: the project model.** Profiles from CMake presets, configuring in the background, targets from CMake's
   File API, and clangd pointed at the build's `compile_commands.json`.
@@ -159,7 +159,21 @@ Status: **in progress**. Parts 1 to 4 are done.
 - **The status bar** says "Running tests…", then "Tests: 2 passed, 1 failed". When tests fail and the window is
   hidden, it opens; otherwise its button gets a dot.
 
-## Self-test (119 of 119 pass)
+## Toolchains (part 5)
+
+- **Detection** (`src/project/Toolchains.cpp`): `g++` and `clang++` on PATH, plain or versioned (`g++-13`), with the
+  C compiler beside each; links to one compiler are one toolchain. On Windows, Visual Studio installations from
+  `vswhere`, each with its `vcvarsall.bat`. GCC first, then Clang, then MSVC, newest first.
+- **Choosing**: Build > **Toolchains…** lists Default (CMake's choice) and each toolchain, with Ninja's and Make's
+  paths. The choice is `cmake.toolchain`, which only the user's settings can set.
+- **Configuring with one**: profiles that aren't presets build in `cmake-build-<type>-<toolchain>` (CLion's way: a
+  cache keeps its compilers) and pass `-DCMAKE_C_COMPILER` and `-DCMAKE_CXX_COMPILER`. Changing it reconfigures,
+  and clangd follows the new folder. A toolchain that's gone falls back to CMake's choice, with a message.
+- **MSVC**: its developer environment (`vcvarsall x64 && set`) is captured once on a worker thread and given to
+  cmake, builds, tests and programs. This path is written but untested: CodeMan hasn't been built on Windows yet.
+- Processes given the same variable twice use the last.
+
+## Self-test (122 of 122 pass)
 
 The Phase 3 checks pass. These are new, and run when cmake is installed:
 
@@ -200,6 +214,8 @@ Part 4's:
   added, as three rows and a "Suite" group.
 - Run All Tests builds and runs them: one passes, one fails, one is skipped (`SKIP_RETURN_CODE`).
 - The failed test's output is shown, with its `main.cpp:3` clickable.
+- Part 5: Toolchains lists Default plus each toolchain found; choosing the first configures with its compilers in its
+  own folder, and Default goes back to `cmake-build-debug`.
 - After fixing the code, Rerun Failed Tests runs only that test (`-R ^(Suite\.fails)$`), and it passes.
 
 The unit tests cover presets (inheritance across both files, macros, `$env{}`, conditions, broken files, this

@@ -70,7 +70,7 @@ TEST_CASE("the working folder")
 TEST_CASE("a process gets the environment it's given")
 {
     auto process = cm::Process::start({"sh", "-c", "echo \"$CM_TEST_VALUE|$HOME\""},
-                                      cm::ProcessOptions{.environment = {{"CM_TEST_VALUE", "it works"}}});
+                                      cm::ProcessOptions{.environment = {{"CM_TEST_VALUE", "first"}, {"CM_TEST_VALUE", "it works"}}});
     REQUIRE(process);
     std::string out;
     char buffer[256];

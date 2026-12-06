@@ -14,6 +14,7 @@
 // trusted: CodeMan asks once, and Reload counts as yes. Trust is kept in CodeMan's data folder, never the project's.
 
 #include "project/CMake.hpp"
+#include "project/Toolchains.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -69,6 +70,15 @@ public:
     /** The cmake program: cmake.path from the user's settings, or "cmake" */
     std::string program() const;
 
+    /** The toolchains on this system, found the first time they're asked for ([refresh]: again) */
+    const std::vector<Toolchain>& toolchains(bool refresh = false);
+    /** The toolchain chosen in cmake.toolchain and found on this system; null for CMake's choice */
+    const Toolchain* toolchain();
+    /** Variables the toolchain needs (MSVC's developer environment), for cmake, builds, tests and programs */
+    const Environment& environment() const { return environment_; }
+    /** Settings changed: a different toolchain means other build folders, configured again */
+    void settingsChanged();
+
     State state() const { return state_; }
     bool busy() const { return state_ == State::Configuring; }
     /** The last good model; it stays while a reconfigure runs or after one fails */
@@ -93,6 +103,8 @@ private:
     void finish(int generation, int exitCode, CMakeModel model);
     void joinWorker();
     void recordTimes();
+    /** The profiles from the presets, or the default one in a folder for the chosen toolchain */
+    void loadProfiles();
 
     tmui::App& app_;
     Settings& settings_;
@@ -111,6 +123,12 @@ private:
     int generation_ = 0;
     // The project's CMake files' times at the last configure, to tell a real change from the watcher's noise
     std::map<std::filesystem::path, std::filesystem::file_time_type> times_;
+    std::vector<Toolchain> toolchains_;
+    bool detected_ = false;
+    // cmake.toolchain when the profiles were made, and the environment for it
+    std::string toolchainId_;
+    Environment environment_;
+    bool environmentReady_ = true;
     std::shared_ptr<char> alive_ = std::make_shared<char>(0);
 };
 

@@ -204,6 +204,7 @@ private:
     /** Saves the files and runs the chosen configuration, showing the Run window */
     void startRun();
     void editRunConfigurations();
+    void showToolchains();
     /** Saves the files and builds, showing the Build window */
     void startBuild(BuildAction action, std::optional<std::string> target = std::nullopt);
     void openBuildTargetMenu(Rml::Element* anchor);

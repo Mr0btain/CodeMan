@@ -83,8 +83,18 @@ std::vector<std::string> environmentWith(const std::vector<std::pair<std::string
         if (!replaced)
             out.push_back(entry);
     }
-    for (const auto& [name, value] : changes)
-        out.push_back(name + "=" + value);
+    // A name given twice: the last one counts
+    for (std::size_t i = 0; i < changes.size(); ++i) {
+        bool later = false;
+        for (std::size_t j = i + 1; j < changes.size(); ++j)
+#ifdef _WIN32
+            later = later || _stricmp(changes[i].first.c_str(), changes[j].first.c_str()) == 0;
+#else
+            later = later || changes[i].first == changes[j].first;
+#endif
+        if (!later)
+            out.push_back(changes[i].first + "=" + changes[i].second);
+    }
     return out;
 }
 

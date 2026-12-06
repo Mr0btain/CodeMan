@@ -129,7 +129,7 @@ void Builds::run()
     parser_ = std::make_unique<BuildOutputParser>(profile->buildDir);
     line(showCommand(command));
     started_ = std::chrono::steady_clock::now();
-    if (!runner_->start(command, profile->buildDir)) {
+    if (!runner_->start(command, profile->buildDir, cmake_.environment())) {
         line("CMake didn't start (" + command.front() + ")");
         ++runs_;
         setState(State::Failed);

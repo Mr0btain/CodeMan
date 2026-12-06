@@ -101,7 +101,8 @@ void Tests::discover()
         return;
     }
     listing_.clear();
-    discovering_ = lister_->start(ctestListCommand(ctestProgram(cmake_.program()), configuration()), profile->buildDir);
+    discovering_ = lister_->start(ctestListCommand(ctestProgram(cmake_.program()), configuration()), profile->buildDir,
+                                  cmake_.environment());
     if (!discovering_ && onMessage)
         onMessage("ctest didn't start, so the project's tests can't be listed");
 }
@@ -186,7 +187,7 @@ void Tests::launch()
     const std::vector<std::string> command =
         ctestRunCommand(ctestProgram(cmake_.program()), running_, jobs, configuration());
     output_ = showCommand(command) + "\n";
-    if (!runner_->start(command, profile->buildDir)) {
+    if (!runner_->start(command, profile->buildDir, cmake_.environment())) {
         output_ += "ctest didn't start.\n";
         state_ = State::Idle;
         ++runs_;

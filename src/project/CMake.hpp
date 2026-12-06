@@ -22,6 +22,8 @@ struct CMakeProfile {
     std::filesystem::path buildDir;
     /** CMAKE_BUILD_TYPE, if the profile sets it */
     std::string buildType;
+    /** The toolchain it's configured with (Toolchain::id); empty for CMake's choice or a preset's */
+    std::string toolchain;
 };
 
 /**
@@ -39,7 +41,8 @@ bool isCMakeProject(const std::filesystem::path& root);
  * it's installed. [cmake] is the program
  */
 std::vector<std::string> cmakeConfigureCommand(const std::string& cmake, const std::filesystem::path& root,
-                                               const CMakeProfile& profile, bool ninja);
+                                               const CMakeProfile& profile, bool ninja,
+                                               const std::vector<std::string>& extra = {});
 
 /** Whether [generator] builds several configurations in one folder (Visual Studio, Xcode, Ninja Multi-Config) */
 bool isMultiConfigGenerator(const std::string& generator);

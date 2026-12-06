@@ -20,6 +20,7 @@
 #include "FileIcons.hpp"
 #include "ext/Packs.hpp"
 #include "lsp/Positions.hpp"
+#include "core/Process.hpp"
 #include "core/TextFile.hpp"
 
 #include <algorithm>
@@ -55,7 +56,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
     {"build", {"build.build", "build.buildProject", "build.rebuild", "build.clean", "build.stop", "build.chooseTarget",
-               "cmake.reload", "cmake.stop", "view.toggleBuild"}},
+               "cmake.reload", "cmake.stop", "cmake.toolchains", "view.toggleBuild"}},
     {"run", {"run.run", "run.stop", "run.editConfigurations", "build.chooseTarget", "test.runAll", "test.rerunFailed",
              "test.refresh", "view.toggleRun", "view.toggleTests"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
@@ -523,6 +524,7 @@ void Workbench::addCommands()
                    },
                    [this] { return hasProject() && cmake_->active(); }, "tm://icons/refresh-cw.svg"});
     commands_.add({"cmake.stop", "Stop CMake", "Build", [this] { cmake_->stop(); }, [this] { return cmake_->busy(); }});
+    commands_.add({"cmake.toolchains", "Toolchains…", "Build", [this] { showToolchains(); }, {}});
     auto canBuild = [this] { return hasProject() && cmake_->active(); };
     commands_.add({"build.build", "Build", "Build", [this] { startBuild(BuildAction::Build); }, canBuild,
                    "codeman://icons/build.svg"});
@@ -831,6 +833,8 @@ Excludes Workbench::excludes() const { return Excludes(excludePatterns_); }
 
 void Workbench::applySettings()
 {
+    if (cmake_)
+        cmake_->settingsChanged();
     tmui::ThemeSettings theme = app_.theme().settings();
     theme.palette = settings_.get("theme.palette", std::string("bench"));
     theme.dark = settings_.get("theme.dark", true);
@@ -1306,6 +1310,51 @@ void Workbench::startRun()
         tools_->show("run", false);
     else if (cmake_->state() == CMakeProjects::State::Untrusted)
         tools_->show("cmake", false);
+}
+
+void Workbench::showToolchains()
+{
+    const std::vector<Toolchain>& all = cmake_->toolchains(true);
+    const std::string current = settings_.getFromUser("cmake.toolchain", std::string());
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(),
+        {.title = "Toolchains",
+         .description = "The compilers CMake projects are configured with. Each toolchain builds in folders of its "
+                        "own (cmake-build-debug-gcc-13). Presets choose their own compilers.",
+         .maxWidth = 560.f});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    Rml::Element* list = addDiv(content, "cm-toolchains");
+    auto choice = std::make_shared<std::string>(current);
+    auto option = [&](const std::string& id, const std::string& label, const std::string& detail) {
+        Rml::Element* row = addDiv(list, "cm-toolchain-row");
+        tmui::Radio(row, "toolchain", id.empty() ? "default" : id, label, id == current)
+            .onChange([choice, id](bool on) {
+                if (on)
+                    *choice = id;
+            });
+        Rml::Element* text = addDiv(row, "tm-caption tm-muted cm-toolchain-detail");
+        text->SetInnerRML(escapeRml(detail));
+    };
+    option("", "Default", "CMake chooses: cc and c++ on PATH, or Visual Studio");
+    for (const Toolchain& t : all)
+        option(t.id, t.name,
+               t.kind == Toolchain::Kind::MSVC ? t.vcvars.string()
+                                               : t.cxxCompiler.string() + (t.cCompiler.empty() ? "" : ", " + t.cCompiler.string()));
+    if (!current.empty() && !findToolchain(all, current))
+        option(current, current, "Not on this system: CMake chooses until it's back");
+    Rml::Element* tools = addDiv(content, "tm-caption tm-muted cm-toolchain-tools");
+    const std::string ninja = findOnPath("ninja"), make = findOnPath("make");
+    tools->SetInnerRML(escapeRml("Ninja: " + (ninja.empty() ? std::string("not found") : ninja) +
+                                 ". Make: " + (make.empty() ? std::string("not found") : make) +
+                                 ". New build folders use Ninja when it's there."));
+    dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog]() mutable { dialog.close(); });
+    dialog.addAction("Save", {.variant = tmui::Variant::Primary}, [this, choice, dialog]() mutable {
+        dialog.close();
+        if (*choice != settings_.getFromUser("cmake.toolchain", std::string()))
+            settings_.set("cmake.toolchain", *choice);
+    });
 }
 
 void Workbench::showTests()

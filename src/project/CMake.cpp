@@ -271,7 +271,8 @@ std::vector<CMakeProfile> cmakeProfiles(const fs::path& root, std::vector<std::s
 }
 
 std::vector<std::string> cmakeConfigureCommand(const std::string& cmake, const fs::path& root,
-                                               const CMakeProfile& profile, bool ninja)
+                                               const CMakeProfile& profile, bool ninja,
+                                               const std::vector<std::string>& extra)
 {
     std::vector<std::string> command = {cmake, "-S", root.string()};
     if (profile.preset) {
@@ -285,6 +286,7 @@ std::vector<std::string> cmakeConfigureCommand(const std::string& cmake, const f
         if (ninja && !fs::exists(profile.buildDir / "CMakeCache.txt", ec))
             command.insert(command.end(), {"-G", "Ninja"});
     }
+    command.insert(command.end(), extra.begin(), extra.end());
     command.push_back("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON");
     return command;
 }

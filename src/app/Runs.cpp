@@ -161,7 +161,11 @@ void Runs::launch()
     parser_ = std::make_unique<BuildOutputParser>(dir);
     line(showCommand(command), false);
     started_ = std::chrono::steady_clock::now();
-    if (!runner_->start(command, dir, parseEnvironment(config->environment)))
+    // The configuration's variables over the toolchain's (MSVC's PATH has its runtime libraries)
+    Environment environment = cmake_.environment();
+    for (auto& variable : parseEnvironment(config->environment))
+        environment.push_back(std::move(variable));
+    if (!runner_->start(command, dir, environment))
         return fail("It didn't start. Is " + dir.string() + " a folder?");
     state_ = State::Running;
     changed();

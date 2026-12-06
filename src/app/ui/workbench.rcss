@@ -677,3 +677,8 @@ cm-editor {
 .cm-test-failed { image-color: var(--tm-danger); }
 .cm-test-skipped, .cm-test-queued, .cm-test-notrun { image-color: var(--tm-text-faint); }
 .cm-test-running { image-color: var(--tm-accent); }
+/* Toolchains */
+.cm-toolchains { display: flex; flex-direction: column; gap: 8dp; }
+.cm-toolchain-row { display: flex; flex-direction: column; gap: 2dp; }
+.cm-toolchain-detail { padding-left: 30dp; }
+.cm-toolchain-tools { padding-top: 12dp; white-space: normal; }

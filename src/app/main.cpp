@@ -1146,6 +1146,47 @@ public:
             tools.hide("tests");
             tools.hide("build");
             frames(1);
+
+            // Phase 4, part 5: toolchains
+            const std::vector<cm::Toolchain> toolchains = cmake.toolchains();
+            bench_.commands().run("cmake.toolchains");
+            frames(2);
+            std::size_t toolchainRows = 0;
+            Rml::Element* cancel = nullptr;
+            for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                Rml::ElementList found;
+                app_.context()->GetDocument(d)->GetElementsByClassName(found, "cm-toolchains");
+                if (!found.empty()) {
+                    toolchainRows = std::size_t(found.front()->GetNumChildren());
+                    if (Rml::Element* actions = app_.context()->GetDocument(d)->GetElementById("tm-dialog-actions"))
+                        cancel = actions->GetChild(0);
+                }
+            }
+            check("Toolchains lists the default and each toolchain found", toolchainRows == toolchains.size() + 1);
+            click(cancel);
+            frames(2);
+            if (toolchains.empty()) {
+                std::printf("[skip] no GCC or Clang on PATH, so choosing a toolchain wasn't checked\n");
+            } else {
+                const cm::Toolchain chosen = toolchains.front();
+                const int before = cmake.runs();
+                bench_.settings().set("cmake.toolchain", chosen.id);
+                waitFor([&] { return cmake.runs() > before && !cmake.busy(); }, 120000);
+                const cm::CMakeProfile* profile = cmake.profile();
+                check("Choosing a toolchain configures with its compilers in a folder of its own",
+                      cmake.state() == cm::CMakeProjects::State::Ready && profile && profile->toolchain == chosen.id &&
+                          profile->buildDir.filename().string().rfind("cmake-build-debug-", 0) == 0 &&
+                          cmake.output().find("-DCMAKE_CXX_COMPILER=" + chosen.cxxCompiler.string()) != std::string::npos &&
+                          bench_.languageServers().compileCommandsDir() == profile->buildDir);
+                if (cmake.state() != cm::CMakeProjects::State::Ready)
+                    std::printf("       %s\n", cmake.output().c_str());
+                const int back = cmake.runs();
+                bench_.settings().set("cmake.toolchain", "");
+                waitFor([&] { return cmake.runs() > back && !cmake.busy(); }, 120000);
+                check("Default goes back to cmake-build-debug",
+                      cmake.profile() && cmake.profile()->buildDir == project_ / "cmake-build-debug" &&
+                          cmake.state() == cm::CMakeProjects::State::Ready);
+            }
         }
 
         // Settings apply as they change
