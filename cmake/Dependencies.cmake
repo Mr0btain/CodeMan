@@ -26,7 +26,13 @@ FetchContent_Declare(treesitter_cmake
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR do-not-build
 )
-FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake)
+FetchContent_Declare(treesitter_java
+    GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter-java.git
+    GIT_TAG v0.23.5
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake treesitter_java)
 
 add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
 target_include_directories(cm_treesitter SYSTEM
@@ -61,6 +67,17 @@ if(MSVC)
     target_compile_options(cm_grammar_cmake PRIVATE /O2 /w)
 else()
     target_compile_options(cm_grammar_cmake PRIVATE -O2 -w)
+endif()
+
+# The Java grammar, for the java pack (no external scanner)
+add_library(cm_grammar_java STATIC "${treesitter_java_SOURCE_DIR}/src/parser.c")
+target_include_directories(cm_grammar_java PRIVATE "${treesitter_java_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_java PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_java PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_java PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_java PRIVATE -O2 -w)
 endif()
 
 # --- miniz: reading the zip archives language servers are downloaded in ---

@@ -96,7 +96,7 @@ Json Session::toJson() const
             {"activeGroup", activeGroup}, {"groups", groups},
             {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"recentLocations", recentLocations.is_array() ? recentLocations : Json::array()}, {"projectWidth", projectWidth},
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
-            {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"gitAllowedCommands", gitAllowedCommands}, {"buildTarget", buildTarget},
+            {"cmakeProfile", cmakeProfile}, {"jdk", jdk}, {"trusted", trusted}, {"gitAllowedCommands", gitAllowedCommands}, {"buildTarget", buildTarget},
             {"runConfigurations", runConfigurations}, {"runConfiguration", runConfiguration},
             {"breakpoints", breakpoints.is_array() || breakpoints.is_object() ? breakpoints : nlohmann::json::array()},
             {"watches", watches}};
@@ -122,6 +122,7 @@ Session Session::fromJson(const Json& json)
         if (json.contains("toolWindows") && json["toolWindows"].is_object())
             session.toolWindows = json["toolWindows"];
         session.cmakeProfile = json.value("cmakeProfile", std::string());
+        session.jdk = json.value("jdk", std::string());
         session.trusted = json.value("trusted", false);
         if (json.contains("recentLocations") && json["recentLocations"].is_array())
             session.recentLocations = json["recentLocations"];

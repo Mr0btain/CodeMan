@@ -29,6 +29,7 @@ add_library(codeman-core STATIC
     project/FileTree.cpp
     project/FindInFiles.cpp
     project/GitIgnore.cpp
+    project/Jdks.cpp
     project/Session.cpp
     syntax/Syntax.cpp
     syntax/SymbolIndex.cpp
@@ -41,7 +42,7 @@ add_library(codeman-core STATIC
 )
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
-                                   PRIVATE cm_grammar_cpp cm_grammar_cmake cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
+                                   PRIVATE cm_grammar_cpp cm_grammar_cmake cm_grammar_java cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
 if(UNIX AND NOT APPLE)
     target_link_libraries(codeman-core PRIVATE util) # forkpty
 endif()

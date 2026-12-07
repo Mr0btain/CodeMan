@@ -423,6 +423,9 @@ index of the project's outlines (and clangd's symbols when it runs), and Recent 
 
 ### Phase 7: Java and Kotlin, M2 (5–7 weeks)
 
+Status: **in progress** ([PHASE7.md](PHASE7.md)). Part 1, Java editing and JDKs, is done: tree-sitter-java and a
+`java` pack, the JDKs on the machine, and the project's JDK.
+
 - JDK detection and management (find installed JDKs, `JAVA_HOME`, the project's toolchain).
 - `java` pack: JDT LS, tree-sitter-java, Maven and Gradle import through JDT LS, java-debug, JUnit test running.
 - `kotlin` pack: kotlin-lsp (alpha, see risks), tree-sitter-kotlin, Gradle Kotlin DSL support, debugging through

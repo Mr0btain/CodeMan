@@ -1,0 +1,24 @@
+{
+    "id": "java",
+    "name": "Java",
+    "version": "0.1.0",
+    "description": "Java: highlighting, folding, indentation and structure through tree-sitter.",
+    "languages": [
+        {
+            "id": "java",
+            "name": "Java",
+            "extensions": [".java"],
+            "grammar": "builtin:java",
+            "queries": {
+                "highlights": ["queries/highlights.scm"],
+                "folds": ["queries/folds.scm"],
+                "outline": ["queries/outline.scm"],
+                "indents": ["queries/indents.scm"]
+            },
+            "lineComment": "//",
+            "blockComment": ["/*", "*/"],
+            "brackets": "()[]{}",
+            "quotes": "\"'"
+        }
+    ]
+}

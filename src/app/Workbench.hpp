@@ -38,6 +38,7 @@
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
 #include "project/FileTree.hpp"
+#include "project/Jdks.hpp"
 #include "project/Session.hpp"
 #include "syntax/SymbolIndex.hpp"
 #include "ui/Keymap.hpp"
@@ -144,6 +145,14 @@ public:
     };
     const std::vector<RecentLocation>& recentLocationList() const { return recentLocations_; }
     void searchEverywhere();
+    /** The JDKs found on this machine, newest first */
+    const std::vector<Jdk>& jdks() const { return jdks_; }
+    /** The project's JDK: the one chosen, or pickJdk's; null if there's none */
+    const Jdk* projectJdk() const;
+    /** Makes [home] the project's JDK (empty: CodeMan picks) */
+    void setProjectJdk(const std::filesystem::path& home);
+    /** The Project JDK popup */
+    void chooseJdk();
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -384,6 +393,8 @@ private:
     FileIndex index_;
     std::vector<std::string> excludePatterns_;
 
+    std::vector<Jdk> jdks_;
+    std::filesystem::path projectJdk_;
     // The project's symbols, found on a thread of their own after each scan
     SymbolIndex symbols_;
     std::thread symbolThread_;

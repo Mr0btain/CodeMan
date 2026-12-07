@@ -257,3 +257,58 @@ TEST_CASE("packs name language servers, found on PATH or in versioned install fo
     CHECK(packs.server("broken") == nullptr);
     CHECK_FALSE(packs.errors().empty());
 }
+
+TEST_CASE("the Java pack highlights, folds and outlines Java")
+{
+    const cm::LanguageDef* java = cm::packRegistry().forFile("src/main/java/demo/App.java");
+    REQUIRE(java);
+    CHECK(java->id == "java");
+    CHECK(java->config.lineComment == "//");
+    auto syntax = cm::Syntax::create(java->spec);
+    REQUIRE(syntax);
+    CHECK(syntax->hasFolds());
+    CHECK(syntax->hasOutline());
+    CHECK(syntax->hasIndents());
+    const std::string text = "package demo;\n"                              // 0
+                             "import java.util.List;\n"                     // 1
+                             "/** An app */\n"                               // 2
+                             "@Deprecated\n"                                 // 3
+                             "public class App {\n"                          // 4
+                             "    static final int LIMIT = 3;\n"             // 5
+                             "    private String name;\n"                    // 6
+                             "    App(String name) { this.name = name; }\n"  // 7
+                             "    int count(List<String> items) {\n"         // 8
+                             "        return items.size() + LIMIT;\n"        // 9
+                             "    }\n"                                       // 10
+                             "    record Pair(int a, int b) {}\n"            // 11
+                             "    enum Color { RED, GREEN }\n"               // 12
+                             "    interface Shape { double area(); }\n"      // 13
+                             "}\n";                                          // 14
+    cm::TextBuffer buffer(text);
+    syntax->parse(buffer);
+    auto at = [&](const std::string& what, std::size_t from = 0) { return kindAt(*syntax, buffer, text.find(what, from)); };
+    CHECK(at("package") == "keyword");
+    CHECK(at("/** An") == "comment");
+    CHECK(at("Deprecated") == "attribute");
+    CHECK(at("App {") == "type");
+    CHECK(at("LIMIT") == "constant");
+    CHECK(at("String name;") == "type");
+    CHECK(at("name;") == "property");
+    CHECK(at("count") == "function.method");
+    CHECK(at("items)") == "variable.parameter");
+    CHECK(at("size") == "function.method");
+    CHECK(at("3;") == "number");
+    CHECK(at("int LIMIT").rfind("type", 0) == 0);
+
+    std::vector<std::string> seen;
+    for (const cm::OutlineItem& item : syntax->outline(buffer))
+        seen.push_back(item.kind + ":" + item.name + "@" + std::to_string(item.depth));
+    const std::vector<std::string> expected = {"class:App@0",      "field:LIMIT@1",     "field:name@1",
+                                               "function:App@1",   "function:count@1",  "class:Pair@1",
+                                               "enum:Color@1",     "field:RED@2",       "field:GREEN@2",
+                                               "interface:Shape@1", "function:area@2"};
+    CHECK(seen == expected);
+    const auto folds = syntax->folds();
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{4, 14}) != folds.end());
+    CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{8, 10}) != folds.end());
+}

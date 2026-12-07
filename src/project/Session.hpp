@@ -58,6 +58,8 @@ struct Session {
     // The CMake profile chosen, and whether the project is trusted to run its build scripts. Kept here, in CodeMan's
     // data folder, so a project can't declare itself trusted
     std::string cmakeProfile;
+    // The project's JDK, as the user chose it (empty: picked by pickJdk)
+    std::string jdk;
     bool trusted = false;
     // The repository's own commands (hooks, a signing program, a credential helper) the user let git run: each
     // answer's fingerprint from operationCommands() (values, hook paths and hashes), so any change is asked about

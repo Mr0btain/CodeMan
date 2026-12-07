@@ -93,9 +93,19 @@ TEST_CASE("auto-indent fixes every line")
     CHECK(autoIndent("cmake", "if(A)\nx()\nelse()\ny()\nendif()\n") == "if(A)\n    x()\nelse()\n    y()\nendif()\n");
 }
 
+TEST_CASE("Java indents as C++ does")
+{
+    CHECK(Indenting("java", "class A {|}").enter() == "class A {\n    |\n}");
+    CHECK(Indenting("java", "class A {\n    void f() {|}\n}").enter() == "class A {\n    void f() {\n        |\n    }\n}");
+    CHECK(autoIndent("java", "class A {\nvoid f() {\nif (x) {\ny();\n} else {\nz();\n}\n}\n}\n") ==
+          "class A {\n    void f() {\n        if (x) {\n            y();\n        } else {\n            z();\n        }\n    }\n}\n");
+    CHECK(autoIndent("java", "class A {\nvoid f() {\nswitch (x) {\ncase 1:\na();\nbreak;\n}\n}\n}\n") ==
+          "class A {\n    void f() {\n        switch (x) {\n            case 1:\n                a();\n                break;\n        }\n    }\n}\n");
+}
+
 TEST_CASE("the packs' indents queries compile")
 {
-    for (const char* id : {"cpp", "cmake"}) {
+    for (const char* id : {"cpp", "cmake", "java"}) {
         auto syntax = cm::Syntax::create(cm::packRegistry().language(id)->spec);
         REQUIRE(syntax);
         CHECK(syntax->hasIndents());

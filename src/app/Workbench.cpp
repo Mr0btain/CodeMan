@@ -42,7 +42,7 @@ namespace {
 /** Commands in each menu, in order; "-" starts a new group (shown as a gap for now) */
 const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"file", {"file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
-              "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "app.settings",
+              "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "java.chooseJdk", "app.settings",
               "app.openSettingsFile", "app.quit"}},
     {"edit", {"edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "find.find",
               "find.replace", "find.next", "find.previous", "find.inFiles", "find.replaceInFiles", "edit.duplicate",
@@ -588,6 +588,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             }
     });
     listen(document_->GetElementById("status-branch"), Rml::EventId::Click, [this](Rml::Event&) { showBranches(); });
+    listen(document_->GetElementById("status-jdk"), Rml::EventId::Click, [this](Rml::Event&) { chooseJdk(); });
     for (const char* id : {"status-ending", "status-encoding", "status-caret", "status-readonly"})
         listen(document_->GetElementById(id), Rml::EventId::Click, [this, id](Rml::Event& event) {
             statusMenu(id, event.GetCurrentElement());
@@ -1070,6 +1071,7 @@ void Workbench::addCommands()
     commands_.add({"navigate.gotoFile", "Go to File…", "Navigate", [this] { gotoFile(); }, haveProject, "file-text"});
     commands_.add({"navigate.findAction", "Find Action…", "Navigate", [this] { findAction(); }});
     commands_.add({"navigate.recentFiles", "Recent Files…", "Navigate", [this] { recentFiles(); }, haveProject, "clock"});
+    commands_.add({"java.chooseJdk", "Project JDK…", "Java", [this] { chooseJdk(); }, haveProject});
     commands_.add({"navigate.gotoClass", "Go to Class…", "Navigate", [this] { gotoSymbol(true); }, haveProject});
     commands_.add({"navigate.gotoSymbol", "Go to Symbol…", "Navigate", [this] { gotoSymbol(false); }, haveProject});
     commands_.add({"navigate.recentLocations", "Recent Locations…", "Navigate",
@@ -2064,6 +2066,8 @@ bool Workbench::openProject(const fs::path& path)
     cmake_->setStateFolder(sessionFile_.parent_path());
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     gitAllowedCommands_ = session.gitAllowedCommands;
+    jdks_ = findJdks();
+    projectJdk_ = session.jdk;
     recentLocations_.clear();
     for (const nlohmann::json& l : session.recentLocations)
         if (l.is_object() && l.value("path", std::string()).size() > 0) {
@@ -2234,6 +2238,7 @@ Session Workbench::captureSession()
     session.toolWindows = tools_->save();
     session.trusted = cmake_->trusted();
     session.gitAllowedCommands = gitAllowedCommands_;
+    session.jdk = projectJdk_.string();
     session.recentLocations = nlohmann::json::array();
     for (const RecentLocation& l : recentLocations_) {
         const fs::path rel = l.path.lexically_relative(root_);
@@ -3675,6 +3680,51 @@ void Workbench::recentLocations(bool changedOnly)
                 });
 }
 
+// --- Java ---
+
+const Jdk* Workbench::projectJdk() const { return pickJdk(jdks_, projectJdk_); }
+
+void Workbench::setProjectJdk(const fs::path& home)
+{
+    projectJdk_ = home;
+    saveSessionNow();
+    const Jdk* jdk = projectJdk();
+    status(jdk ? "The project's JDK: " + jdk->name() : "No JDK for the project");
+}
+
+void Workbench::chooseJdk()
+{
+    jdks_ = findJdks(); // one installed since shows up
+    const Jdk* current = projectJdk();
+    quick_.open("Project JDK", "JDK name or version", [this, current](const std::string& q) {
+        std::vector<QuickItem> items;
+        for (const Jdk& jdk : jdks_) {
+            FuzzyMatch match = fuzzyMatch(q, jdk.name());
+            if (!match.matched && !fuzzyMatch(q, jdk.home.string()).matched)
+                continue;
+            QuickItem item;
+            item.section = "JDKs";
+            item.text = jdk.name();
+            item.positions = std::move(match.positions);
+            std::string detail = jdk.compiler ? "JDK" : "runtime only (no javac)";
+            if (current && jdk.home == current->home)
+                detail = (projectJdk_.empty() ? "picked" : "chosen") + std::string("  ·  ") + detail;
+            detail += "  ·  " + jdk.source + "  ·  " + jdk.home.string();
+            item.detail = detail;
+            item.run = [this, home = jdk.home] { setProjectJdk(home); };
+            items.push_back(std::move(item));
+        }
+        if (!projectJdk_.empty() && q.empty()) {
+            QuickItem automatic{.section = "Choice", .text = "Let CodeMan Pick", .detail = "JAVA_HOME's, else the newest JDK"};
+            automatic.run = [this] { setProjectJdk({}); };
+            items.push_back(std::move(automatic));
+        }
+        if (jdks_.empty())
+            items.push_back({.section = "JDKs", .text = "No JDKs found", .detail = "Install one, or set JAVA_HOME", .enabled = false});
+        return items;
+    });
+}
+
 // --- Layout ---
 
 void Workbench::setProjectVisible(bool visible)
@@ -3765,8 +3815,16 @@ void Workbench::afterFrame()
         show("status-indent", settings_.get("editor.insertSpaces", true) ? std::to_string(size) + " spaces"
                                                                           : "Tab size " + std::to_string(size));
         show("status-language", tab->language);
+        // A Java file: the JDK it's for
+        const LanguageDef* def = packRegistry().forFile(tab->path);
+        std::string jdk;
+        if (def && def->id == "java") {
+            const Jdk* j = projectJdk();
+            jdk = !j ? "No JDK" : (j->compiler ? "JDK " : "JRE ") + (j->feature ? std::to_string(j->feature) : j->name());
+        }
+        show("status-jdk", jdk);
     } else {
-        for (const char* id : {"status-caret", "status-readonly", "status-ending", "status-encoding", "status-indent", "status-language"})
+        for (const char* id : {"status-caret", "status-readonly", "status-ending", "status-encoding", "status-indent", "status-language", "status-jdk"})
             show(id, "");
     }
 

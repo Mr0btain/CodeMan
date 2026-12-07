@@ -423,6 +423,7 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-ft-cmake { image-color: var(--tm-warning); }
 .cm-ft-json { image-color: var(--tm-warning); }
 .cm-ft-git { image-color: var(--tm-danger); }
+.cm-ft-java { image-color: var(--tm-danger); }
 .cm-ft-markdown, .cm-ft-plain { image-color: var(--tm-text-muted); }
 
 /* --- Notifications tool window --- */

@@ -22,6 +22,7 @@
 extern "C" {
 const TSLanguage* tree_sitter_cpp();
 const TSLanguage* tree_sitter_cmake();
+const TSLanguage* tree_sitter_java();
 
 // The built-in packs, from cm_embed_tree (cmake/EmbedText.cmake)
 struct CmEmbeddedFile {
@@ -149,6 +150,8 @@ const TSLanguage* builtinGrammar(const std::string& name)
         return tree_sitter_cpp();
     if (name == "cmake")
         return tree_sitter_cmake();
+    if (name == "java")
+        return tree_sitter_java();
     return nullptr;
 }
 

@@ -2290,6 +2290,91 @@ public:
             bench_.commands().run("file.save");
         }
 
+        // Phase 7, part 1: Java files, and the JDKs
+        {
+            const fs::path javaFile = project_ / "java/src/main/java/demo/Greeter.java";
+            writeFile(javaFile, "package demo;\n"
+                                "\n"
+                                "import java.util.List;\n"
+                                "\n"
+                                "/** Says hello. */\n"
+                                "public class Greeter {\n"
+                                "    static final String PREFIX = \"Hello, \";\n"
+                                "    private final List<String> names;\n"
+                                "\n"
+                                "    public Greeter(List<String> names) {\n"
+                                "        this.names = names;\n"
+                                "    }\n"
+                                "\n"
+                                "    @Override\n"
+                                "    public String toString() {\n"
+                                "        return PREFIX + String.join(\", \", names);\n"
+                                "    }\n"
+                                "\n"
+                                "    public static void main(String[] args) {\n"
+                                "        System.out.println(new Greeter(List.of(args)));\n"
+                                "    }\n"
+                                "}\n");
+            cm::StructureView& outline = bench_.structure();
+            tools.show("structure", false);
+            bench_.openAt(javaFile, 0, 0);
+            frames(2);
+            cm::EditorTab* java = bench_.editors().active();
+            const bool parsed = java && waitFor([&] { return java->editor->syntax() && java->editor->syntax()->hasTree() &&
+                                                             !java->editor->syntax()->parsing(); }, 5000);
+            std::string kinds;
+            if (parsed)
+                for (const char* what : {"package", "Greeter {", "PREFIX", "toString", "\"Hello", "@Override"}) {
+                    const std::size_t at = java->editor->buffer().text().find(what) + (what[0] == '@' ? 1 : 0);
+                    std::string kind;
+                    for (const cm::HighlightSpan& span : java->editor->syntax()->highlights(java->editor->buffer(), at, at + 1))
+                        if (span.start <= at && at < span.end)
+                            kind = java->editor->syntax()->kinds()[span.kind];
+                    kinds += kind + ",";
+                }
+            check("A .java file is Java, highlighted from its tree",
+                  java && java->language == "Java" && kinds == "keyword,type,constant,function.method,string,attribute,");
+            waitFor([&] { return outline.itemCount() == 6; }, 3000);
+            check("Structure lists the class, its fields, constructor and methods",
+                  outline.itemCount() == 6 && outline.items()[0].name == "Greeter" && outline.items()[0].kind == "class" &&
+                      outline.items()[1].name == "PREFIX" && outline.items()[4].name == "toString");
+            frames(2);
+            snap("java.png");
+            tools.hide("structure");
+            check("Go to Class finds a Java class", waitFor([&] { return !bench_.symbols().search("Greeter", true).empty(); }, 15000) &&
+                                                         bench_.symbols().search("Greeter", true)[0].symbol->file ==
+                                                             "java/src/main/java/demo/Greeter.java");
+            // The JDK it's for, in the status bar, and the popup to choose one
+            frames(2);
+            const cm::Jdk* jdk = bench_.projectJdk();
+            const std::string jdkText = document_->GetElementById("status-jdk")->GetInnerRML();
+            check("The status bar says the project's JDK for a Java file",
+                  jdk ? jdkText == (jdk->compiler ? "JDK " : "JRE ") + std::to_string(jdk->feature) : jdkText == "No JDK");
+            bench_.commands().run("java.chooseJdk");
+            frames(2);
+            const auto& choices = bench_.quickOpen().items();
+            check("Project JDK lists the JDKs found, the project's marked",
+                  bench_.quickOpen().title() == "Project JDK" &&
+                      (bench_.jdks().empty() ? choices.size() == 1 && !choices[0].enabled
+                                             : choices.size() == bench_.jdks().size() &&
+                                                   std::any_of(choices.begin(), choices.end(), [](const cm::QuickItem& i) {
+                                                       return i.detail.rfind("picked", 0) == 0;
+                                                   })));
+            snap("jdks.png");
+            if (bench_.jdks().size() > 1) {
+                // Choosing another sticks
+                const cm::Jdk other = bench_.jdks().back();
+                auto chosen = std::find_if(choices.begin(), choices.end(), [&](const cm::QuickItem& i) { return i.text == other.name(); });
+                if (chosen != choices.end())
+                    chosen->run();
+                bench_.quickOpen().close();
+                check("Choosing a JDK makes it the project's", bench_.projectJdk() && bench_.projectJdk()->home == other.home);
+                bench_.setProjectJdk({});
+            }
+            bench_.quickOpen().close();
+            bench_.editors().closeAll();
+        }
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);
