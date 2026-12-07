@@ -93,6 +93,9 @@ void LanguageServers::start(Server& server)
     }
     // "{name}" in the command and settings: the pack's vars, the program, the server's data folder, and its java
     std::map<std::string, std::string> vars = def.vars;
+    if (!trusted_)
+        for (const auto& [name, value] : def.untrustedVars)
+            vars[name] = value;
     vars["program"] = program;
     vars["root"] = root_.string();
     if (!stateFolder_.empty()) {
@@ -132,6 +135,9 @@ void LanguageServers::start(Server& server)
     for (const std::string& arg : def.command)
         command.push_back(substitute(arg));
     command[0] = def.java > 0 ? vars["java"] : program;
+    if (!trusted_)
+        for (std::size_t i = 0; i < def.untrustedArgs.size(); ++i)
+            command.insert(command.begin() + std::ptrdiff_t(1 + i), substitute(def.untrustedArgs[i]));
     if (!def.compileCommandsArgument.empty() && !compileCommandsDir_.empty()) {
         std::string arg = def.compileCommandsArgument;
         if (const std::size_t at = arg.find("{dir}"); at != std::string::npos)
@@ -413,9 +419,12 @@ void LanguageServers::setTrusted(bool trusted)
         return;
     trusted_ = trusted;
     std::vector<std::string> again;
-    for (const auto& [id, server] : servers_)
-        if (!server->def->untrustedSettings.is_null() && (server->state == State::Starting || server->state == State::Ready))
+    for (const auto& [id, server] : servers_) {
+        const LanguageServerDef& def = *server->def;
+        const bool differs = !def.untrustedSettings.is_null() || !def.untrustedVars.empty() || !def.untrustedArgs.empty();
+        if (differs && (server->state == State::Starting || server->state == State::Ready))
             again.push_back(id);
+    }
     for (const std::string& id : again)
         restart(id);
 }

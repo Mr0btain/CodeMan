@@ -96,7 +96,36 @@ std::optional<BuildProblem> BuildOutputParser::line(std::string_view raw)
     // ld: undefined reference: main.cpp:(.text+0x12): undefined reference to `f()'
     static const std::regex undefinedRef(R"(^((?:[A-Za-z]:)?[^:]+):(?:\([^)]*\)|(\d+)): (undefined reference to .*)$)");
 
+    // Maven's compiler: [ERROR] /src/A.java:[12,5] cannot find symbol   (and Kotlin's: [ERROR] /src/A.kt: (12, 5) ...)
+    static const std::regex maven(R"(^\[(ERROR|WARNING|INFO)\] +((?:[A-Za-z]:)?[^\[\]]+?\.(?:java|kt|kts|groovy|scala)):? *(?:\[(\d+),(\d+)\]|\((\d+), *(\d+)\)) *(.*)$)");
+    // Kotlin through Gradle: e: file:///src/A.kt:12:5 Unresolved reference: x   (older: e: /src/A.kt: (12, 5): ...)
+    static const std::regex kotlin(R"(^([ewi]): (?:file://)?((?:/?[A-Za-z]:)?[^:]+?\.kts?):(?:(\d+):(\d+)| \((\d+), (\d+)\):) *(.*)$)");
+
     std::smatch m;
+    if (std::regex_match(text, m, maven)) {
+        BuildProblem p;
+        p.file = resolve(m[2].str());
+        p.line = number(m[3].matched ? m[3] : m[5]);
+        p.column = number(m[4].matched ? m[4] : m[6]);
+        p.severity = m[1] == "ERROR" ? BuildProblem::Severity::Error : m[1] == "WARNING" ? BuildProblem::Severity::Warning
+                                                                                         : BuildProblem::Severity::Note;
+        p.message = m[7].str();
+        return p;
+    }
+    if (std::regex_match(text, m, kotlin)) {
+        BuildProblem p;
+        std::string file = m[2].str();
+        // file:///C:/x on Windows
+        if (file.size() > 3 && file[0] == '/' && file[2] == ':')
+            file.erase(0, 1);
+        p.file = resolve(file);
+        p.line = number(m[3].matched ? m[3] : m[5]);
+        p.column = number(m[4].matched ? m[4] : m[6]);
+        p.severity = m[1] == "e" ? BuildProblem::Severity::Error : m[1] == "w" ? BuildProblem::Severity::Warning
+                                                                               : BuildProblem::Severity::Note;
+        p.message = m[7].str();
+        return p;
+    }
     if (std::regex_match(text, m, entering)) {
         if (m[1] == "Entering")
             dirs_.emplace_back(m[2].str());

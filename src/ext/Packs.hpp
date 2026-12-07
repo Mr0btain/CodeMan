@@ -86,6 +86,10 @@ struct LanguageServerDef {
      * server must not do in a folder from someone else (JDT LS importing a Gradle build runs its scripts)
      */
     nlohmann::json untrustedSettings;
+    /** [vars] that differ while the project isn't trusted (JDT LS's syntax-only configuration) */
+    std::map<std::string, std::string> untrustedVars;
+    /** Arguments put right after the program while the project isn't trusted ("-Dsyntaxserver=true") */
+    std::vector<std::string> untrustedArgs;
     /** A pinned build CodeMan can download for this platform (the manifest's "download"), if there is one */
     using Download = PackDownload;
     std::optional<Download> download;

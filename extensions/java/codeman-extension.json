@@ -64,9 +64,9 @@
                 "-jar",
                 "{program}",
                 "-configuration",
-                "{data}/config",
+                "{data}/{mode}/config",
                 "-data",
-                "{data}/workspace"
+                "{data}/{mode}/workspace"
             ],
             "vars": {
                 "config": {
@@ -75,8 +75,26 @@
                     "macos-arm64": "config_mac_arm",
                     "macos": "config_mac",
                     "windows": "config_win"
+                },
+                "mode": {
+                    "any": "standard"
                 }
             },
+            "untrustedVars": {
+                "config": {
+                    "linux-arm64": "config_ss_linux_arm",
+                    "linux": "config_ss_linux",
+                    "macos-arm64": "config_ss_mac_arm",
+                    "macos": "config_ss_mac",
+                    "windows": "config_ss_win"
+                },
+                "mode": {
+                    "any": "syntax"
+                }
+            },
+            "untrustedArgs": [
+                "-Dsyntaxserver=true"
+            ],
             "initializationOptions": {
                 "settings": {
                     "java": {}
@@ -143,6 +161,9 @@
                     },
                     "autobuild": {
                         "enabled": false
+                    },
+                    "server": {
+                        "launchMode": "LightWeight"
                     }
                 }
             },

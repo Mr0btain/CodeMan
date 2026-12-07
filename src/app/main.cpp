@@ -2398,11 +2398,37 @@ public:
                                                                   "    }\n"
                                                                   "}\n");
                 const fs::path broken = fs::canonical(javaFile.parent_path() / "Broken.java");
+                auto& servers = bench_.languageServers();
+                auto jdtlsCommand = [&] {
+                    for (const auto& st : servers.statuses())
+                        if (st.id == "jdtls" && st.state == cm::LanguageServers::State::Ready)
+                            return st.command;
+                    return std::vector<std::string>();
+                };
+                auto has = [](const std::vector<std::string>& command, const std::string& text) {
+                    return std::any_of(command.begin(), command.end(), [&](const std::string& a) { return a.find(text) != std::string::npos; });
+                };
+                // Untrusted (this project was trusted for CMake earlier, so the servers are told otherwise here):
+                // the syntax-only server, which reads no classpath and builds nothing
+                servers.setTrusted(false);
                 bench_.openAt(broken, 0, 0);
                 frames(2);
-                auto& servers = bench_.languageServers();
+                const bool syntaxReady = waitFor([&] { return !jdtlsCommand().empty(); }, 120000);
+                const auto syntaxCommand = jdtlsCommand();
+                waitFor([&] { return false; }, 8000);
+                const bool noTypes = servers.diagnostics().count(broken) == 0 ||
+                                     std::none_of(servers.diagnostics().at(broken).begin(), servers.diagnostics().at(broken).end(),
+                                                  [](const cm::Diagnostic& d) { return d.message.find("Type mismatch") != std::string::npos; });
+                check("Untrusted, JDT LS runs as its syntax-only server: no classpath, no build, no type errors",
+                      syntaxReady && has(syntaxCommand, "-Dsyntaxserver=true") && has(syntaxCommand, "config_ss_") &&
+                          has(syntaxCommand, "/syntax/workspace") && noTypes);
+                // Trusted: it starts again as the full server
+                servers.setTrusted(true);
                 // A first start imports the JDK's classes: give it time
-                const bool reported = waitFor([&] { return servers.diagnostics().count(broken) != 0; }, 180000);
+                const bool reported = waitFor([&] {
+                    return servers.diagnostics().count(broken) != 0 && !servers.diagnostics().at(broken).empty() &&
+                           servers.diagnostics().at(broken)[0].message.find("Type mismatch") != std::string::npos;
+                }, 180000);
                 // Exactly the one error: the package is right, as its source folder was worked out from it
                 std::string first;
                 std::size_t count = 0;
@@ -2410,16 +2436,14 @@ public:
                     count = servers.diagnostics().at(broken).size();
                     first = count ? servers.diagnostics().at(broken)[0].message : "";
                 }
-                std::vector<std::string> command;
-                for (const auto& st : servers.statuses())
-                    if (st.id == "jdtls")
-                        command = st.command;
+                const std::vector<std::string> command = jdtlsCommand();
                 const auto data = std::find(command.begin(), command.end(), "-data");
                 check("JDT LS starts on a Java 21+, with its workspace in CodeMan's data folder, not the project's",
-                      !command.empty() && data != command.end() && data + 1 != command.end() &&
+                      !command.empty() && !has(command, "syntaxserver") && data != command.end() && data + 1 != command.end() &&
                           (data + 1)->find(project_.string()) == std::string::npos &&
                           std::any_of(command.begin(), command.end(), [](const std::string& a) {
-                              return a.rfind("-Dosgi.sharedConfiguration.area=", 0) == 0 && a.find("/../") == std::string::npos;
+                              return a.rfind("-Dosgi.sharedConfiguration.area=", 0) == 0 && a.find("/../") == std::string::npos &&
+                                     a.find("config_ss") == std::string::npos;
                           }));
                 check("JDT LS reports a type error in a Java file, and nothing about its package",
                       reported && count == 1 && first.find("Type mismatch") != std::string::npos);

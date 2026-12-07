@@ -73,25 +73,32 @@ from the project's own Gradle or Maven.
 - **The JDKs it compiles against.** `java.configuration.runtimes` lists every JDK found, by Java SE name
   (`JavaSE-1.8`, `JavaSE-21`), with the project's JDK as the default, so a build that asks for Java 17 is compiled
   against a 17 when there is one.
-- **Trust.** Importing a Gradle or Maven build runs the build's scripts (`build.gradle` is a program), so a pack can
-  give settings that hold until the project is trusted (`"untrustedSettings"`): JDT LS doesn't import Gradle or Maven
-  builds, doesn't use a Gradle wrapper, and doesn't build automatically (no annotation processors run). Java files
-  still get diagnostics, completion and navigation as plain source folders. Opening an untrusted Gradle or Maven
-  project says so, with Trust Project; File > Trust Project (or CMake's Trust) trusts it, and a server with untrusted
-  settings starts again with its own.
+- **Trust.** Importing a Gradle or Maven build runs the build's scripts (`build.gradle` is a program), and an
+  Eclipse project's own files (`.project`, `.classpath`, `.factorypath`) can switch on annotation processors from
+  jars in the project, which JDT LS would run as it compiles. So until the project is trusted, JDT LS runs as its
+  syntax-only server (`-Dsyntaxserver=true`, with its syntax-server configuration): it reads no classpath, imports
+  nothing and builds nothing. Java files still get syntax errors, Structure, folding and the rest of what the tree
+  gives, but not type errors or navigation between files. A pack says what differs while untrusted:
+  `"untrustedArgs"`, `"untrustedVars"` and `"untrustedSettings"` (JDT LS also turns Gradle and Maven import, the
+  wrapper and autobuild off there). The syntax server keeps its state in a folder of its own. Opening an untrusted
+  project with any of those files says so, with Trust Project; File > Trust Project (or CMake's Trust) trusts it,
+  and a server that differs untrusted starts again as the full one.
 - **Source folders without a build.** Without an imported build, JDT LS would take each file's own folder as a
   source folder, and report every `package` line as wrong. CodeMan works the source folders out from the package
   each `.java` file declares (`src/main/java` for `src/main/java/com/x/A.java` in `com.x`) and gives them as
   `java.project.sourcePaths`; an imported build's own folders take over once it's trusted.
 - **Settings that say what runs** (`lsp.<id>.path`, `.java`, `.args`) start the server again when they change.
 
-## Self-test (242 of 242 pass)
+## Self-test (243 of 243 pass)
 
 The Phase 6 checks pass. These are new in part 2:
 
 - The Java pack names JDT LS, to run on Java 21 or newer, with a pinned download for this platform.
 
 These run when there's a JDT LS to run (a download, or `CODEMAN_TEST_JDTLS` set to a launcher jar) and a Java 21:
+
+- Untrusted, JDT LS runs as its syntax-only server (its flag, its configuration, its own workspace) and reports no
+  type errors.
 
 - JDT LS starts on a Java 21 or newer, with its workspace in CodeMan's data folder and its shared configuration
   beside the jar.
@@ -115,7 +122,7 @@ version, JDK or runtime, no release file), and finding them: newest first, a ful
 release, a link to one already found, a macOS bundle, and which is picked (JAVA_HOME's, unless too old; a chosen
 one; none new enough). For part 2 they cover a Java file's package (past comments and annotations, spaced, unfinished) and a
 project's source folders (Maven's main and test, a file whose folder doesn't match its package, the default package,
-files that aren't Java), and what marks a Gradle or Maven build.
+files that aren't Java), and what marks a build JDT LS would read (Eclipse's project files too).
 
 ## Findings
 

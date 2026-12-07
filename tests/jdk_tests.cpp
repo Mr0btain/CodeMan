@@ -141,3 +141,108 @@ TEST_CASE("a Java file's package, and the project's source folders")
     write(root / "build.gradle.kts", "");
     CHECK(isJavaBuildProject(root));
 }
+
+TEST_CASE("Gradle and Maven builds, read from their files")
+{
+    const fs::path root = "/work/app";
+    const auto gradle = parseGradleSettings("rootProject.name = \"demo\"\n"
+                                            "// include(\"commented\")\n"
+                                            "include(\"app\", \"libs:core\")\n"
+                                            "include 'tools'\n"
+                                            "includeBuild(\"build-logic\")\n"
+                                            "project(':tools').projectDir = file('scripts/tools')\n",
+                                            root);
+    REQUIRE(gradle.size() == 3);
+    CHECK(gradle[0].name == "app");
+    CHECK(gradle[0].folder == fs::path("/work/app/app"));
+    CHECK(gradle[1].name == "libs:core");
+    CHECK(gradle[1].folder == fs::path("/work/app/libs/core"));
+    CHECK(gradle[2].name == "tools");
+    CHECK(gradle[2].folder == fs::path("/work/app/scripts/tools"));
+
+    const auto maven = parsePomModules("<project><!-- <modules><module>old</module></modules> -->\n"
+                                       "<modules>\n  <module>core</module>\n  <module> web </module>\n</modules></project>",
+                                       root);
+    REQUIRE(maven.size() == 2);
+    CHECK(maven[1].name == "web");
+    CHECK(maven[1].folder == fs::path("/work/app/web"));
+
+    CHECK(parseJavaRelease("<properties><maven.compiler.release>21</maven.compiler.release></properties>", true) == 21);
+    CHECK(parseJavaRelease("<properties><java.version>1.8</java.version></properties>", true) == 8);
+    CHECK(parseJavaRelease("<source>${java.version}</source><java.version>17</java.version>", true) == 17);
+    CHECK(parseJavaRelease("java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }", false) == 21);
+    CHECK(parseJavaRelease("sourceCompatibility = JavaVersion.VERSION_11", false) == 11);
+    CHECK(parseJavaRelease("sourceCompatibility = '1.8'", false) == 8);
+    CHECK(parseJavaRelease("kotlin { jvmToolchain(17) }", false) == 17);
+    CHECK(parseJavaRelease("plugins { java }", false) == 0);
+}
+
+TEST_CASE("Gradle's task list")
+{
+    const std::string output = "\n> Task :tasks\n\n"
+                               "------------------------------------------------------------\n"
+                               "Tasks runnable from root project 'demo'\n"
+                               "------------------------------------------------------------\n\n"
+                               "Application tasks\n"
+                               "-----------------\n"
+                               "run - Runs this project as a JVM application\n\n"
+                               "Build tasks\n"
+                               "-----------\n"
+                               "assemble - Assembles the outputs of this project.\n"
+                               "build - Assembles and tests this project.\r\n"
+                               "app:compileJava - Compiles main Java source.\n\n"
+                               "Other tasks\n"
+                               "-----------\n"
+                               "prepareKotlinBuildScriptModel\n\n"
+                               "To see all tasks and more detail, run gradle tasks --all\n\n"
+                               "BUILD SUCCESSFUL in 1s\n";
+    const auto tasks = parseGradleTasks(output);
+    REQUIRE(tasks.size() == 5);
+    CHECK(tasks[0].name == "run");
+    CHECK(tasks[0].group == "Application tasks");
+    CHECK(tasks[0].description == "Runs this project as a JVM application");
+    CHECK(tasks[2].name == "build");
+    CHECK(tasks[2].description == "Assembles and tests this project.");
+    CHECK(tasks[3].name == "app:compileJava");
+    CHECK(tasks[4].name == "prepareKotlinBuildScriptModel");
+    CHECK(tasks[4].group == "Other tasks");
+}
+
+TEST_CASE("detecting a build, and its commands")
+{
+    TempDir dir;
+    const fs::path root = fs::canonical(dir.path);
+    CHECK(detectJavaBuild(root).kind == JavaBuildKind::None);
+    write(root / "pom.xml", "<project><properties><maven.compiler.release>17</maven.compiler.release></properties>"
+                            "<modules><module>core</module></modules></project>");
+    auto build = detectJavaBuild(root);
+    CHECK(build.kind == JavaBuildKind::Maven);
+    CHECK(build.name() == "Maven");
+    CHECK(build.wrapper.empty());
+    CHECK(build.javaRelease == 17);
+    REQUIRE(build.modules.size() == 1);
+    CHECK(javaBuildCommand(build, "mvn", {"clean", "package"}) == std::vector<std::string>{"mvn", "-B", "-ntp", "clean", "package"});
+    CHECK(javaBuildCommand(build, "mvn", {"test"}, "core") ==
+          std::vector<std::string>{"mvn", "-B", "-ntp", "test", "-pl", "core", "-am"});
+
+    // Gradle wins when both are there; the wrapper is found
+    write(root / "settings.gradle.kts", "include(\"app\")\n");
+    write(root / "app/build.gradle.kts", "java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n");
+#ifdef _WIN32
+    write(root / "gradlew.bat", "");
+#else
+    write(root / "gradlew", "");
+#endif
+    build = detectJavaBuild(root);
+    CHECK(build.kind == JavaBuildKind::Gradle);
+    CHECK_FALSE(build.wrapper.empty());
+    CHECK(build.javaRelease == 21);
+    REQUIRE(build.modules.size() == 1);
+    CHECK(javaBuildCommand(build, "./gradlew", {"build"}) == std::vector<std::string>{"./gradlew", "--console=plain", "build"});
+    CHECK(javaBuildCommand(build, "./gradlew", {"test"}, "app") ==
+          std::vector<std::string>{"./gradlew", "--console=plain", ":app:test"});
+    // An Eclipse project file counts as a build JDT LS would read
+    TempDir other;
+    write(other.path / ".classpath", "<classpath/>");
+    CHECK(isJavaBuildProject(other.path));
+}

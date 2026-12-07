@@ -338,16 +338,23 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         def.compileCommandsArgument = entry.value("compileCommandsArgument", std::string());
         def.java = entry.value("java", 0);
         def.untrustedSettings = entry.value("untrustedSettings", Json());
-        if (const Json vars = entry.value("vars", Json::object()); vars.is_object())
+        auto readVars = [&](const char* field, std::map<std::string, std::string>& into) {
+            const Json vars = entry.value(field, Json::object());
+            if (!vars.is_object())
+                return;
             for (const auto& [name, byPlatform] : vars.items()) {
                 if (!byPlatform.is_object())
                     continue;
                 for (const std::string& key : platformKeys())
                     if (const auto it = byPlatform.find(key); it != byPlatform.end() && it->is_string()) {
-                        def.vars[name] = it->get<std::string>();
+                        into[name] = it->get<std::string>();
                         break;
                     }
             }
+        };
+        readVars("vars", def.vars);
+        readVars("untrustedVars", def.untrustedVars);
+        def.untrustedArgs = stringList(entry.value("untrustedArgs", Json::array()));
         def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });

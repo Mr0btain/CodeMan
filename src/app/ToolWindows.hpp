@@ -96,6 +96,8 @@ public:
     void restoreButtons();
     /** A dot on the window's button, for something new in it */
     void setBadge(const std::string& id, bool badge);
+    /** Renames the window (its header and its button's tooltip): "Gradle" or "Maven" for the build tool's */
+    void setTitle(const std::string& id, const std::string& title);
     /** Replaces the views its header switches between (a project's CMake profiles); the header shows them at once */
     void setViews(const std::string& id, std::vector<std::string> views);
 

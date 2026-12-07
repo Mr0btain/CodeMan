@@ -396,6 +396,16 @@ void ToolWindows::setBadge(const std::string& id, bool badge)
     }
 }
 
+void ToolWindows::setTitle(const std::string& id, const std::string& title)
+{
+    Window* w = find(id);
+    if (!w || w->spec.title == title)
+        return;
+    w->spec.title = title;
+    if (docks_[int(w->dock)].active == id)
+        renderHeader(w->dock);
+}
+
 void ToolWindows::setViews(const std::string& id, std::vector<std::string> views)
 {
     Window* w = find(id);

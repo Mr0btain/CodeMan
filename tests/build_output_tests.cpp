@@ -153,3 +153,55 @@ TEST_CASE("places in a program's output")
     CHECK_FALSE(cm::parseFileReference("Took 12:30 minutes", "/w"));
     CHECK_FALSE(cm::parseFileReference("http://example.com:80/x", "/w"));
 }
+
+TEST_CASE("Java and Kotlin compilers, through Gradle and Maven")
+{
+    cm::BuildOutputParser parser("/work/app");
+    // javac, as Gradle shows it
+    auto p = parser.line("/work/app/src/main/java/demo/App.java:12: error: cannot find symbol");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/src/main/java/demo/App.java"));
+    CHECK(p->line == 12);
+    CHECK(p->severity == Severity::Error);
+    CHECK(p->message == "cannot find symbol");
+    p = parser.line("src/main/java/demo/App.java:3: warning: [deprecation] f() in A has been deprecated");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/src/main/java/demo/App.java"));
+    CHECK(p->severity == Severity::Warning);
+    CHECK_FALSE(parser.line("Note: Some input files use unchecked or unsafe operations."));
+
+    // Maven's compiler plugin
+    p = parser.line("[ERROR] /work/app/src/main/java/demo/App.java:[12,5] cannot find symbol");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/src/main/java/demo/App.java"));
+    CHECK(p->line == 12);
+    CHECK(p->column == 5);
+    CHECK(p->severity == Severity::Error);
+    CHECK(p->message == "cannot find symbol");
+    p = parser.line("\x1b[1;33m[WARNING]\x1b[m /work/app/src/A.java:[4,9] unchecked call");
+    REQUIRE(p);
+    CHECK(p->severity == Severity::Warning);
+    CHECK(p->line == 4);
+    CHECK_FALSE(parser.line("[ERROR] Failed to execute goal org.apache.maven.plugins:maven-compiler-plugin:3.13.0:compile"));
+    CHECK_FALSE(parser.line("[INFO] BUILD FAILURE"));
+    // Kotlin's Maven plugin
+    p = parser.line("[ERROR] /work/app/src/main/kotlin/App.kt: (7, 13) Unresolved reference: x");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/src/main/kotlin/App.kt"));
+    CHECK(p->line == 7);
+    CHECK(p->column == 13);
+
+    // Kotlin through Gradle, new and old
+    p = parser.line("e: file:///work/app/src/main/kotlin/App.kt:7:13 Unresolved reference 'x'.");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/src/main/kotlin/App.kt"));
+    CHECK(p->line == 7);
+    CHECK(p->column == 13);
+    CHECK(p->severity == Severity::Error);
+    CHECK(p->message == "Unresolved reference 'x'.");
+    p = parser.line("w: /work/app/build.gradle.kts: (3, 1): 'jcenter()' is deprecated");
+    REQUIRE(p);
+    CHECK(p->file == fs::path("/work/app/build.gradle.kts"));
+    CHECK(p->severity == Severity::Warning);
+    CHECK(p->line == 3);
+}
