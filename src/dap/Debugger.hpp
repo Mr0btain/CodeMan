@@ -16,12 +16,15 @@
 namespace cm {
 
 struct DebugAdapter {
-    enum class Kind { Gdb, LldbDap, CodeLldb };
+    /** Java: java-debug, in JDT LS, listening on [port] */
+    enum class Kind { Gdb, LldbDap, CodeLldb, Java };
     Kind kind = Kind::Gdb;
     /** "gdb", "lldb-dap" or "codelldb": the adapterID, and the value of debugger.adapter */
     std::string id;
     /** The command that starts it speaking DAP on stdio */
     std::vector<std::string> command;
+    /** Or the port it already listens on (java-debug) */
+    int port = 0;
 };
 
 /** What compiled the program: it decides which adapters can read its debug information */

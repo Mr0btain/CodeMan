@@ -1,6 +1,6 @@
 # Phase 7: Java and Kotlin (M2)
 
-Status: **in progress**. Parts 1 to 3 are done.
+Status: **in progress**. Parts 1 to 4 are done.
 
 The goal is M2: a Java or Kotlin developer with a Gradle or Maven project gets what a C++ developer got in M1. Code
 intelligence comes from the languages' own servers (JDT LS, kotlin-lsp), debugging from java-debug, and the build
@@ -118,9 +118,54 @@ from the project's own Gradle or Maven.
   with Trust Project, and running one says so. Listing Gradle's tasks runs Gradle too, so it waits for trust.
 - **Small things.** A tool window can be renamed (`setTitle`); the status bar's message stays on one line.
 
-## Self-test (249 of 249 pass)
+## Running, testing and debugging Java (part 4)
 
-The Phase 6 checks pass. These are new in part 3, with stand-ins for `gradlew` and `mvnw` (shell scripts that print
+![Debugging Java](phase7/java-debug.png)
+
+- **java-debug** (Microsoft's, EPL) is a JDT LS plugin: loaded into it, it lists main classes, works out a
+  program's classpath and java, compiles, and starts debug sessions. The java pack names it (0.53.2, from the VS
+  Code Java Debugger 0.60.0 on Open VSX, at a pinned SHA-256) as one of JDT LS's `"bundles"`: downloading JDT LS
+  downloads it too, and once it's installed JDT LS starts with it (`initializationOptions.bundles`).
+  `lsp.jdtls.bundles` in the user's settings adds jars of one's own. Untrusted, JDT LS runs as the syntax server,
+  which takes no plugins.
+- **Run configurations for main classes.** Once JDT LS is ready, again when it finishes importing, and after a
+  `.java` file is saved, CodeMan asks it for the project's main classes (`vscode.java.resolveMainClass`): each gets
+  a run configuration named for its class ("Greeter"), kept like a CMake target's (generated ones go when their
+  class does; edited ones are the user's). They take arguments, a working folder (the project's by default) and
+  environment variables like any other.
+- **Run** asks JDT LS to compile (`vscode.java.buildWorkspace`; compile errors stop it, and they're in Problems),
+  then for the classpath and module path (`resolveClasspath`) and the java for the project's JDK
+  (`resolveJavaExecutable`, else the project's JDK), and runs `java -cp … demo.Greeter args` in the Run window.
+- **Debug** does the same, then asks java-debug to start a session (`vscode.java.startDebugSession`), which
+  listens on a port on this machine. The debug client can now speak DAP over a TCP connection as well as over a
+  child's stdio (`src/core/Socket.cpp`). The launch request gives the main class, project, classpath, java,
+  arguments, folder and environment, with the program's output in the Debug console. Everything else is the C++
+  debugger's: breakpoints, stepping, frames, variables, watches, Run to Cursor.
+- **JUnit tests** run through the build: Run All Tests in a Gradle or Maven project runs `test`, and the JUnit XML
+  reports it writes (`build/test-results`, `target/surefire-reports`, `target/failsafe-reports`, in modules too)
+  fill the Tests window, by class, with each failure's message, stack trace and output. Only reports written by
+  that run are read. Rerun Failed Tests runs just those (`--tests demo.GreeterTest.greetsTwo` for Gradle,
+  `-Dtest=demo.GreeterTest#greetsTwo` for Maven).
+
+![JUnit results](phase7/junit.png)
+
+## Self-test (255 of 255 pass)
+
+The Phase 6 checks pass. These are new in part 4. With JDT LS (see part 2) and java-debug
+(`CODEMAN_TEST_JAVA_DEBUG`: its plugin jar):
+
+- JDT LS with java-debug finds `demo.Greeter`'s main method, and it becomes the run configuration "Greeter".
+- Run compiles it in JDT LS and runs it on its classpath with two arguments: it prints `Hello, World, Moon`.
+- Debug stops at a breakpoint in `toString`, at line 16, with its frames and variables; Resume runs it to its end,
+  with its output in the console.
+
+With the stand-in `gradlew`:
+
+- Run All Tests runs `test` and reads its JUnit report into the Tests window: one passed, one failed with its
+  message and stack trace.
+- Rerun Failed runs `test --tests demo.GreeterTest.greetsTwo`.
+
+These are new in part 3, with stand-ins for `gradlew` and `mvnw` (shell scripts that print
 what the real ones would), so they need no network and no build; they don't run on Windows:
 
 - A Gradle build is found with its wrapper, its module and the Java release its module's build file asks for, and
@@ -166,7 +211,9 @@ files that aren't Java), and what marks a build JDT LS would read (Eclipse's pro
 they cover Gradle's settings (both include forms, a moved project, comments and includeBuild left out), Maven's
 modules, the Java release from each kind of file, Gradle's task list (groups, descriptions, a task with none, the
 lines around it), detecting each build and its wrapper, the commands (a module, batch mode), and javac, Maven and
-Kotlin messages.
+Kotlin messages. For part 4 they cover JUnit reports (Gradle's and Surefire's, passed, failed, errors, skipped,
+entities and CDATA, the output), where reports are found (modules, not `src`), test filters, and DAP over a TCP
+port (initialize, an event, disconnect, nothing listening).
 
 ## Findings
 
@@ -181,3 +228,7 @@ Kotlin messages.
 4. **JDT LS writes into its `-configuration` folder.** VS Code's Java extension gives it the installed one as a
    read-only shared area and a configuration folder per workspace for that reason; CodeMan does the same, so the
    install folder isn't written (not checked here by running it on the installed folder).
+5. **Gson sends java-debug's build status as a number.** `vscode.java.buildWorkspace` answers with
+   `BuildWorkspaceStatus` (FAILED, SUCCEED, WITH_ERROR, CANCELLED); CodeMan takes it as an ordinal or a name.
+6. **A failed test fails the build.** Gradle and Maven exit with an error when a test fails, which opened the Build
+   window over the Tests window; the test results are now read last, so they're what shows.

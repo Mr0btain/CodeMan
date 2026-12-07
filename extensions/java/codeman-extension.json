@@ -1,7 +1,7 @@
 {
     "id": "java",
     "name": "Java",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "description": "Java: highlighting, folding, indentation and structure through tree-sitter, and Eclipse JDT LS for diagnostics, completion and navigation.",
     "languages": [
         {
@@ -178,7 +178,30 @@
                     }
                 }
             },
-            "install": "Or set lsp.jdtls.path to an Eclipse JDT LS launcher jar (plugins/org.eclipse.equinox.launcher_*.jar). It runs on Java 21 or newer."
+            "install": "Or set lsp.jdtls.path to an Eclipse JDT LS launcher jar (plugins/org.eclipse.equinox.launcher_*.jar). It runs on Java 21 or newer.",
+            "bundles": [
+                "java-debug"
+            ]
+        }
+    ],
+    "debugAdapters": [
+        {
+            "id": "java-debug",
+            "name": "java-debug",
+            "languages": [
+                "java"
+            ],
+            "download": {
+                "version": "0.53.2",
+                "program": "extension/server/com.microsoft.java.debug.plugin-0.53.2.jar",
+                "files": {
+                    "any": {
+                        "url": "https://open-vsx.org/api/vscjava/vscode-java-debug/0.60.0/file/vscjava.vscode-java-debug-0.60.0.vsix",
+                        "sha256": "f09ebe358a7b08b3c17b21b8d8207b0649acad120eb6f1604dc4f15379f59d66",
+                        "size": 3461057
+                    }
+                }
+            }
         }
     ]
 }

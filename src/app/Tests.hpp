@@ -47,11 +47,18 @@ public:
     bool run(const std::vector<std::string>& names = {});
     /** Runs the tests that failed last time */
     bool rerunFailed();
+    /** The names of the tests that failed last time */
+    std::vector<std::string> failed() const;
     void stop();
     /** A build finished: runs the tests that waited for it */
     void buildFinished(bool ok);
     /** The project closed or changed */
     void reset();
+    /**
+     * Results that came another way (a Gradle or Maven test run's JUnit reports): they replace the list, as a run
+     * that just ended
+     */
+    void setResults(std::vector<Item> items);
 
     const std::vector<Item>& items() const { return items_; }
     const Item* find(const std::string& name) const;

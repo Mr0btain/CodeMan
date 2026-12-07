@@ -1,6 +1,7 @@
 #include "TempDir.hpp"
 #include "core/Process.hpp"
 #include "core/Processes.hpp"
+#include "core/Socket.hpp"
 #include "dap/DapClient.hpp"
 #include "dap/Debugger.hpp"
 
@@ -743,3 +744,78 @@ TEST_CASE("a debug session with CodeLLDB")
     inbox.wait("<disconnect");
     client.reset();
 }
+
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <thread>
+
+TEST_CASE("a debug adapter on a port")
+{
+    // A one-connection adapter: answers initialize, sends an event, then hangs up when told to disconnect
+    const int listener = ::socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(listener >= 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    REQUIRE(::bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof address) == 0);
+    socklen_t length = sizeof address;
+    ::getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+    ::listen(listener, 1);
+    const int port = ntohs(address.sin_port);
+    std::thread adapter([listener] {
+        const int s = ::accept(listener, nullptr, nullptr);
+        std::string data;
+        char buffer[4096];
+        auto reply = [&](const std::string& body) {
+            const std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+            ::send(s, frame.data(), frame.size(), 0);
+        };
+        for (;;) {
+            const ssize_t got = ::recv(s, buffer, sizeof buffer, 0);
+            if (got <= 0)
+                break;
+            data.append(buffer, std::size_t(got));
+            if (data.find("\"initialize\"") != std::string::npos && data.find("answered") == std::string::npos) {
+                reply(R"({"seq":1,"type":"response","request_seq":1,"success":true,"command":"initialize","body":{"supportsConfigurationDoneRequest":true}})");
+                reply(R"({"seq":2,"type":"event","event":"initialized"})");
+                data += "answered";
+            }
+            if (data.find("\"disconnect\"") != std::string::npos)
+                break;
+        }
+        ::close(s);
+    });
+    std::atomic<bool> initialized{false};
+    std::atomic<bool> exited{false};
+    cm::DapClient::Options options;
+    options.port = port;
+    options.onEvent = [&](const std::string& event, const nlohmann::json&) {
+        if (event == "initialized")
+            initialized = true;
+    };
+    options.onExit = [&](bool) { exited = true; };
+    auto client = cm::DapClient::start(options);
+    REQUIRE(client);
+    std::atomic<bool> answered{false};
+    client->request("initialize", cm::DapClient::initializeArguments("java"),
+                    [&](const nlohmann::json& body) { answered = body.value("supportsConfigurationDoneRequest", false); });
+    for (int i = 0; i < 200 && !(answered && initialized); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(answered);
+    CHECK(initialized);
+    client->request("disconnect", nlohmann::json::object());
+    for (int i = 0; i < 200 && !exited; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(exited);
+    adapter.join();
+    ::close(listener);
+    // Nothing listening: no connection
+    CHECK(!cm::TcpConnection::connectLocal(port, 100));
+}
+#endif

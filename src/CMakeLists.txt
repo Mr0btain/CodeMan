@@ -8,6 +8,7 @@ add_library(codeman-core STATIC
     core/Sha256.cpp
     core/Zip.cpp
     core/Settings.cpp
+    core/Socket.cpp
     core/TextBuffer.cpp
     core/TextFile.cpp
     editor/EditModel.cpp
@@ -31,6 +32,7 @@ add_library(codeman-core STATIC
     project/GitIgnore.cpp
     project/Jdks.cpp
     project/JavaProject.cpp
+    project/JUnit.cpp
     project/Session.cpp
     syntax/Syntax.cpp
     syntax/SymbolIndex.cpp
@@ -46,6 +48,9 @@ target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_
                                    PRIVATE cm_grammar_cpp cm_grammar_cmake cm_grammar_java cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
 if(UNIX AND NOT APPLE)
     target_link_libraries(codeman-core PRIVATE util) # forkpty
+endif()
+if(WIN32)
+    target_link_libraries(codeman-core PRIVATE ws2_32) # debug adapters on a port
 endif()
 # The first-party packs (extensions/), built in
 cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")

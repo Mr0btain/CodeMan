@@ -30,6 +30,14 @@ struct RunConfiguration {
     bool buildFirst = true;
     /** Made from a target, and dropped when it goes; editing it makes it the user's */
     bool generated = true;
+    /**
+     * A Java program instead of a CMake target: its main class ("demo.App") and the JDT LS project it's in. It runs on
+     * the classpath JDT LS works out, after JDT LS has compiled it
+     */
+    std::string mainClass;
+    std::string javaProject;
+
+    bool java() const { return !mainClass.empty(); }
 
     bool operator==(const RunConfiguration&) const = default;
     nlohmann::json toJson() const;
@@ -47,6 +55,19 @@ std::vector<std::pair<std::string, std::string>> parseEnvironment(std::string_vi
  * in target order; generated ones whose target is gone are dropped. The user's own are kept
  */
 void syncRunConfigurations(std::vector<RunConfiguration>& configs, const CMakeModel& model);
+
+/** A class with a main method, as JDT LS (java-debug) lists them */
+struct JavaMainClass {
+    std::string mainClass;
+    std::string projectName;
+    std::filesystem::path file;
+};
+
+/**
+ * Brings [configs] up to date with the Java main classes: a generated configuration for each that has none (named
+ * by its simple name, "App"), and generated ones whose class is gone dropped. The user's own are kept
+ */
+void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains);
 
 /** The folder [config] runs in: its working folder, or [executable]'s */
 std::filesystem::path runWorkingDir(const RunConfiguration& config, const std::filesystem::path& projectRoot,

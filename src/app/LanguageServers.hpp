@@ -141,8 +141,10 @@ private:
         int crashes = 0;
         // Bumped on each start: handlers from an earlier process check it
         int generation = 0;
-        // lsp.<id>.path, .java and .args when it last started
+        // lsp.<id>.path, .java, .args and .bundles when it last started
         std::string launchSettings;
+        // Plugins it was started with
+        std::size_t bundles = 0;
     };
 
     Server* serverFor(const EditorTab& tab, bool create);

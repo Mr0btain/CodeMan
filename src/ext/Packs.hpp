@@ -86,6 +86,11 @@ struct LanguageServerDef {
      * server must not do in a folder from someone else (JDT LS importing a Gradle build runs its scripts)
      */
     nlohmann::json untrustedSettings;
+    /**
+     * Plugins the server loads (JDT LS's "bundles"): ids of the pack's debug adapters whose downloads are jars. The
+     * installed ones go in initializationOptions.bundles; downloading the server downloads them too
+     */
+    std::vector<std::string> bundles;
     /** [vars] that differ while the project isn't trusted (JDT LS's syntax-only configuration) */
     std::map<std::string, std::string> untrustedVars;
     /** Arguments put right after the program while the project isn't trusted ("-Dsyntaxserver=true") */

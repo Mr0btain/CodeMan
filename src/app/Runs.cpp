@@ -88,7 +88,7 @@ bool Runs::run(const std::string& name)
                                        : "Choose a run configuration first");
         return false;
     }
-    if (cmake_.state() == CMakeProjects::State::Untrusted) {
+    if (!config->java() && cmake_.state() == CMakeProjects::State::Untrusted) {
         if (onMessage)
             onMessage("Running runs this project's code. " + cmake_.trustHint());
         return false;
@@ -102,6 +102,10 @@ bool Runs::run(const std::string& name)
     parser_.reset();
     if (onStart)
         onStart();
+    if (config->java()) {
+        launchJava(*config);
+        return true;
+    }
     if (config->buildFirst) {
         if (!builds_.build(config->target, BuildAction::Build)) {
             state_ = State::Failed;
@@ -119,7 +123,7 @@ bool Runs::run(const std::string& name)
 
 void Runs::buildFinished(bool ok)
 {
-    if (state_ != State::Building)
+    if (state_ != State::Building || preparingJava_)
         return;
     if (!ok) {
         line("The build failed, so " + current_ + " didn't run. Its errors are in the Build window.", false);
@@ -150,12 +154,71 @@ void Runs::launch()
     std::vector<std::string> command = {executable.string()};
     for (std::string& arg : splitArguments(config->arguments))
         command.push_back(std::move(arg));
+    startCommand(command, dir, environment(*config));
+}
+
+void Runs::startCommand(const std::vector<std::string>& command, const fs::path& dir,
+                        const std::vector<std::pair<std::string, std::string>>& environment)
+{
     parser_ = std::make_unique<BuildOutputParser>(dir);
     line(showCommand(command), false);
     started_ = std::chrono::steady_clock::now();
-    if (!runner_->start(command, dir, environment(*config)))
-        return fail("It didn't start. Is " + dir.string() + " a folder?");
+    if (!runner_->start(command, dir, environment)) {
+        line("It didn't start. Is " + dir.string() + " a folder?", false);
+        ++runs_;
+        state_ = State::Failed;
+        changed();
+        return;
+    }
     state_ = State::Running;
+    changed();
+}
+
+void Runs::launchJava(const RunConfiguration& config)
+{
+    if (!prepareJava) {
+        line("Java programs run through JDT LS, which isn't set up.", false);
+        ++runs_;
+        state_ = State::Failed;
+        changed();
+        return;
+    }
+    line("Compiling " + config.mainClass + " with JDT LS…", false);
+    state_ = State::Building;
+    preparingJava_ = true;
+    changed();
+    const int generation = ++javaGeneration_;
+    const std::string name = config.name;
+    prepareJava(config, [this, generation, name](std::vector<std::string> command, std::string why) {
+        if (generation != javaGeneration_ || state_ != State::Building)
+            return;
+        preparingJava_ = false;
+        const RunConfiguration* config = find(name);
+        if (!why.empty() || !config) {
+            line(why.empty() ? "There's no configuration " + name + " any more." : why, false);
+            ++runs_;
+            state_ = State::Failed;
+            changed();
+            return;
+        }
+        for (std::string& arg : splitArguments(config->arguments))
+            command.push_back(std::move(arg));
+        // In its working folder, or the project's
+        fs::path dir = config->workingDir.empty() ? cmake_.root() : fs::path(config->workingDir);
+        if (dir.is_relative())
+            dir = cmake_.root() / dir;
+        startCommand(command, dir.lexically_normal(), parseEnvironment(config->environment));
+    });
+}
+
+void Runs::setJavaMains(const std::vector<JavaMainClass>& mains)
+{
+    const std::vector<RunConfiguration> before = configs_;
+    syncJavaConfigurations(configs_, mains);
+    if (configs_ == before)
+        return;
+    if (selected_.empty() && !configs_.empty())
+        selected_ = configs_.front().name;
     changed();
 }
 
@@ -238,7 +301,11 @@ bool Runs::input(const std::string& text)
 
 void Runs::stop()
 {
-    if (state_ == State::Building) {
+    if (state_ == State::Building && preparingJava_) {
+        ++javaGeneration_;
+        preparingJava_ = false;
+        line("Stopped.", false);
+    } else if (state_ == State::Building) {
         builds_.stop();
         line("Stopped.", false);
     } else if (state_ == State::Running) {
@@ -256,6 +323,8 @@ void Runs::stop()
 void Runs::reset()
 {
     runner_->stop();
+    ++javaGeneration_;
+    preparingJava_ = false;
     state_ = State::Idle;
     configs_.clear();
     selected_.clear();

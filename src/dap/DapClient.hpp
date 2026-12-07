@@ -24,6 +24,7 @@
 namespace cm {
 
 class Process;
+class TcpConnection;
 
 class DapClient {
 public:
@@ -34,7 +35,10 @@ public:
     using ErrorHandler = std::function<void(const std::string& message)>;
 
     struct Options {
+        /** The adapter to start; or, with [port], none: it's already listening there */
         std::vector<std::string> command;
+        /** A port on this machine where an adapter listens (java-debug in JDT LS); 0: start [command] */
+        int port = 0;
         std::string workingDir;
         std::vector<std::pair<std::string, std::string>> environment;
         /** An event: its name and body */
@@ -48,7 +52,10 @@ public:
         std::function<void(bool expected)> onExit;
     };
 
-    /** Starts the adapter; null if it couldn't start. Nothing is sent: initialize is the caller's first request */
+    /**
+     * Starts the adapter, or connects to it on [Options::port]; null if it couldn't. Nothing is sent: initialize is the
+     * caller's first request
+     */
     static std::unique_ptr<DapClient> start(Options options);
     ~DapClient();
 
@@ -76,6 +83,7 @@ private:
 
     Options options_;
     std::unique_ptr<Process> process_;
+    std::unique_ptr<TcpConnection> socket_;
     std::thread reader_;
     std::mutex writeMutex_;
     mutable std::mutex pendingMutex_;

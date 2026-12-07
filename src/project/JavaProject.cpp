@@ -421,11 +421,14 @@ std::vector<std::string> javaBuildCommand(const JavaBuild& build, const std::str
     std::vector<std::string> command = {program};
     if (build.kind == JavaBuildKind::Gradle) {
         command.push_back("--console=plain");
+        bool option = false;
         for (const std::string& goal : goals) {
-            if (module.empty() || goal.find(':') != std::string::npos)
+            // Options and their values ("--tests" "a.B") stay as they are; tasks go in the module
+            if (module.empty() || goal.find(':') != std::string::npos || (!goal.empty() && goal[0] == '-') || option)
                 command.push_back(goal);
             else
                 command.push_back(":" + module + ":" + goal);
+            option = goal == "--tests";
         }
     } else {
         // Batch mode: no prompts, no colors; no download progress

@@ -115,8 +115,9 @@ namespace {
 /** The pack's downloadable adapter: CodeLLDB */
 const DebugAdapterDef* downloadableAdapter()
 {
+    // C and C++'s: the java pack's java-debug is a JDT LS plugin, not an adapter that runs on its own
     for (const DebugAdapterDef* def : packRegistry().debugAdapters())
-        if (def->download)
+        if (def->download && std::find(def->languages.begin(), def->languages.end(), "cpp") != def->languages.end())
             return def;
     return nullptr;
 }
@@ -265,6 +266,43 @@ void Debugs::buildFinished(bool ok)
     launch();
 }
 
+bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRoot, int port, Json launch)
+{
+    if (busy())
+        stop();
+    adapter_ = DebugAdapter{DebugAdapter::Kind::Java, "java", {}, port};
+    config_ = config;
+    current_ = config.name;
+    root_ = projectRoot;
+    console_.clear();
+    partial_.clear();
+    exitCode_ = 0;
+    haveExitCode_ = false;
+    attached_ = false;
+    attaching_ = false;
+    if (onStart)
+        onStart();
+    const std::string shown = "java " + launch.value("mainClass", std::string());
+    const bool started = startAdapter(projectRoot, [this, launch, shown] {
+        line("$ " + shown, "note");
+        client_->request("launch", launch,
+                         then([this](const Json&) {
+                             if (state_ == State::Starting) {
+                                 state_ = State::Running;
+                                 changed();
+                             }
+                         }),
+                         orElse([this](const std::string& why) { ended("java-debug couldn't start the program: " + why); }));
+    });
+    if (!started) {
+        line("Couldn't connect to java-debug on port " + std::to_string(port), "error");
+        ++sessions_;
+        state_ = State::Failed;
+        changed();
+    }
+    return started;
+}
+
 bool Debugs::startAdapter(const fs::path& dir, std::function<void()> next)
 {
     ++generation_;
@@ -288,10 +326,11 @@ bool Debugs::startAdapter(const fs::path& dir, std::function<void()> next)
     std::string shown = "$";
     for (const std::string& arg : adapter_.command)
         shown += " " + arg;
-    line(shown, "note");
+    line(adapter_.port ? "java-debug, on port " + std::to_string(adapter_.port) : shown, "note");
     // The handlers run on the reader thread: they post, and drop what an earlier session sends
     DapClient::Options options;
     options.command = adapter_.command;
+    options.port = adapter_.port;
     options.workingDir = dir.string();
     const int generation = generation_;
     const std::weak_ptr<char> alive = alive_;

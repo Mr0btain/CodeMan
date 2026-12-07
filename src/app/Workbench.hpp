@@ -167,6 +167,16 @@ public:
     /** Runs Gradle tasks or Maven phases in the Build window, in the module the window shows; false if it can't */
     bool runJavaGoals(const std::vector<std::string>& goals);
     bool gradleTasksLoading() const { return tasksLoading_; }
+    /** Runs JUnit tests through Gradle or Maven: all, or [names] ("GreeterTest.greets()") */
+    void runJavaTests(const std::vector<std::string>& names);
+    /** Asks JDT LS (java-debug) for the project's main classes again, for run configurations */
+    void refreshJavaMains();
+    /**
+     * Runs a java-debug command in JDT LS (workspace/executeCommand); [done] on the UI thread with its result, or why
+     * it failed
+     */
+    void javaCommand(const std::string& command, nlohmann::json arguments,
+                     std::function<void(const nlohmann::json& result, const std::string& why)> done);
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -425,6 +435,21 @@ private:
     std::vector<std::pair<std::string, std::string>> javaBuildEnvironment() const;
     void renderJavaBuild();
     void loadGradleTasks();
+    // JDT LS's state when last looked at: a finished import asks for the main classes again
+    bool jdtlsReady_ = false;
+    bool jdtlsBusy_ = false;
+    /** A Java configuration's launch: compiled, then its classpath and java (and, to debug, a java-debug port) */
+    struct JavaLaunch {
+        std::string java;
+        std::vector<std::string> classPaths, modulePaths;
+    };
+    void prepareJavaLaunch(const RunConfiguration& config, std::function<void(JavaLaunch, std::string why)> done);
+    void startJavaDebug(const RunConfiguration& config);
+    /** A Gradle or Maven test run waits to be read: the reports written since it started */
+    bool javaTestsPending_ = false;
+    std::filesystem::file_time_type javaTestsSince_{};
+    /** Reads the JUnit reports the last run wrote into the Tests window */
+    void readJavaTestResults();
     std::filesystem::path projectJdk_;
     // The project's symbols, found on a thread of their own after each scan
     SymbolIndex symbols_;

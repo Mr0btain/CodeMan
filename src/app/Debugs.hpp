@@ -121,6 +121,11 @@ public:
     bool attached() const { return attached_; }
     /** A build finished: starts the session that waited for it */
     void buildFinished(bool ok);
+    /**
+     * Debugs a Java configuration through java-debug, listening on [port] in JDT LS, with [launch] as the launch
+     * request's arguments (the main class, its classpath, java): the workbench gets those from JDT LS
+     */
+    bool debugJava(const RunConfiguration& config, const std::filesystem::path& projectRoot, int port, nlohmann::json launch);
 
     void resume();
     void pause();

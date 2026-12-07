@@ -1,6 +1,7 @@
 #include "DapClient.hpp"
 
 #include "core/Process.hpp"
+#include "core/Socket.hpp"
 
 #include <cstdio>
 
@@ -8,14 +9,19 @@ namespace cm {
 
 std::unique_ptr<DapClient> DapClient::start(Options options)
 {
-    auto process = Process::start(options.command, ProcessOptions{.workingDir = options.workingDir,
-                                                                  .tree = true,
-                                                                  .environment = options.environment});
-    if (!process)
-        return nullptr;
     std::unique_ptr<DapClient> client(new DapClient());
+    if (options.port > 0) {
+        client->socket_ = TcpConnection::connectLocal(options.port);
+        if (!client->socket_)
+            return nullptr;
+    } else {
+        client->process_ = Process::start(options.command, ProcessOptions{.workingDir = options.workingDir,
+                                                                          .tree = true,
+                                                                          .environment = options.environment});
+        if (!client->process_)
+            return nullptr;
+    }
     client->options_ = std::move(options);
-    client->process_ = std::move(process);
     client->reader_ = std::thread([c = client.get()] { c->readLoop(); });
     return client;
 }
@@ -49,7 +55,9 @@ void DapClient::send(Json message)
     const std::string body = message.dump(-1, ' ', false, Json::error_handler_t::replace);
     const std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
     std::lock_guard lock(writeMutex_);
-    if (process_)
+    if (socket_)
+        socket_->write(frame);
+    else if (process_)
         process_->write(frame);
 }
 
@@ -81,9 +89,12 @@ std::size_t DapClient::pendingRequests() const
 
 void DapClient::stop()
 {
-    if (stopping_.exchange(true) || !process_)
+    if (stopping_.exchange(true))
         return;
-    process_->terminate();
+    if (socket_)
+        socket_->close();
+    else if (process_)
+        process_->terminate();
 }
 
 void DapClient::readLoop()
@@ -91,7 +102,7 @@ void DapClient::readLoop()
     std::string data;
     char chunk[16384];
     for (;;) {
-        const std::size_t got = process_->read(chunk, sizeof chunk);
+        const std::size_t got = socket_ ? socket_->read(chunk, sizeof chunk) : process_->read(chunk, sizeof chunk);
         if (got == 0)
             break;
         data.append(chunk, got);
@@ -123,7 +134,8 @@ void DapClient::readLoop()
             }
         }
     }
-    process_->wait();
+    if (process_)
+        process_->wait();
     // The adapter is gone: whatever was waiting won't be answered
     std::map<int, Pending> orphans;
     {

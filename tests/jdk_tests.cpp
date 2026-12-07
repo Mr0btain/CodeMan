@@ -1,5 +1,6 @@
 #include "TempDir.hpp"
 
+#include "project/JUnit.hpp"
 #include "project/JavaProject.hpp"
 #include "project/Jdks.hpp"
 
@@ -245,4 +246,56 @@ TEST_CASE("detecting a build, and its commands")
     TempDir other;
     write(other.path / ".classpath", "<classpath/>");
     CHECK(isJavaBuildProject(other.path));
+}
+
+TEST_CASE("JUnit's XML reports")
+{
+    const std::string gradle = R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="demo.GreeterTest" tests="3" skipped="1" failures="1" errors="0" time="0.05">
+  <properties/>
+  <testcase name="greetsOne()" classname="demo.GreeterTest" time="0.012"/>
+  <testcase name="greetsTwo()" classname="demo.GreeterTest" time="0.02">
+    <failure message="expected: &lt;Hello, A, B&gt; but was: &lt;Hello, A&gt;" type="org.opentest4j.AssertionFailedError">org.opentest4j.AssertionFailedError: expected: &lt;Hello, A, B&gt;
+	at demo.GreeterTest.greetsTwo(GreeterTest.java:14)
+</failure>
+  </testcase>
+  <testcase name="later()" classname="demo.GreeterTest" time="0.0">
+    <skipped/>
+  </testcase>
+  <system-out><![CDATA[printed <out>
+]]></system-out>
+</testsuite>)xml";
+    const auto cases = parseJUnitXml(gradle);
+    REQUIRE(cases.size() == 3);
+    CHECK(cases[0].className == "demo.GreeterTest");
+    CHECK(cases[0].name == "greetsOne()");
+    CHECK(cases[0].status == JUnitCase::Status::Passed);
+    CHECK(cases[0].seconds == doctest::Approx(0.012));
+    CHECK(cases[1].status == JUnitCase::Status::Failed);
+    CHECK(cases[1].message == "expected: <Hello, A, B> but was: <Hello, A>");
+    CHECK(cases[1].output.find("GreeterTest.java:14") != std::string::npos);
+    CHECK(cases[2].status == JUnitCase::Status::Skipped);
+    CHECK(javaTestFilter(cases[1], false) == "demo.GreeterTest.greetsTwo");
+    CHECK(javaTestFilter(cases[1], true) == "demo.GreeterTest#greetsTwo");
+
+    // Surefire: an error, and a case's own output
+    const auto surefire = parseJUnitXml(R"xml(<testsuite name="a.B"><testcase name="c" classname="a.B" time="1.5"><error message="boom" type="java.lang.IllegalStateException"><![CDATA[java.lang.IllegalStateException: boom]]></error><system-out>line &amp; more</system-out></testcase><testcases/></testsuite>)xml");
+    REQUIRE(surefire.size() == 1);
+    CHECK(surefire[0].status == JUnitCase::Status::Failed);
+    CHECK(surefire[0].message == "boom");
+    CHECK(surefire[0].output == "java.lang.IllegalStateException: boom\nline & more");
+    CHECK(parseJUnitXml("<testsuite/>").empty());
+    CHECK(parseJUnitXml("not xml at all").empty());
+
+    // Where they're found: build/test-results and target/surefire-reports, in modules too
+    TempDir dir;
+    const fs::path root = dir.path;
+    write(root / "build/test-results/test/TEST-a.A.xml", "<testsuite/>");
+    write(root / "app/build/test-results/test/TEST-b.B.xml", "<testsuite/>");
+    write(root / "core/target/surefire-reports/TEST-c.C.xml", "<testsuite/>");
+    write(root / "core/target/surefire-reports/c.C.txt", "not a report");
+    write(root / "src/build/test-results/TEST-not.xml", "<testsuite/>");
+    const auto reports = findJUnitReports(root);
+    REQUIRE(reports.size() == 3);
+    CHECK(reports[0].filename() == "TEST-b.B.xml");
 }

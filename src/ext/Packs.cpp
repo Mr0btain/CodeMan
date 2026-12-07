@@ -355,6 +355,7 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         readVars("vars", def.vars);
         readVars("untrustedVars", def.untrustedVars);
         def.untrustedArgs = stringList(entry.value("untrustedArgs", Json::array()));
+        def.bundles = stringList(entry.value("bundles", Json::array()));
         def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });

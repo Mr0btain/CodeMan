@@ -83,8 +83,21 @@ public:
     /** The program ended by itself (not stopped) */
     std::function<void(int exitCode)> onExited;
 
+    /** The Java main classes changed: configurations for new ones, and generated ones for gone ones dropped */
+    void setJavaMains(const std::vector<JavaMainClass>& mains);
+    /** What a prepared Java program runs: its command (java, classpath, class, arguments), or why it can't */
+    using JavaPrepared = std::function<void(std::vector<std::string> command, std::string why)>;
+    /**
+     * Gets a Java configuration ready: compiled, with its classpath and java worked out (by JDT LS), then [done] on the
+     * UI thread. Set by the workbench
+     */
+    std::function<void(const RunConfiguration& config, JavaPrepared done)> prepareJava;
+
 private:
     void launch();
+    void launchJava(const RunConfiguration& config);
+    void startCommand(const std::vector<std::string>& command, const std::filesystem::path& dir,
+                      const std::vector<std::pair<std::string, std::string>>& environment);
     void line(const std::string& text, bool parse = true);
     void finish(int exitCode);
     void changed();
@@ -104,6 +117,9 @@ private:
     std::string output_;
     std::vector<BuildProblem> problems_;
     std::chrono::steady_clock::time_point started_;
+    // A Java configuration being got ready; bumped to drop an answer that's no longer wanted
+    bool preparingJava_ = false;
+    int javaGeneration_ = 0;
 };
 
 } // namespace cm

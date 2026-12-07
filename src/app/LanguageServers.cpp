@@ -76,7 +76,8 @@ void LanguageServers::start(Server& server)
     server.progress.clear();
     ++server.generation;
     server.launchSettings = settings_.userValue("lsp." + def.id + ".path").dump() + settings_.userValue("lsp." + def.id + ".java").dump() +
-                            settings_.userValue("lsp." + def.id + ".args").dump();
+                            settings_.userValue("lsp." + def.id + ".args").dump() + settings_.userValue("lsp." + def.id + ".bundles").dump();
+    server.bundles = 0;
     // The program and its arguments come from the user's settings only, not the project's (see Settings::userValue)
     const std::string program = findServerProgram(def, settings_.getFromUser("lsp." + def.id + ".path", std::string()));
     if (program.empty()) {
@@ -171,6 +172,19 @@ void LanguageServers::start(Server& server)
     // A server that takes its settings at start (JDT LS) gets the same ones
     if (initialization.is_object() && initialization.contains("settings"))
         initialization["settings"] = settings;
+    // Its plugins: the pack's that are installed, and the user's own (lsp.<id>.bundles); none while untrusted, as the
+    // syntax server has no use for them
+    if (!def.bundles.empty() && trusted_ && initialization.is_object()) {
+        nlohmann::json bundles = nlohmann::json::array();
+        for (const std::string& bundle : def.bundles)
+            if (const DebugAdapterDef* adapter = packRegistry().debugAdapter(bundle))
+                if (const std::string jar = installedProgram(adapter->id, adapter->download); !jar.empty())
+                    bundles.push_back(jar);
+        for (const std::string& jar : settings_.getFromUser("lsp." + def.id + ".bundles", std::vector<std::string>()))
+            bundles.push_back(jar);
+        initialization["bundles"] = bundles;
+        server.bundles = bundles.size();
+    }
     resolve(settings);
     resolve(initialization);
     options.initializationOptions = initialization;
@@ -405,7 +419,7 @@ void LanguageServers::settingsChanged()
     std::vector<std::string> again;
     for (const auto& [id, server] : servers_) {
         const std::string now = settings_.userValue("lsp." + id + ".path").dump() + settings_.userValue("lsp." + id + ".java").dump() +
-                                settings_.userValue("lsp." + id + ".args").dump();
+                                settings_.userValue("lsp." + id + ".args").dump() + settings_.userValue("lsp." + id + ".bundles").dump();
         if (now != server->launchSettings && server->state != State::Downloading)
             again.push_back(id);
     }
@@ -475,7 +489,7 @@ void LanguageServers::download(const std::string& id)
     };
     install.thread = std::thread([this, def, id, post, cancel = install.cancel] {
         int shown = -1;
-        const InstallResult result = installServer(
+        InstallResult result = installServer(
             *def,
             [&](const InstallProgress& p) {
                 const int percent = p.extracting ? 101 : p.total ? int(std::min<std::uint64_t>(100, p.bytes * 100 / p.total)) : 0;
@@ -490,6 +504,22 @@ void LanguageServers::download(const std::string& id)
                 });
             },
             *cancel);
+        // Then its plugins, if they aren't there yet; one that fails leaves the server working without it
+        if (result.ok)
+            for (const std::string& bundle : def->bundles) {
+                const DebugAdapterDef* adapter = packRegistry().debugAdapter(bundle);
+                if (!adapter || !adapter->download || !installedProgram(adapter->id, adapter->download).empty())
+                    continue;
+                post([this, id, name = adapter->name] {
+                    if (auto it = installs_.find(id); it != installs_.end()) {
+                        it->second.progress = "Downloading " + name;
+                        status();
+                    }
+                });
+                const InstallResult plugin = installDownload(adapter->name, adapter->id, adapter->download, [](const InstallProgress&) {}, *cancel);
+                if (!plugin.ok && !*cancel)
+                    result.error = "its plugin " + adapter->name + " couldn't be downloaded: " + plugin.error;
+            }
         post([this, id, result] { finishInstall(id, result.ok, result.program, result.error); });
     });
 }

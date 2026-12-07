@@ -2458,6 +2458,68 @@ public:
                     return bench_.editors().active() && bench_.editors().active()->path.filename() == "Greeter.java";
                 }, 20000);
                 check("Go to Declaration goes to the class in its own file", went);
+
+                // Phase 7, part 4: running and debugging, through java-debug (CODEMAN_TEST_JAVA_DEBUG: its plugin jar)
+                const char* javaDebug = std::getenv("CODEMAN_TEST_JAVA_DEBUG");
+                std::string debugJar = javaDebug ? javaDebug : "";
+                if (const cm::DebugAdapterDef* plugin = cm::packRegistry().debugAdapter("java-debug"); debugJar.empty() && plugin && plugin->download) {
+                    const fs::path installed = userDataDir() / "servers" / "java-debug" / plugin->download->version / plugin->download->program;
+                    if (fs::is_regular_file(installed))
+                        debugJar = installed.string();
+                }
+                if (debugJar.empty()) {
+                    std::printf("[skip] java-debug isn't here, so running and debugging Java didn't run\n");
+                } else {
+                    // No compile errors, so it can run
+                    writeFile(broken, "package demo;\n\nclass Broken {\n}\n");
+                    bench_.editors().reload(*bench_.editors().find(broken));
+                    bench_.settings().set("lsp.jdtls.bundles", nlohmann::json::array({debugJar}));
+                    cm::Runs& runs = bench_.runs();
+                    const bool found = waitFor([&] {
+                        const cm::RunConfiguration* c = runs.find("Greeter");
+                        return c && c->mainClass == "demo.Greeter";
+                    }, 180000);
+                    check("JDT LS with java-debug finds the main class, and it's a run configuration", found);
+                    if (found) {
+                        std::vector<cm::RunConfiguration> configs = runs.configurations();
+                        for (cm::RunConfiguration& c : configs)
+                            if (c.name == "Greeter")
+                                c.arguments = "World Moon";
+                        runs.setConfigurations(configs);
+                        runs.select("Greeter");
+                        const int before = runs.runs();
+                        bench_.commands().run("run.run");
+                        const bool ran = waitFor([&] { return runs.runs() > before; }, 120000);
+                        check("Run compiles it in JDT LS and runs it on its classpath",
+                              ran && runs.exitCode() == 0 && runs.output().find("Hello, World, Moon") != std::string::npos);
+                        if (runs.output().find("Hello, World, Moon") == std::string::npos)
+                            std::printf("       %s\n", runs.output().c_str());
+
+                        // Debug: stop in toString, then go on to the end
+                        cm::Debugs& debugs = bench_.debugs();
+                        cm::EditorTab* greeter = bench_.editors().open(fs::canonical(javaFile));
+                        greeter->editor->setCaret(greeter->editor->buffer().lineStart(15));
+                        bench_.commands().run("debug.toggleBreakpoint");
+                        bench_.commands().run("debug.debug");
+                        const bool stopped = waitFor([&] { return debugs.paused() && debugs.frame() >= 0 && !debugs.rows().empty(); }, 120000);
+                        const auto [file, line] = debugs.location();
+                        check("Debug stops at a breakpoint in Java, with the frame's variables",
+                              stopped && file == fs::canonical(javaFile) && line == 16 && !debugs.frames().empty() &&
+                                  debugs.frames()[0].name.find("toString") != std::string::npos);
+                        if (!stopped)
+                            std::printf("       state %d\n%s\n", int(debugs.state()), debugs.console().c_str());
+                        frames(3);
+                        snap("java-debug.png");
+                        const int sessions = debugs.sessions();
+                        bench_.commands().run("debug.resume");
+                        waitFor([&] { return debugs.sessions() > sessions; }, 30000);
+                        check("Resume runs the Java program to its end, its output in the console",
+                              debugs.state() == cm::Debugs::State::Exited && debugs.console().find("Hello, World, Moon") != std::string::npos);
+                        greeter->editor->setCaret(greeter->editor->buffer().lineStart(15));
+                        bench_.commands().run("debug.toggleBreakpoint");
+                    }
+                    bench_.settings().set("lsp.jdtls.bundles", nlohmann::json::array());
+                }
                 bench_.settings().set("lsp.jdtls.path", "");
             }
             bench_.editors().closeAll();
@@ -2471,6 +2533,16 @@ public:
                 writeFile(project_ / "gradlew",
                           "#!/bin/sh\n"
                           "case \"$*\" in\n"
+                          "*test*) echo \"args: $*\"; mkdir -p build/test-results/test\n"
+                          "   cat > build/test-results/test/TEST-demo.GreeterTest.xml <<'XML'\n"
+                          "<testsuite name=\"demo.GreeterTest\" tests=\"2\">\n"
+                          "<testcase name=\"greetsOne()\" classname=\"demo.GreeterTest\" time=\"0.01\"/>\n"
+                          "<testcase name=\"greetsTwo()\" classname=\"demo.GreeterTest\" time=\"0.02\">"
+                          "<failure message=\"expected: &lt;2&gt; but was: &lt;1&gt;\">AssertionFailedError\n"
+                          "\tat demo.GreeterTest.greetsTwo(GreeterTest.java:9)</failure></testcase>\n"
+                          "</testsuite>\n"
+                          "XML\n"
+                          "   echo '2 tests completed, 1 failed'; exit 1 ;;\n"
                           "*tasks*) printf '%s\\n' '> Task :tasks' '' 'Build tasks' '-----------' "
                           "'build - Assembles and tests this project.' 'clean - Deletes the build directory.' "
                           "'app:compileJava - Compiles main Java source.' 'app:test - Runs the test suite.' '' "
@@ -2515,6 +2587,25 @@ public:
                 waitFor([&] { return bench_.builds().runs() > runs1; }, 10000);
                 check("A task run in a module is that module's", bench_.builds().output().find("args: --console=plain :app:test") != std::string::npos);
                 tools.spec("javabuild")->setView("Gradle");
+                // Phase 7, part 4: JUnit through the build, its reports in the Tests window
+                const int runs3 = bench_.builds().runs();
+                bench_.runJavaTests({});
+                const bool tested = waitFor([&] { return bench_.builds().runs() > runs3 && !bench_.tests().items().empty(); }, 10000);
+                const auto& results = bench_.tests().items();
+                check("Run All Tests in a Gradle project runs its tests and reads their JUnit reports",
+                      tested && results.size() == 2 && results[0].info.name == "GreeterTest.greetsOne()" &&
+                          results[0].status == cm::TestStatus::Passed && results[1].status == cm::TestStatus::Failed &&
+                          results[1].detail == "expected: <2> but was: <1>" && !results[1].output.empty() &&
+                          tools.visible("tests"));
+                frames(2);
+                snap("junit.png");
+                const int runs4 = bench_.builds().runs();
+                bench_.runJavaTests(bench_.tests().failed());
+                waitFor([&] { return bench_.builds().runs() > runs4; }, 10000);
+                check("Rerun Failed runs the failed test alone",
+                      bench_.builds().output().find("args: --console=plain test --tests demo.GreeterTest.greetsTwo") != std::string::npos);
+                tools.hide("tests");
+                fs::remove_all(project_ / "build");
 
                 // Maven, with a mvnw
                 for (const char* f : {"settings.gradle.kts", "app/build.gradle.kts", "gradlew"})

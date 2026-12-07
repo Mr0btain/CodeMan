@@ -19,6 +19,7 @@
 
 #include "FileIcons.hpp"
 #include "ext/Packs.hpp"
+#include "project/JUnit.hpp"
 #include "project/JavaProject.hpp"
 #include "syntax/Syntax.hpp"
 #include "lsp/Positions.hpp"
@@ -41,6 +42,16 @@ namespace fs = std::filesystem;
 namespace {
 
 /** Commands in each menu, in order; "-" starts a new group (shown as a gap for now) */
+/** What separates the entries of a classpath: ':', or ';' on Windows */
+char pathListSeparator()
+{
+#ifdef _WIN32
+    return ';';
+#else
+    return ':';
+#endif
+}
+
 const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"file", {"file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
               "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "project.trust", "java.chooseJdk", "app.settings",
@@ -150,6 +161,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         vcsChanged();
         if (EditorTab* tab = editors_->find(path))
             servers_->saved(*tab);
+        // A main method added or taken away
+        if (path.extension() == ".java")
+            refreshJavaMains();
         // Saving a settings file applies it
         if (path == settings_.userFile() || (hasProject() && path == root_ / ".codeman" / "settings.json"))
             settings_.reload();
@@ -185,7 +199,20 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     servers_->onMessage = [this](const std::string& text) { message(text); };
     servers_->onDiagnostics = [this](const fs::path& file) { diagnosticsChanged(file); };
-    servers_->onStatus = [this] { serverStatusChanged_ = true; };
+    servers_->onStatus = [this] {
+        serverStatusChanged_ = true;
+        // JDT LS ready, or done importing: its main classes, for run configurations
+        bool ready = false, busy = false;
+        for (const LanguageServers::Status& s : servers_->statuses())
+            if (s.id == "jdtls") {
+                ready = s.state == LanguageServers::State::Ready;
+                busy = !s.progress.empty();
+            }
+        if (ready && (!jdtlsReady_ || (jdtlsBusy_ && !busy)))
+            refreshJavaMains();
+        jdtlsReady_ = ready;
+        jdtlsBusy_ = busy;
+    };
     editors_->onTabOpened = [this](EditorTab& tab) {
         servers_->opened(tab);
         diagnosticsChanged(tab.path);
@@ -273,6 +300,27 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     builds_ = std::make_unique<Builds>(app_, *cmake_);
     buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
     runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
+    runs_->prepareJava = [this](const RunConfiguration& config, Runs::JavaPrepared done) {
+        prepareJavaLaunch(config, [done, mainClass = config.mainClass](JavaLaunch launch, std::string why) {
+            if (!why.empty())
+                return done({}, why);
+            std::vector<std::string> command = {launch.java};
+            if (!launch.modulePaths.empty()) {
+                std::string paths;
+                for (const std::string& p : launch.modulePaths)
+                    paths += (paths.empty() ? "" : std::string(1, pathListSeparator())) + p;
+                command.insert(command.end(), {"--module-path", paths, "--add-modules", "ALL-MODULE-PATH"});
+            }
+            if (!launch.classPaths.empty()) {
+                std::string paths;
+                for (const std::string& p : launch.classPaths)
+                    paths += (paths.empty() ? "" : std::string(1, pathListSeparator())) + p;
+                command.insert(command.end(), {"-cp", paths});
+            }
+            command.push_back(mainClass);
+            done(std::move(command), {});
+        });
+    };
     runView_ = std::make_unique<OutputView>(document_->GetElementById("run"), true);
     tests_ = std::make_unique<Tests>(app_, *cmake_, *builds_);
     testsView_ = std::make_unique<TestsView>(document_->GetElementById("tests"));
@@ -494,6 +542,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         // A build can add tests (gtest_discover_tests lists them then)
         if (ok)
             tests_->discover();
+        // A Gradle or Maven test run: its reports, failed or not (a failed test fails the build), shown over the
+        // Build window
+        if (javaTestsPending_) {
+            javaTestsPending_ = false;
+            readJavaTestResults();
+        }
     };
     buildView_->onOpen = [this](int index) {
         if (index >= 0 && std::size_t(index) < builds_->problems().size())
@@ -819,7 +873,8 @@ void Workbench::addCommands()
     commands_.add({"view.toggleBuild", "Build", "View", [this] { tools_->activate("build"); }, canBuild,
                    "codeman://icons/build.svg"});
     commands_.add({"run.run", "Run", "Run", [this] { startRun(); },
-                   [this] { return hasProject() && cmake_->active() && runs_->selected(); }, "codeman://icons/run.svg"});
+                   [this] { return hasProject() && runs_->selected() && (cmake_->active() || runs_->selected()->java()); },
+                   "codeman://icons/run.svg"});
     commands_.add({"run.stop", "Stop", "Run",
                    [this] {
                        if (debugs_->busy())
@@ -834,7 +889,8 @@ void Workbench::addCommands()
                    [this] { return debugs_->busy() || runs_->busy() || tests_->busy() || builds_->busy(); },
                    "codeman://icons/stop.svg"});
     commands_.add({"debug.debug", "Debug", "Run", [this] { startDebug(); },
-                   [this] { return hasProject() && cmake_->active() && runs_->selected(); }, "codeman://icons/debug.svg"});
+                   [this] { return hasProject() && runs_->selected() && (cmake_->active() || runs_->selected()->java()); },
+                   "codeman://icons/debug.svg"});
     auto paused = [this] { return debugs_->paused(); };
     commands_.add({"debug.resume", "Resume Program", "Run", [this] { debugs_->resume(); }, paused, "codeman://icons/resume.svg"});
     commands_.add({"debug.pause", "Pause Program", "Run", [this] { debugs_->pause(); },
@@ -918,7 +974,9 @@ void Workbench::addCommands()
     commands_.add({"test.rerunFailed", "Rerun Failed Tests", "Run",
                    [this] {
                        saveQuietly();
-                       if (tests_->rerunFailed())
+                       if (!cmake_->active() && javaBuild_.kind != JavaBuildKind::None)
+                           runJavaTests(tests_->failed());
+                       else if (tests_->rerunFailed())
                            tools_->show("tests", false);
                    },
                    [this] { return hasProject() && tests_->count(TestStatus::Failed) > 0; }});
@@ -2723,6 +2781,12 @@ void Workbench::startDebug()
         message("Choose a run configuration to debug first");
         return;
     }
+    if (config->java()) {
+        saveQuietly();
+        debugView_->showPane(DebugView::Pane::Debugger);
+        startJavaDebug(*config);
+        return;
+    }
     if (cmake_->state() == CMakeProjects::State::Untrusted) {
         message("Debugging runs this project's code. " + cmake_->trustHint());
         tools_->show("cmake", false);
@@ -3092,6 +3156,10 @@ void Workbench::startTests(const std::vector<std::string>& names)
     if (!hasProject())
         return;
     saveQuietly();
+    if (!cmake_->active() && javaBuild_.kind != JavaBuildKind::None) {
+        runJavaTests(names);
+        return;
+    }
     if (tests_->run(names))
         tools_->show("tests", false);
     else if (cmake_->state() == CMakeProjects::State::Untrusted)
@@ -3829,6 +3897,202 @@ void Workbench::chooseJdk()
             items.push_back({.section = "JDKs", .text = "No JDKs found", .detail = "Install one, or set JAVA_HOME", .enabled = false});
         return items;
     });
+}
+
+// --- Running and debugging Java, through java-debug in JDT LS ---
+
+void Workbench::javaCommand(const std::string& command, nlohmann::json arguments,
+                            std::function<void(const nlohmann::json&, const std::string&)> done)
+{
+    LspClient* client = servers_->clientById("jdtls");
+    if (!client) {
+        done({}, projectTrusted_ ? "JDT LS isn't running: open a Java file, or download it from the status bar"
+                                 : "Java programs run once JDT LS has the whole project: trust it first (File > Trust Project)");
+        return;
+    }
+    const std::weak_ptr<char> alive = alive_;
+    auto post = [this, alive, done](nlohmann::json result, std::string why) {
+        app_.post([alive, done, result = std::move(result), why = std::move(why)] {
+            if (!alive.expired())
+                done(result, why);
+        });
+    };
+    client->request(
+        "workspace/executeCommand", {{"command", command}, {"arguments", std::move(arguments)}},
+        [post](const nlohmann::json& result) { post(result, {}); },
+        [post, this](const nlohmann::json& error) {
+            std::string why = error.is_object() ? error.value("message", std::string()) : std::string("no answer");
+            // A command no plugin handles: java-debug isn't loaded (or the syntax server is running)
+            if (why.find("No delegateCommandHandler") != std::string::npos || why.find("not supported") != std::string::npos)
+                why = !projectTrusted_ ? "Java programs run once JDT LS has the whole project: trust it first (File > Trust Project)"
+                                       : "java-debug isn't loaded into JDT LS. Download JDT LS again from the status bar (java-debug "
+                                         "comes with it), or set lsp.jdtls.bundles to its jar";
+            post({}, why);
+        });
+}
+
+void Workbench::refreshJavaMains()
+{
+    if (!servers_->clientById("jdtls") || !projectTrusted_)
+        return;
+    javaCommand("vscode.java.resolveMainClass", nlohmann::json::array(), [this](const nlohmann::json& result, const std::string& why) {
+        if (!why.empty() || !result.is_array())
+            return;
+        std::vector<JavaMainClass> mains;
+        for (const nlohmann::json& m : result)
+            if (m.is_object() && m.value("mainClass", std::string()).size() > 0)
+                mains.push_back({m.value("mainClass", std::string()), m.value("projectName", std::string()),
+                                 fs::path(m.value("filePath", std::string()))});
+        runs_->setJavaMains(mains);
+    });
+}
+
+void Workbench::prepareJavaLaunch(const RunConfiguration& config, std::function<void(JavaLaunch, std::string)> done)
+{
+    const std::string mainClass = config.mainClass, project = config.javaProject;
+    // Compile, as JDT LS does as files change; then where the classes are, then which java
+    const nlohmann::json build = {nlohmann::json({{"mainClass", mainClass}, {"projectName", project}, {"isFullBuild", false}}).dump()};
+    javaCommand("vscode.java.buildWorkspace", build, [this, done, mainClass, project](const nlohmann::json& status, const std::string& why) {
+        if (!why.empty())
+            return done({}, why);
+        // BuildWorkspaceStatus: FAILED, SUCCEED, WITH_ERROR, CANCELLED, as a number or a name
+        const int code = status.is_number() ? status.get<int>()
+                         : status.is_string() ? (status == "SUCCEED" ? 1 : status == "WITH_ERROR" ? 2 : 0) : 1;
+        if (code == 2)
+            return done({}, "The project has compile errors, so " + mainClass + " didn't run. They're in Problems.");
+        if (code != 1)
+            return done({}, "JDT LS couldn't compile the project");
+        javaCommand("vscode.java.resolveClasspath", {mainClass, project},
+                    [this, done, mainClass, project](const nlohmann::json& paths, const std::string& why) {
+            if (!why.empty())
+                return done({}, why);
+            JavaLaunch launch;
+            if (paths.is_array() && paths.size() >= 2) {
+                for (const nlohmann::json& p : paths[0])
+                    if (p.is_string())
+                        launch.modulePaths.push_back(p.get<std::string>());
+                for (const nlohmann::json& p : paths[1])
+                    if (p.is_string())
+                        launch.classPaths.push_back(p.get<std::string>());
+            }
+            javaCommand("vscode.java.resolveJavaExecutable", {mainClass, project},
+                        [this, done, launch](const nlohmann::json& java, const std::string&) mutable {
+                // The project's JVM as JDT LS knows it; else the project's JDK
+                launch.java = java.is_string() ? java.get<std::string>() : std::string();
+                if (launch.java.empty())
+                    if (const Jdk* jdk = projectJdk())
+                        launch.java = jdk->java().string();
+                if (launch.java.empty())
+                    return done({}, "There's no java to run it with. File > Project JDK… lists what's found.");
+                done(std::move(launch), {});
+            });
+        });
+    });
+}
+
+void Workbench::startJavaDebug(const RunConfiguration& config)
+{
+    const RunConfiguration copy = config;
+    tools_->show("debug", false);
+    prepareJavaLaunch(copy, [this, copy](JavaLaunch launch, std::string why) {
+        if (!why.empty()) {
+            message("Couldn't debug " + copy.name + ": " + why);
+            return;
+        }
+        javaCommand("vscode.java.startDebugSession", nlohmann::json::array(), [this, copy, launch](const nlohmann::json& port, const std::string& why) {
+            if (!why.empty() || !port.is_number_integer()) {
+                message("Couldn't debug " + copy.name + ": " + (why.empty() ? "java-debug gave no port" : why));
+                return;
+            }
+            fs::path dir = copy.workingDir.empty() ? root_ : fs::path(copy.workingDir);
+            if (dir.is_relative())
+                dir = root_ / dir;
+            nlohmann::json env = nlohmann::json::object();
+            for (const auto& [name, value] : parseEnvironment(copy.environment))
+                env[name] = value;
+            const nlohmann::json request = {{"type", "java"},
+                                            {"name", copy.name},
+                                            {"request", "launch"},
+                                            {"mainClass", copy.mainClass},
+                                            {"projectName", copy.javaProject},
+                                            {"args", copy.arguments},
+                                            {"cwd", dir.lexically_normal().string()},
+                                            {"env", env},
+                                            {"classPaths", launch.classPaths},
+                                            {"modulePaths", launch.modulePaths},
+                                            {"javaExec", launch.java},
+                                            {"console", "internalConsole"},
+                                            {"stopOnEntry", false}};
+            if (debugs_->debugJava(copy, root_, port.get<int>(), request))
+                tools_->show("debug", false);
+        });
+    });
+}
+
+void Workbench::runJavaTests(const std::vector<std::string>& names)
+{
+    // Names are the Tests window's: "GreeterTest.greets()", with the class's full name kept as its label
+    std::vector<std::string> goals = {"test"};
+    const bool maven = javaBuild_.kind == JavaBuildKind::Maven;
+    std::string mavenFilter;
+    for (const std::string& name : names) {
+        const Tests::Item* item = tests_->find(name);
+        const std::size_t dot = name.find('.');
+        if (!item || item->info.labels.empty() || dot == std::string::npos)
+            continue;
+        JUnitCase test;
+        test.className = item->info.labels.front();
+        test.name = name.substr(dot + 1);
+        if (maven)
+            mavenFilter += (mavenFilter.empty() ? "" : ",") + javaTestFilter(test, true);
+        else
+            goals.insert(goals.end(), {"--tests", javaTestFilter(test, false)});
+    }
+    if (!mavenFilter.empty())
+        goals.insert(goals.end(), {"-Dtest=" + mavenFilter, "-Dsurefire.failIfNoSpecifiedTests=false"});
+    javaTestsSince_ = fs::file_time_type::clock::now() - std::chrono::seconds(1);
+    javaTestsPending_ = runJavaGoals(goals);
+}
+
+void Workbench::readJavaTestResults()
+{
+    std::vector<Tests::Item> items;
+    for (const fs::path& report : findJUnitReports(root_, javaTestsSince_)) {
+        std::ifstream in(report, std::ios::binary);
+        const std::string xml(std::istreambuf_iterator<char>(in), {});
+        for (const JUnitCase& c : parseJUnitXml(xml)) {
+            Tests::Item item;
+            const std::size_t dot = c.className.rfind('.');
+            const std::string simple = dot == std::string::npos ? c.className : c.className.substr(dot + 1);
+            item.info.name = simple + "." + c.name;
+            item.info.labels = {c.className};
+            // Its class's file, for a double click
+            for (const SymbolIndex::Match& m : symbols_.search(simple, true, 5))
+                if (m.symbol->name == simple) {
+                    item.info.file = root_ / fs::path(m.symbol->file);
+                    break;
+                }
+            item.status = c.status == JUnitCase::Status::Passed   ? TestStatus::Passed
+                          : c.status == JUnitCase::Status::Failed ? TestStatus::Failed
+                                                                  : TestStatus::Skipped;
+            item.detail = c.message;
+            item.seconds = c.seconds;
+            for (std::size_t pos = 0; pos < c.output.size();) {
+                std::size_t end = c.output.find('\n', pos);
+                if (end == std::string::npos)
+                    end = c.output.size();
+                item.output.push_back(c.output.substr(pos, end - pos));
+                pos = end + 1;
+            }
+            items.push_back(std::move(item));
+        }
+    }
+    if (items.empty()) {
+        message("The test run wrote no JUnit reports. Its output is in the Build window.");
+        return;
+    }
+    tests_->setResults(std::move(items));
+    tools_->show("tests", false);
 }
 
 // --- Gradle and Maven ---

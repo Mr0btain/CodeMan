@@ -108,6 +108,25 @@ void Tests::discover()
         onMessage("ctest didn't start, so the project's tests can't be listed");
 }
 
+void Tests::setResults(std::vector<Item> items)
+{
+    items_ = std::move(items);
+    state_ = State::Idle;
+    ++runs_;
+    changed();
+    if (onFinished)
+        onFinished(count(TestStatus::Passed), count(TestStatus::Failed));
+}
+
+std::vector<std::string> Tests::failed() const
+{
+    std::vector<std::string> names;
+    for (const Item& item : items_)
+        if (item.status == TestStatus::Failed)
+            names.push_back(item.info.name);
+    return names;
+}
+
 bool Tests::rerunFailed()
 {
     std::vector<std::string> failed;

@@ -11,7 +11,7 @@ Json RunConfiguration::toJson() const
 {
     return {{"name", name},           {"target", target},           {"arguments", arguments},
             {"workingDir", workingDir}, {"environment", environment}, {"buildFirst", buildFirst},
-            {"generated", generated}};
+            {"generated", generated}, {"mainClass", mainClass}, {"javaProject", javaProject}};
 }
 
 RunConfiguration RunConfiguration::fromJson(const Json& json)
@@ -26,6 +26,8 @@ RunConfiguration RunConfiguration::fromJson(const Json& json)
     c.environment = json.value("environment", std::string());
     c.buildFirst = json.value("buildFirst", true);
     c.generated = json.value("generated", true);
+    c.mainClass = json.value("mainClass", std::string());
+    c.javaProject = json.value("javaProject", std::string());
     return c;
 }
 
@@ -100,7 +102,8 @@ void syncRunConfigurations(std::vector<RunConfiguration>& configs, const CMakeMo
         const CMakeTarget* t = model.target(name);
         return t && t->type == "EXECUTABLE";
     };
-    std::erase_if(configs, [&](const RunConfiguration& c) { return c.generated && !isExecutable(c.target); });
+    // Java programs aren't CMake targets: syncJavaConfigurations keeps those
+    std::erase_if(configs, [&](const RunConfiguration& c) { return c.generated && !c.java() && !isExecutable(c.target); });
     for (const CMakeTarget& t : model.targets) {
         if (t.type != "EXECUTABLE")
             continue;
@@ -113,6 +116,27 @@ void syncRunConfigurations(std::vector<RunConfiguration>& configs, const CMakeMo
         for (int n = 2; std::any_of(configs.begin(), configs.end(), [&](const RunConfiguration& o) { return o.name == c.name; }); ++n)
             c.name = t.name + " (" + std::to_string(n) + ")";
         c.target = t.name;
+        configs.push_back(std::move(c));
+    }
+}
+
+void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains)
+{
+    auto has = [&](const std::string& mainClass) {
+        return std::any_of(mains.begin(), mains.end(), [&](const JavaMainClass& m) { return m.mainClass == mainClass; });
+    };
+    std::erase_if(configs, [&](const RunConfiguration& c) { return c.generated && c.java() && !has(c.mainClass); });
+    for (const JavaMainClass& m : mains) {
+        if (std::any_of(configs.begin(), configs.end(), [&](const RunConfiguration& c) { return c.mainClass == m.mainClass; }))
+            continue;
+        RunConfiguration c;
+        const std::size_t dot = m.mainClass.rfind('.');
+        const std::string simple = dot == std::string::npos ? m.mainClass : m.mainClass.substr(dot + 1);
+        c.name = simple;
+        for (int n = 2; std::any_of(configs.begin(), configs.end(), [&](const RunConfiguration& o) { return o.name == c.name; }); ++n)
+            c.name = simple + " (" + std::to_string(n) + ")";
+        c.mainClass = m.mainClass;
+        c.javaProject = m.projectName;
         configs.push_back(std::move(c));
     }
 }
