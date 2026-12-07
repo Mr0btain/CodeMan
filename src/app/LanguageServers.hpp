@@ -86,6 +86,8 @@ public:
     bool trusted() const { return trusted_; }
     /** The java to run a server that needs Java [minimum] or newer on; empty if there's none */
     std::function<std::string(int minimum)> javaFor;
+    /** The project's JDK's folder, for "{jdk}"; empty if there's none */
+    std::function<std::string()> jdkHome;
     /**
      * What a setting that's only "{name}" stands for, worked out when a server starts: "javaRuntimes" (the JDKs, as
      * JDT LS's java.configuration.runtimes), "javaSourcePaths" (the project's Java source folders)

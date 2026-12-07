@@ -1,0 +1,98 @@
+{
+    "id": "kotlin",
+    "name": "Kotlin",
+    "version": "0.1.0",
+    "description": "Kotlin: highlighting, folding, indentation and structure through tree-sitter, and JetBrains' kotlin-lsp (alpha) for diagnostics, completion and navigation.",
+    "languages": [
+        {
+            "id": "kotlin",
+            "name": "Kotlin",
+            "extensions": [
+                ".kt",
+                ".kts"
+            ],
+            "grammar": "builtin:kotlin",
+            "queries": {
+                "highlights": [
+                    "queries/highlights.scm"
+                ],
+                "folds": [
+                    "queries/folds.scm"
+                ],
+                "outline": [
+                    "queries/outline.scm"
+                ],
+                "indents": [
+                    "queries/indents.scm"
+                ]
+            },
+            "lineComment": "//",
+            "blockComment": [
+                "/*",
+                "*/"
+            ],
+            "brackets": "()[]{}",
+            "quotes": "\"'"
+        }
+    ],
+    "languageServers": [
+        {
+            "id": "kotlin-lsp",
+            "name": "Kotlin LSP",
+            "languages": [
+                "kotlin"
+            ],
+            "command": [
+                "intellij-server",
+                "--stdio"
+            ],
+            "find": [
+                "kotlin-lsp"
+            ],
+            "requiresTrust": true,
+            "environment": {
+                "XDG_CACHE_HOME": "{data}/cache",
+                "XDG_CONFIG_HOME": "{data}/config",
+                "XDG_DATA_HOME": "{data}/data",
+                "JAVA_HOME": "{jdk}"
+            },
+            "download": {
+                "version": "271.3588.0",
+                "program": "extension/server/bin/intellij-server",
+                "files": {
+                    "linux-x86_64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-linux-amd64.vsix",
+                        "sha256": "845b7feb1cf4a59af38efd804f6830b2d09c668a0a065b7832b55e1ff21f1ff8",
+                        "size": 378110968
+                    },
+                    "linux-arm64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-linux-aarch64.vsix",
+                        "sha256": "9e49e42e155453045320b9fba70157b3b04761024577b018c83b055ffa1681ed",
+                        "size": 377208249
+                    },
+                    "macos-x86_64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-mac-amd64.vsix",
+                        "sha256": "c8fdd9f4e123d2eabcfbb659bbdb700ab5a467f5d8d200369b870987d8cd0701",
+                        "size": 369897694
+                    },
+                    "macos-arm64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-mac-aarch64.vsix",
+                        "sha256": "90acb886dac18a0ea89a1768a2f701b0b6336da1770a0fac237bdde669fb950f",
+                        "size": 368128479
+                    },
+                    "windows-x86_64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-win-amd64.vsix",
+                        "sha256": "6cf877030ade3b8f73a6beb6b125dff12d69da5bf7d694df6392b8b5f896bdb8",
+                        "size": 370879212
+                    },
+                    "windows-arm64": {
+                        "url": "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-0.0.162-win-aarch64.vsix",
+                        "sha256": "011d486a1c07258c6d43d4d34d4b6b05c6983badf8efe66a9e9356a0896d6841",
+                        "size": 350374149
+                    }
+                }
+            },
+            "install": "Or install kotlin-lsp yourself (macOS: brew install JetBrains/utils/kotlin-lsp), or set lsp.kotlin-lsp.path to its intellij-server. It reads Gradle projects (JVM)."
+        }
+    ]
+}

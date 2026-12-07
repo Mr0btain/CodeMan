@@ -62,7 +62,7 @@ std::string LspClient::uriPath(const std::string& uri)
 
 std::unique_ptr<LspClient> LspClient::start(const Options& options)
 {
-    auto process = Process::start(options.command, options.rootPath);
+    auto process = Process::start(options.command, ProcessOptions{.workingDir = options.rootPath, .environment = options.environment});
     if (!process)
         return nullptr;
     std::unique_ptr<LspClient> client(new LspClient());
@@ -83,6 +83,7 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
               {
                   {"synchronization", {{"didSave", true}, {"dynamicRegistration", false}}},
                   {"publishDiagnostics", {{"relatedInformation", false}, {"codeDescriptionSupport", true}}},
+                  {"diagnostic", {{"dynamicRegistration", false}, {"relatedDocumentSupport", false}}},
                   {"hover", {{"contentFormat", {"markdown", "plaintext"}}}},
                   {"definition", {{"linkSupport", true}}},
                   {"declaration", {{"linkSupport", true}}},
@@ -132,7 +133,8 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
                {"workspaceFolders", true},
                {"applyEdit", true},
                {"workspaceEdit", {{"documentChanges", true}}},
-               {"executeCommand", Json::object()}}},
+               {"executeCommand", Json::object()},
+               {"diagnostics", {{"refreshSupport", true}}}}},
          }},
     };
     if (!options.initializationOptions.is_null())
@@ -304,6 +306,10 @@ void LspClient::didSave(const std::string& uri, const std::string& text)
 void LspClient::didClose(const std::string& uri)
 {
     versions_.erase(uri);
+    {
+        std::lock_guard lock(handlersMutex_);
+        pulls_.erase(uri);
+    }
     notify("textDocument/didClose", {{"textDocument", {{"uri", uri}}}});
 }
 
@@ -370,6 +376,82 @@ void LspClient::readLoop()
         exited(stopping_.load());
 }
 
+std::vector<Diagnostic> LspClient::parseDiagnostics(const Json& list)
+{
+    std::vector<Diagnostic> diagnostics;
+    if (!list.is_array())
+        return diagnostics;
+    for (const Json& d : list) {
+        if (!d.is_object() || !d.contains("range"))
+            continue;
+        Diagnostic diagnostic;
+        diagnostic.start = position(d["range"].value("start", Json::object()));
+        diagnostic.end = position(d["range"].value("end", Json::object()));
+        diagnostic.severity = d.value("severity", 1);
+        diagnostic.message = d.value("message", "");
+        diagnostic.source = d.value("source", "");
+        if (d.contains("code"))
+            diagnostic.code = d["code"].is_string() ? d["code"].get<std::string>() : d["code"].dump();
+        diagnostics.push_back(std::move(diagnostic));
+    }
+    return diagnostics;
+}
+
+void LspClient::onDiagnosticsRefresh(std::function<void()> handler)
+{
+    std::lock_guard lock(handlersMutex_);
+    refreshHandler_ = std::move(handler);
+}
+
+void LspClient::pullDiagnostics(const std::string& uri)
+{
+    std::string previous;
+    {
+        std::lock_guard lock(handlersMutex_);
+        Pull& pull = pulls_[uri];
+        if (pull.out) {
+            pull.again = true;
+            return;
+        }
+        pull.out = true;
+        previous = pull.resultId;
+    }
+    Json params = {{"textDocument", {{"uri", uri}}}};
+    if (!previous.empty())
+        params["previousResultId"] = previous;
+    auto done = [this, uri](bool again) {
+        {
+            std::lock_guard lock(handlersMutex_);
+            Pull& pull = pulls_[uri];
+            pull.out = false;
+            again = again || pull.again;
+            pull.again = false;
+        }
+        if (again && !stopping_)
+            pullDiagnostics(uri);
+    };
+    request(
+        "textDocument/diagnostic", params,
+        [this, uri, done](const Json& report) {
+            // "full" has the items; "unchanged" says the last ones stand
+            if (report.is_object() && report.value("kind", std::string()) == "full") {
+                {
+                    std::lock_guard lock(handlersMutex_);
+                    pulls_[uri].resultId = report.value("resultId", std::string());
+                }
+                if (auto publish = handler(diagnosticsHandler_))
+                    publish(uri, parseDiagnostics(report.value("items", Json::array())));
+            }
+            done(false);
+        },
+        [done](const Json& error) {
+            // ServerCancelled (-32802) with retriggerRequest: ask again
+            const bool retry = error.is_object() && error.value("code", 0) == -32802 &&
+                               error.contains("data") && error["data"].is_object() && error["data"].value("retriggerRequest", true);
+            done(retry);
+        });
+}
+
 void LspClient::answer(const Json& id, const std::string& method, const Json& params)
 {
     Json result = nullptr;
@@ -382,6 +464,9 @@ void LspClient::answer(const Json& id, const std::string& method, const Json& pa
     } else if (method == "workspace/workspaceFolders") {
         const std::string root = fileUri(options_.rootPath.empty() ? fs::current_path().string() : options_.rootPath);
         result = Json::array({{{"uri", root}, {"name", fs::path(options_.rootPath).filename().string()}}});
+    } else if (method == "workspace/diagnostic/refresh") {
+        if (auto refresh = handler(refreshHandler_))
+            refresh();
     } else if (method == "workspace/applyEdit") {
         if (auto apply = handler(applyEditHandler_)) {
             // Answered when the edit has been applied, on the UI thread
@@ -438,22 +523,8 @@ void LspClient::dispatch(const Json& message)
     }
 
     if (method == "textDocument/publishDiagnostics") {
-        std::vector<Diagnostic> diagnostics;
-        for (const Json& d : params.value("diagnostics", Json::array())) {
-            if (!d.is_object() || !d.contains("range"))
-                continue;
-            Diagnostic diagnostic;
-            diagnostic.start = position(d["range"].value("start", Json::object()));
-            diagnostic.end = position(d["range"].value("end", Json::object()));
-            diagnostic.severity = d.value("severity", 1);
-            diagnostic.message = d.value("message", "");
-            diagnostic.source = d.value("source", "");
-            if (d.contains("code"))
-                diagnostic.code = d["code"].is_string() ? d["code"].get<std::string>() : d["code"].dump();
-            diagnostics.push_back(std::move(diagnostic));
-        }
         if (auto publish = handler(diagnosticsHandler_))
-            publish(params.value("uri", ""), std::move(diagnostics));
+            publish(params.value("uri", ""), parseDiagnostics(params.value("diagnostics", Json::array())));
         return;
     }
 

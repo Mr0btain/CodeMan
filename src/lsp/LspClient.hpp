@@ -74,6 +74,8 @@ public:
         Json initializationOptions;
         /** Answers workspace/configuration, by section ("clangd" -> its object) */
         Json settings = Json::object();
+        /** Environment variables set over ours for the server (kotlin-lsp's folders) */
+        std::vector<std::pair<std::string, std::string>> environment;
     };
 
     /** Starts the server and sends initialize; null if the server couldn't start */
@@ -113,6 +115,16 @@ public:
     void didSave(const std::string& uri, const std::string& text);
     void didClose(const std::string& uri);
 
+    /**
+     * Pull diagnostics (textDocument/diagnostic), for a server that has diagnosticProvider (kotlin-lsp) and doesn't
+     * publish them: asks for [uri]'s, which arrive through onDiagnostics like published ones. One request per document
+     * at a time; asked again while one is out, it asks again once that's answered
+     */
+    void pullDiagnostics(const std::string& uri);
+    bool pullsDiagnostics() const { return supports("diagnosticProvider"); }
+    /** The server asks for every document's diagnostics again (workspace/diagnostic/refresh) */
+    void onDiagnosticsRefresh(std::function<void()> handler);
+
     /** Sends shutdown and exit, then stops the process */
     void shutdown();
 
@@ -138,6 +150,7 @@ private:
     void readLoop();
     void dispatch(const Json& message);
     void answer(const Json& id, const std::string& method, const Json& params);
+    static std::vector<Diagnostic> parseDiagnostics(const Json& list);
     template <typename Handler>
     Handler handler(const Handler& member)
     {
@@ -169,6 +182,14 @@ private:
     std::function<void(const LspProgress&)> progressHandler_;
     std::function<void(bool)> exitHandler_;
     std::function<void(const Json&, ApplyReply)> applyEditHandler_;
+    std::function<void()> refreshHandler_;
+    // Pull diagnostics: each document's last result id, and whether one is out (and wanted again)
+    struct Pull {
+        std::string resultId;
+        bool out = false;
+        bool again = false;
+    };
+    std::map<std::string, Pull> pulls_; // under handlersMutex_
 };
 
 } // namespace cm

@@ -1,6 +1,6 @@
 # Phase 7: Java and Kotlin (M2)
 
-Status: **in progress**. Parts 1 to 4 are done.
+Status: **in progress**. Parts 1 to 5 are done.
 
 The goal is M2: a Java or Kotlin developer with a Gradle or Maven project gets what a C++ developer got in M1. Code
 intelligence comes from the languages' own servers (JDT LS, kotlin-lsp), debugging from java-debug, and the build
@@ -15,9 +15,9 @@ from the project's own Gradle or Maven.
   Gradle tasks and Maven goals, run with problem matchers that make compiler errors clickable.
 - **Part 4: Running, testing and debugging Java.** Run configurations for main classes, JUnit tests through the
   build, and debugging through java-debug in JDT LS.
-- **Part 5: Kotlin.** tree-sitter-kotlin and a `kotlin` pack, kotlin-lsp (alpha) with pull diagnostics, Gradle's
-  Kotlin DSL, and debugging through java-debug.
-- **Part 6: Mixed projects.** Java and Kotlin in one Gradle project, and what M2 needs that the parts before missed.
+- **Part 5: Kotlin.** tree-sitter-kotlin and a `kotlin` pack, and kotlin-lsp (alpha) with pull diagnostics.
+- **Part 6: Mixed projects.** Java and Kotlin in one Gradle project, running and debugging Kotlin (java-debug), and
+  what M2 needs that the parts before missed.
 
 ## Java editing and JDKs (part 1)
 
@@ -149,9 +149,60 @@ from the project's own Gradle or Maven.
 
 ![JUnit results](phase7/junit.png)
 
-## Self-test (258 of 258 pass)
+## Kotlin (part 5)
 
-The Phase 6 checks pass. These are new in part 4. With JDT LS (see part 2) and java-debug
+![A Kotlin file](phase7/kotlin.png)
+
+- **The grammar** is fwcd's tree-sitter-kotlin 0.3.8 (MIT), the one the plan named, built in with its external
+  scanner. tree-sitter-grammars' 1.1.0 was tried first and dropped: it can't parse an annotation on the line before a
+  class (`@Suppress("x")` then `data class ...`), which Kotlin code does everywhere.
+- **The `kotlin` pack** (`extensions/kotlin/`) gives `.kt` and `.kts` files (so Gradle's Kotlin DSL too):
+  - Highlighting from the grammar's own query (nvim-treesitter's, Apache-2.0), with three fixes: a package's name
+    is a namespace without its keyword taken in, a function's name is found after modifiers (`override fun`), and
+    `package`, `companion`, `by` and `where` are keywords.
+  - Folding of class and enum bodies, function bodies, lambdas, `when`, control-structure bodies, argument and
+    parameter lists, comments and the import list; indentation from the tree; and Structure: classes, interfaces,
+    objects and companions, type aliases, functions and secondary constructors, properties of a class or file (not
+    a function's locals), constructor properties (`val x`) and enum entries. Go to Class and Go to Symbol find them.
+  - A file icon of its own.
+- **kotlin-lsp**, JetBrains' Kotlin language server (alpha, build 271.3588.0), from the "Kotlin by JetBrains" VS Code
+  extension for each platform (about 370 MB, with its own Java runtime), downloaded when asked at a pinned SHA-256,
+  or `kotlin-lsp` on PATH (Homebrew's), or `lsp.kotlin-lsp.path`. It runs `intellij-server --stdio`.
+- **Pull diagnostics.** kotlin-lsp doesn't publish diagnostics; the client asks for them
+  (`textDocument/diagnostic`). The LSP client now does, for any server that has `diagnosticProvider`: after a file
+  opens, after each batch of changes is sent, and when the server asks for a refresh
+  (`workspace/diagnostic/refresh`). One request per file is out at a time; asked again meanwhile, it asks once more
+  when that's answered. A result id is kept, so an unchanged file's diagnostics aren't sent again, and a request the
+  server cancels for a newer one is retried.
+- **Its folders.** An IntelliJ-based server keeps its configuration, caches and indexes in the user's JetBrains
+  folders. A pack can now give a server environment variables (`"environment"`, with the command's `{...}` values);
+  kotlin-lsp's point `XDG_CACHE_HOME`, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` at its folder in CodeMan's data folder,
+  which on Linux keeps everything there (checked: nothing in `~/.config/JetBrains`, `~/.cache/JetBrains` or
+  `~/.gradle`). `JAVA_HOME` is the project's JDK (`{jdk}`), for the Gradle it runs. On macOS and Windows IntelliJ
+  doesn't follow the XDG folders, so there it keeps them in its usual places (not checked here).
+- **Trust.** kotlin-lsp reads a project by running its Gradle build, and has no setting to stop that, so it doesn't
+  start until the project is trusted (`"requiresTrust"` in a pack): Kotlin files have the tree's highlighting and
+  structure until then. Trusting the project starts it; untrusting it stops it.
+- **What it reads.** kotlin-lsp works on Gradle projects (JVM): in a folder without a build it gave no diagnostics
+  at all, so Kotlin needs a `build.gradle.kts` (or `.gradle`) to get them.
+
+![kotlin-lsp's diagnostics](phase7/kotlin-lsp.png)
+
+## Self-test (262 of 262 pass)
+
+The Phase 6 checks pass. With everything present (JDT LS, java-debug, a real Gradle and kotlin-lsp) all 262 run;
+without them, the checks that need them are skipped and say so. These are new in part 5:
+
+- A `.kt` file is Kotlin: its package keyword, class name, function name, string and built-in type are highlighted
+  from the tree, and Structure lists its class, property, method and function.
+
+With kotlin-lsp (`CODEMAN_TEST_KOTLIN_LSP`: its `intellij-server`), the project given a Kotlin `build.gradle.kts`:
+
+- Untrusted, kotlin-lsp waits, and there are no diagnostics.
+- Trusted, it starts, reads the Gradle project, and its pulled diagnostics show `val count: String = 42`'s type
+  mismatch.
+
+These are new in part 4. With JDT LS (see part 2) and java-debug
 (`CODEMAN_TEST_JAVA_DEBUG`: its plugin jar):
 
 - JDT LS with java-debug finds `demo.Greeter`'s main method, and it becomes the run configuration "Greeter".
@@ -221,7 +272,11 @@ modules, the Java release from each kind of file, Gradle's task list (groups, de
 lines around it), detecting each build and its wrapper, the commands (a module, batch mode), and javac, Maven and
 Kotlin messages. For part 4 they cover JUnit reports (Gradle's and Surefire's, passed, failed, errors, skipped,
 entities and CDATA, the output), where reports are found (modules, not `src`), test filters, and DAP over a TCP
-port (initialize, an event, disconnect, nothing listening).
+port (initialize, an event, disconnect, nothing listening). For part 5 they cover the Kotlin pack (every query compiles; highlighting of
+keywords, comments, annotations, types, built-in types, functions after modifiers, enum entries, strings, numbers
+and parameters; the outline, nested; folds), Kotlin indentation, and pull diagnostics against the stand-in server
+in pull mode (switched on by an environment variable given through the client, so that's checked too): a first
+pull, an unchanged one that sends nothing, a changed one, and the server's refresh request.
 
 ## Findings
 
@@ -243,3 +298,11 @@ port (initialize, an event, disconnect, nothing listening).
 7. **Gradle starts a failure's message with the exception's class** (`org.opentest4j.AssertionFailedError:
    expected ...`); the stand-in's report didn't. The class is taken off, as the stack trace says it, and the Tests
    window keeps a test's name whole and cuts the message instead.
+8. **kotlin-lsp needs a Gradle project.** In a plain folder it answered every diagnostic request with nothing; with
+   a `build.gradle.kts` (the Kotlin JVM plugin) it ran Gradle and reported both errors after about 55 seconds on a
+   first start, the Kotlin plugin downloaded once.
+9. **IntelliJ's folders follow XDG on Linux.** `IJ_JAVA_OPTIONS` with `idea.config.path` and the rest moved its
+   logs, but not its per-workspace indexes; the XDG variables moved everything. They also avoid putting a path
+   in an options string that's split on spaces (macOS's Application Support has one).
+10. **A long status message pushed the status bar apart.** Everything else in it now keeps its size, and only the
+    message is cut.

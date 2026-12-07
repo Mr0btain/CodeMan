@@ -178,6 +178,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         const Jdk* jdk = pickJdk(jdks_, {}, minimum);
         return jdk ? jdk->java().string() : std::string();
     };
+    servers_->jdkHome = [this] {
+        const Jdk* jdk = projectJdk();
+        return jdk ? jdk->home.string() : std::string();
+    };
     // JDT LS compiles each project against the JDK its build asks for, by these names
     servers_->values["javaSourcePaths"] = [this] { return nlohmann::json(javaSourceFolders(root_, index_.files())); };
     servers_->values["javaRuntimes"] = [this] {

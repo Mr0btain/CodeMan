@@ -91,6 +91,16 @@ struct LanguageServerDef {
      * installed ones go in initializationOptions.bundles; downloading the server downloads them too
      */
     std::vector<std::string> bundles;
+    /**
+     * Doesn't start until the project is trusted: a server that imports the build itself (kotlin-lsp runs Gradle),
+     * with nothing that stops it
+     */
+    bool requiresTrust = false;
+    /**
+     * Environment variables for the server, with "{name}" filled in as in the command (kotlin-lsp's folders; "{jdk}"
+     * is the project's JDK). One whose value comes out empty isn't set
+     */
+    std::map<std::string, std::string> environment;
     /** [vars] that differ while the project isn't trusted (JDT LS's syntax-only configuration) */
     std::map<std::string, std::string> untrustedVars;
     /** Arguments put right after the program while the project isn't trusted ("-Dsyntaxserver=true") */

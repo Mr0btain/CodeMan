@@ -103,9 +103,17 @@ TEST_CASE("Java indents as C++ does")
           "class A {\n    void f() {\n        switch (x) {\n            case 1:\n                a();\n                break;\n        }\n    }\n}\n");
 }
 
+TEST_CASE("Kotlin indents from its tree")
+{
+    CHECK(Indenting("kotlin", "class A {|}").enter() == "class A {\n    |\n}");
+    CHECK(Indenting("kotlin", "fun f() {|}").enter() == "fun f() {\n    |\n}");
+    CHECK(autoIndent("kotlin", "class A {\nfun f() {\nif (x) {\ny()\n}\n}\n}\n") ==
+          "class A {\n    fun f() {\n        if (x) {\n            y()\n        }\n    }\n}\n");
+}
+
 TEST_CASE("the packs' indents queries compile")
 {
-    for (const char* id : {"cpp", "cmake", "java"}) {
+    for (const char* id : {"cpp", "cmake", "java", "kotlin"}) {
         auto syntax = cm::Syntax::create(cm::packRegistry().language(id)->spec);
         REQUIRE(syntax);
         CHECK(syntax->hasIndents());

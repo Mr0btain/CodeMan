@@ -249,3 +249,59 @@ TEST_CASE("a server's workspace/applyEdit is answered when the app has applied i
     CHECK(reply.value("applied", false) == true);
     CHECK(seen.contains("changes"));
 }
+
+TEST_CASE("pull diagnostics, for a server that doesn't publish them")
+{
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<std::string> received;
+    bool ready = false;
+    cm::LspClient::Options options{{CM_FAKE_LSP_SERVER}, "."};
+    options.environment = {{"FAKE_LSP_PULL", "1"}};
+    auto client = cm::LspClient::start(options);
+    REQUIRE(client);
+    client->onReady([&](const std::string&) {
+        std::lock_guard lock(mutex);
+        ready = true;
+        changed.notify_all();
+    });
+    client->onDiagnostics([&](const std::string&, std::vector<cm::Diagnostic> d) {
+        std::lock_guard lock(mutex);
+        received.push_back(d.empty() ? "" : d[0].message);
+        changed.notify_all();
+    });
+    std::atomic<int> refreshes{0};
+    client->onDiagnosticsRefresh([&] { ++refreshes; });
+    auto wait = [&](auto done) {
+        std::unique_lock lock(mutex);
+        return changed.wait_for(lock, std::chrono::seconds(5), done);
+    };
+    REQUIRE(wait([&] { return ready; }));
+    CHECK(client->pullsDiagnostics()); // the environment reached the server: it's in pull mode
+    const std::string uri = cm::LspClient::fileUri("/tmp/pulled.cpp");
+    client->didOpen(uri, "cpp", "abc");
+    client->pullDiagnostics(uri);
+    REQUIRE(wait([&] { return received.size() == 1; }));
+    CHECK(received[0] == "text is 3 bytes");
+    // Unchanged: nothing new is published
+    client->pullDiagnostics(uri);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(received.size() == 1);
+    // Changed: the new ones
+    client->didChange(uri, std::vector<cm::LspTextChange>{{{{0, 3}, {0, 3}}, "de"}});
+    client->pullDiagnostics(uri);
+    REQUIRE(wait([&] { return received.size() == 2; }));
+    CHECK(received[1] == "text is 5 bytes");
+    // The server asks for a refresh
+    bool answered = false;
+    client->request("codeman/refresh", nlohmann::json::object(), [&](const nlohmann::json&) {
+        std::lock_guard lock(mutex);
+        answered = true;
+        changed.notify_all();
+    });
+    REQUIRE(wait([&] { return answered; }));
+    for (int i = 0; i < 100 && refreshes == 0; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(refreshes == 1);
+    client->shutdown();
+}

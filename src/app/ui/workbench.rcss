@@ -424,6 +424,7 @@ body.cm-compact .cm-stripe { padding: 4dp 0; }
 .cm-ft-json { image-color: var(--tm-warning); }
 .cm-ft-git { image-color: var(--tm-danger); }
 .cm-ft-java { image-color: var(--tm-danger); }
+.cm-ft-kotlin { image-color: var(--tm-accent); }
 .cm-ft-markdown, .cm-ft-plain { image-color: var(--tm-text-muted); }
 
 /* --- Notifications tool window --- */
@@ -594,7 +595,9 @@ cm-editor {
 .cm-crumb.cm-last { color: var(--tm-text); }
 .cm-crumb-sep { width: 12dp; height: 12dp; image-color: var(--tm-text-faint); }
 /* One line: a long message is cut, and stays whole in Notifications */
-#status-message { white-space: nowrap; overflow: hidden; flex: 0 1 auto; min-width: 0; }
+#status-message { white-space: nowrap; overflow: hidden; flex: 1 1 0; min-width: 0; }
+#statusbar > * { flex-shrink: 0; white-space: nowrap; }
+#statusbar > #status-message { flex-shrink: 1; }
 #status-progress { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
 #status-progress.cm-hidden { display: none; }
 .cm-progress-spinner { width: 14dp; height: 14dp; image-color: var(--tm-accent); }

@@ -2712,6 +2712,95 @@ public:
                 tools.hide("tests");
                 tools.hide("javabuild");
             }
+
+            // Phase 7, part 5: Kotlin
+            const fs::path ktFile = project_ / "kotlin/src/main/kotlin/demo/Main.kt";
+            writeFile(ktFile, "package demo\n"
+                              "\n"
+                              "/** Says hello. */\n"
+                              "data class Greeting(val name: String) {\n"
+                              "    fun text(): String = \"Hello, $name\"\n"
+                              "}\n"
+                              "\n"
+                              "fun main() {\n"
+                              "    val count: String = 42\n"
+                              "    println(Greeting(\"Kotlin\").text())\n"
+                              "}\n");
+            tools.show("structure", false);
+            bench_.openAt(ktFile, 0, 0);
+            frames(2);
+            cm::EditorTab* kt = bench_.editors().active();
+            const bool ktParsed = kt && waitFor([&] { return kt->editor->syntax() && kt->editor->syntax()->hasTree() &&
+                                                              !kt->editor->syntax()->parsing(); }, 5000);
+            std::string ktKinds;
+            if (ktParsed)
+                for (const char* what : {"package", "Greeting(", "text()", "\"Hello", "String = 42"}) {
+                    const std::size_t at = kt->editor->buffer().text().find(what);
+                    std::string kind;
+                    for (const cm::HighlightSpan& span : kt->editor->syntax()->highlights(kt->editor->buffer(), at, at + 1))
+                        if (span.start <= at && at < span.end)
+                            kind = kt->editor->syntax()->kinds()[span.kind];
+                    ktKinds += kind + ",";
+                }
+            check("A .kt file is Kotlin, highlighted from its tree",
+                  kt && kt->language == "Kotlin" && ktKinds == "keyword,type,function,string,type.builtin,");
+            waitFor([&] { return bench_.structure().itemCount() == 4; }, 3000);
+            check("Structure lists the Kotlin class, its property, its method and the function",
+                  bench_.structure().itemCount() == 4 && bench_.structure().items()[0].name == "Greeting" &&
+                      bench_.structure().items()[3].name == "main");
+            frames(2);
+            snap("kotlin.png");
+            tools.hide("structure");
+
+            // kotlin-lsp, when it's here (CODEMAN_TEST_KOTLIN_LSP: its intellij-server). It reads Gradle projects, so
+            // the project gets a Kotlin build; Gradle downloads the Kotlin plugin the first time
+            if (const char* kotlinLsp = std::getenv("CODEMAN_TEST_KOTLIN_LSP"); !kotlinLsp) {
+                std::printf("[skip] CODEMAN_TEST_KOTLIN_LSP isn't set, so the kotlin-lsp checks didn't run\n");
+            } else {
+                writeFile(project_ / "settings.gradle.kts", "rootProject.name = \"demo\"\n");
+                writeFile(project_ / "build.gradle.kts", "plugins { kotlin(\"jvm\") version \"2.2.21\" }\n"
+                                                         "repositories { mavenCentral() }\n"
+                                                         "sourceSets { main { kotlin.srcDir(\"kotlin/src/main/kotlin\") } }\n");
+                auto& servers = bench_.languageServers();
+                const fs::path ktPath = fs::canonical(ktFile);
+                auto kotlinState = [&] {
+                    for (const auto& st : servers.statuses())
+                        if (st.id == "kotlin-lsp")
+                            return int(st.state);
+                    return -1;
+                };
+                // Untrusted, it waits: it would run Gradle
+                servers.setTrusted(false);
+                bench_.settings().set("lsp.kotlin-lsp.path", kotlinLsp);
+                bench_.editors().closeAll();
+                bench_.openAt(ktPath, 0, 0);
+                frames(3);
+                check("Untrusted, kotlin-lsp waits: it runs the project's Gradle build",
+                      kotlinState() == int(cm::LanguageServers::State::Stopped) && servers.diagnostics().count(ktPath) == 0);
+                servers.setTrusted(true);
+                const bool pulled = waitFor([&] {
+                    if (!servers.diagnostics().count(ktPath))
+                        return false;
+                    for (const cm::Diagnostic& d : servers.diagnostics().at(ktPath))
+                        if (d.message.find("expected 'String', actual 'Int'") != std::string::npos)
+                            return true;
+                    return false;
+                }, 400000);
+                check("Trusted, kotlin-lsp reads the Gradle project and its diagnostics are pulled", pulled);
+                if (!pulled)
+                    for (const auto& st : servers.statuses())
+                        if (st.id == "kotlin-lsp")
+                            std::printf("       state %d: %s %s\n", int(st.state), st.detail.c_str(), st.progress.c_str());
+                frames(3);
+                snap("kotlin-lsp.png");
+                bench_.settings().set("lsp.kotlin-lsp.path", "");
+                bench_.editors().closeAll();
+                for (const char* f : {"settings.gradle.kts", "build.gradle.kts"})
+                    fs::remove(project_ / f);
+                fs::remove_all(project_ / "build");
+                fs::remove_all(project_ / ".gradle");
+                fs::remove_all(project_ / ".kotlin");
+            }
         }
 
         // Settings apply as they change

@@ -38,6 +38,8 @@ inline FileIcon fileIcon(const std::filesystem::path& path, bool directory = fal
         return {"codeman://icons/file-c.svg", "cm-ft-source"};
     if (ext == ".h" || ext == ".hpp" || ext == ".hh" || ext == ".hxx" || ext == ".h++" || ext == ".inl" || ext == ".ipp")
         return {"codeman://icons/file-h.svg", "cm-ft-header"};
+    if (ext == ".kt" || ext == ".kts")
+        return {"codeman://icons/file-kotlin.svg", "cm-ft-kotlin"};
     if (ext == ".java")
         return {"codeman://icons/file-java.svg", "cm-ft-java"};
     if (ext == ".md" || ext == ".markdown")

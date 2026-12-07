@@ -312,3 +312,56 @@ TEST_CASE("the Java pack highlights, folds and outlines Java")
     CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{4, 14}) != folds.end());
     CHECK(std::find(folds.begin(), folds.end(), cm::FoldRange{8, 10}) != folds.end());
 }
+
+TEST_CASE("the Kotlin pack highlights, folds and outlines Kotlin")
+{
+    const cm::LanguageDef* kotlin = cm::packRegistry().forFile("src/main/kotlin/demo/App.kt");
+    REQUIRE(kotlin);
+    CHECK(kotlin->id == "kotlin");
+    CHECK(cm::packRegistry().forFile("build.gradle.kts") == kotlin);
+    auto syntax = cm::Syntax::create(kotlin->spec);
+    REQUIRE(syntax);
+    CHECK(syntax->hasFolds());
+    CHECK(syntax->hasOutline());
+    CHECK(syntax->hasIndents());
+    const std::string text = "package demo.app\n"                                         // 0
+                             "import kotlin.math.max\n"                                   // 1
+                             "/** Doc */\n"                                               // 2
+                             "@Suppress(\"x\")\n"                                         // 3
+                             "data class Point(val x: Int, var y: Int = 0) : Shape {\n"   // 4
+                             "    override fun area(): Double = x * 2.0\n"                // 5
+                             "    companion object { const val ZERO = 0 }\n"              // 6
+                             "}\n"                                                        // 7
+                             "interface Shape { fun area(): Double }\n"                   // 8
+                             "enum class Color { RED, GREEN }\n"                          // 9
+                             "object Registry { val items = mutableListOf<String>() }\n"  // 10
+                             "typealias Name = String\n"                                  // 11
+                             "fun main(args: Array<String>) {\n"                          // 12
+                             "    val p = Point(1)\n"                                     // 13
+                             "    println(\"v ${p.x} $args\")\n"                          // 14
+                             "}\n";                                                       // 15
+    cm::TextBuffer buffer(text);
+    syntax->parse(buffer);
+    auto at = [&](const std::string& what, std::size_t from = 0) { return kindAt(*syntax, buffer, text.find(what, from)); };
+    CHECK(at("package") == "keyword");
+    CHECK(at("/** Doc") == "comment");
+    CHECK(at("Suppress") == "attribute");
+    CHECK(at("Point(") == "type");
+    CHECK(at("Int,") == "type.builtin");
+    CHECK(at("area") == "function");
+    CHECK(at("RED") == "constant");
+    CHECK(at("\"v ") == "string");
+    CHECK(at("2.0") == "float");
+    CHECK(at("args:") == "parameter");
+
+    std::vector<std::string> seen;
+    for (const cm::OutlineItem& item : syntax->outline(buffer))
+        seen.push_back(item.kind + ":" + item.name + "@" + std::to_string(item.depth));
+    const std::vector<std::string> expected = {"class:Point@0",     "field:x@1",       "field:y@1",          "function:area@1",
+                                               "class:companion@1", "field:ZERO@2",    "interface:Shape@0",  "function:area@1",
+                                               "class:Color@0",     "field:RED@1",     "field:GREEN@1",      "class:Registry@0",
+                                               "field:items@1",     "type:Name@0",     "function:main@0"};
+    CHECK(seen == expected);
+    const auto folds = syntax->folds();
+    CHECK(std::find_if(folds.begin(), folds.end(), [](const cm::FoldRange& f) { return f.startLine == 4 && f.endLine == 7; }) != folds.end());
+}

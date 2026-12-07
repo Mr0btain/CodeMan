@@ -23,6 +23,7 @@ extern "C" {
 const TSLanguage* tree_sitter_cpp();
 const TSLanguage* tree_sitter_cmake();
 const TSLanguage* tree_sitter_java();
+const TSLanguage* tree_sitter_kotlin();
 
 // The built-in packs, from cm_embed_tree (cmake/EmbedText.cmake)
 struct CmEmbeddedFile {
@@ -152,6 +153,8 @@ const TSLanguage* builtinGrammar(const std::string& name)
         return tree_sitter_cmake();
     if (name == "java")
         return tree_sitter_java();
+    if (name == "kotlin")
+        return tree_sitter_kotlin();
     return nullptr;
 }
 
@@ -356,6 +359,11 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         readVars("untrustedVars", def.untrustedVars);
         def.untrustedArgs = stringList(entry.value("untrustedArgs", Json::array()));
         def.bundles = stringList(entry.value("bundles", Json::array()));
+        def.requiresTrust = entry.value("requiresTrust", false);
+        if (const Json env = entry.value("environment", Json::object()); env.is_object())
+            for (const auto& [name, value] : env.items())
+                if (value.is_string())
+                    def.environment[name] = value.get<std::string>();
         def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });

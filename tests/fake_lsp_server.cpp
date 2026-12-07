@@ -12,6 +12,7 @@
 
 #include <cstdio>
 #include <iostream>
+#include <cstdlib>
 #include <map>
 #include <string>
 
@@ -50,8 +51,21 @@ void send(const Json& message)
     std::cout << "Content-Length: " << body.size() << "\r\n\r\n" << body << std::flush;
 }
 
+// FAKE_LSP_PULL=1: diagnostics are pulled (textDocument/diagnostic), never published
+bool pullMode = false;
+
+Json diagnosticsOf(const std::string& text)
+{
+    return Json::array({{{"range", {{"start", {{"line", 1}, {"character", 2}}}, {"end", {{"line", 1}, {"character", 5}}}}},
+                         {"severity", 1},
+                         {"source", "fake"},
+                         {"message", "text is " + std::to_string(text.size()) + " bytes"}}});
+}
+
 void publish(const std::string& uri, const std::string& text)
 {
+    if (pullMode)
+        return;
     send({{"jsonrpc", "2.0"},
           {"method", "textDocument/publishDiagnostics"},
           {"params",
@@ -93,6 +107,8 @@ int main()
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    pullMode = std::getenv("FAKE_LSP_PULL") != nullptr;
+    std::map<std::string, int> versions; // each document's changes, as its result id
     Json message;
     Json commandId; // the executeCommand waiting for the client's applyEdit reply
     while (readMessage(message)) {
@@ -110,7 +126,21 @@ int main()
                      {{"positionEncoding", "utf-8"},
                       {"textDocumentSync", {{"openClose", true}, {"change", 2}, {"save", {{"includeText", true}}}}},
                       {"hoverProvider", true},
-                      {"definitionProvider", true}}}}}});
+                      {"definitionProvider", true},
+                      {"diagnosticProvider", pullMode ? Json({{"interFileDependencies", false}, {"workspaceDiagnostics", false}}) : Json(false)}}}}}});
+        } else if (method == "textDocument/diagnostic") {
+            const std::string uri = params["textDocument"]["uri"];
+            const std::string id = "r" + std::to_string(versions[uri]);
+            // Unchanged since the result id the client has: say so
+            if (params.value("previousResultId", std::string()) == id)
+                send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", {{"kind", "unchanged"}, {"resultId", id}}}});
+            else
+                send({{"jsonrpc", "2.0"}, {"id", message["id"]},
+                      {"result", {{"kind", "full"}, {"resultId", id}, {"items", diagnosticsOf(documents[uri])}}}});
+        } else if (method == "codeman/refresh") {
+            // The server asks the client to pull again
+            send({{"jsonrpc", "2.0"}, {"id", "refresh-1"}, {"method", "workspace/diagnostic/refresh"}, {"params", nullptr}});
+            send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", nullptr}});
         } else if (method == "textDocument/didOpen") {
             const std::string uri = params["textDocument"]["uri"];
             documents[uri] = params["textDocument"]["text"];
@@ -129,6 +159,7 @@ int main()
                 const std::size_t to = offsetOf(text, change["range"]["end"]);
                 text.replace(from, to - from, change["text"].get<std::string>());
             }
+            ++versions[params["textDocument"]["uri"].get<std::string>()];
             publish(uri, text);
         } else if (method == "textDocument/didClose") {
             documents.erase(params["textDocument"]["uri"].get<std::string>());

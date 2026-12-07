@@ -78,6 +78,13 @@ void LanguageServers::start(Server& server)
     server.launchSettings = settings_.userValue("lsp." + def.id + ".path").dump() + settings_.userValue("lsp." + def.id + ".java").dump() +
                             settings_.userValue("lsp." + def.id + ".args").dump() + settings_.userValue("lsp." + def.id + ".bundles").dump();
     server.bundles = 0;
+    // One that imports the build itself waits for trust
+    if (def.requiresTrust && !trusted_) {
+        server.state = State::Stopped;
+        server.detail = def.name + " starts once the project is trusted: it runs the project's build to read it";
+        status();
+        return;
+    }
     // The program and its arguments come from the user's settings only, not the project's (see Settings::userValue)
     const std::string program = findServerProgram(def, settings_.getFromUser("lsp." + def.id + ".path", std::string()));
     if (program.empty()) {
@@ -99,6 +106,7 @@ void LanguageServers::start(Server& server)
             vars[name] = value;
     vars["program"] = program;
     vars["root"] = root_.string();
+    vars["jdk"] = jdkHome ? jdkHome() : std::string();
     if (!stateFolder_.empty()) {
         const fs::path data = stateFolder_ / ("lsp-" + def.id);
         std::error_code ec;
@@ -189,6 +197,9 @@ void LanguageServers::start(Server& server)
     resolve(initialization);
     options.initializationOptions = initialization;
     options.settings = settings;
+    for (const auto& [name, value] : def.environment)
+        if (const std::string v = substitute(value); !v.empty())
+            options.environment.emplace_back(name, v);
     server.client = LspClient::start(options);
     server.detail = program;
     if (!server.client) {
@@ -257,6 +268,13 @@ void LanguageServers::start(Server& server)
             status();
         });
     });
+    server.client->onDiagnosticsRefresh([later] {
+        later([](Server& s) {
+            if (s.client && s.client->pullsDiagnostics())
+                for (auto& [tab, document] : s.documents)
+                    s.client->pullDiagnostics(document.uri);
+        });
+    });
     server.client->onApplyEdit([this, later](const nlohmann::json& edit, LspClient::ApplyReply reply) {
         later([this, edit, reply](Server& s) {
             if (onApplyEdit)
@@ -295,6 +313,8 @@ void LanguageServers::openDocument(Server& server, EditorTab& tab)
         return;
     it->second.pending.clear();
     server.client->didOpen(it->second.uri, it->second.languageId, tab.editor->buffer().text());
+    if (server.client->pullsDiagnostics())
+        server.client->pullDiagnostics(it->second.uri);
 }
 
 void LanguageServers::opened(EditorTab& tab)
@@ -358,6 +378,8 @@ void LanguageServers::reset(EditorTab& tab)
             continue;
         it->second.pending.clear();
         server->client->didChange(it->second.uri, tab.editor->buffer().text());
+        if (server->client->pullsDiagnostics())
+            server->client->pullDiagnostics(it->second.uri);
     }
 }
 
@@ -375,6 +397,9 @@ void LanguageServers::flush()
             else if (kind == 1)
                 server->client->didChange(document.uri, tab->editor->buffer().text());
             document.pending.clear();
+            // A server that doesn't publish is asked: once the last ask is answered
+            if (server->client->pullsDiagnostics())
+                server->client->pullDiagnostics(document.uri);
         }
     }
 }
@@ -437,6 +462,9 @@ void LanguageServers::setTrusted(bool trusted)
         const LanguageServerDef& def = *server->def;
         const bool differs = !def.untrustedSettings.is_null() || !def.untrustedVars.empty() || !def.untrustedArgs.empty();
         if (differs && (server->state == State::Starting || server->state == State::Ready))
+            again.push_back(id);
+        // One that waited for trust starts now; one that runs stops when trust is taken away
+        else if (def.requiresTrust && (trusted ? server->state == State::Stopped : server->state != State::Stopped))
             again.push_back(id);
     }
     for (const std::string& id : again)

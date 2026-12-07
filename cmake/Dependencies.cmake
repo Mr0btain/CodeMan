@@ -32,7 +32,13 @@ FetchContent_Declare(treesitter_java
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR do-not-build
 )
-FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake treesitter_java)
+FetchContent_Declare(treesitter_kotlin
+    GIT_REPOSITORY https://github.com/fwcd/tree-sitter-kotlin.git
+    GIT_TAG 0.3.8
+    GIT_SHALLOW TRUE
+    SOURCE_SUBDIR do-not-build
+)
+FetchContent_MakeAvailable(treesitter treesitter_c treesitter_cpp treesitter_cmake treesitter_java treesitter_kotlin)
 
 add_library(cm_treesitter STATIC "${treesitter_SOURCE_DIR}/lib/src/lib.c")
 target_include_directories(cm_treesitter SYSTEM
@@ -78,6 +84,20 @@ if(MSVC)
     target_compile_options(cm_grammar_java PRIVATE /O2 /w)
 else()
     target_compile_options(cm_grammar_java PRIVATE -O2 -w)
+endif()
+
+# The Kotlin grammar, for the kotlin pack (fwcd's: tree-sitter-grammars' 1.1.0 can't parse an annotation on the line
+# before a class), with its external scanner
+add_library(cm_grammar_kotlin STATIC
+    "${treesitter_kotlin_SOURCE_DIR}/src/parser.c"
+    "${treesitter_kotlin_SOURCE_DIR}/src/scanner.c")
+target_include_directories(cm_grammar_kotlin PRIVATE "${treesitter_kotlin_SOURCE_DIR}/src")
+target_link_libraries(cm_grammar_kotlin PRIVATE cm_treesitter)
+set_target_properties(cm_grammar_kotlin PROPERTIES C_STANDARD 11)
+if(MSVC)
+    target_compile_options(cm_grammar_kotlin PRIVATE /O2 /w)
+else()
+    target_compile_options(cm_grammar_kotlin PRIVATE -O2 -w)
 endif()
 
 # --- miniz: reading the zip archives language servers are downloaded in ---
