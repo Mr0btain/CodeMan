@@ -457,10 +457,19 @@ TEST_CASE("what each operation would run")
     CHECK(operationCommands(git, root, GitOperation::Commit).names == std::vector<std::string>{"gpg.program"});
     CHECK(operationCommands(git, root, GitOperation::Commit).skippable);
     const RepositoryCommands push = operationCommands(git, root, GitOperation::Push);
-    CHECK(push.names == std::vector<std::string>{"core.sshcommand", "credential.helper"});
+    CHECK(push.names == std::vector<std::string>{"core.sshcommand", "credential.helper", "gpg.program"});
     CHECK_FALSE(push.skippable);
     CHECK(operationCommands(git, root, GitOperation::Pull).names ==
           std::vector<std::string>{"core.sshcommand", "credential.helper", "merge.x.driver", "gpg.program"});
+    // A push can sign (push.gpgSign), and fetching can run the command that lists an alternate's refs
+    CHECK(operationCommands(git, root, GitOperation::Push).names ==
+          std::vector<std::string>{"core.sshcommand", "credential.helper", "gpg.program"});
+    runGit(git, root, {"config", "core.alternateRefsCommand", "touch pwned"});
+    const RepositoryCommands fetch = operationCommands(git, root, GitOperation::Fetch);
+    CHECK(std::find(fetch.names.begin(), fetch.names.end(), "core.alternaterefscommand") != fetch.names.end());
+    CHECK_FALSE(fetch.skippable);
+    const std::vector<std::string> without = withoutCommands();
+    CHECK(std::find(without.begin(), without.end(), "push.gpgSign=false") != without.end());
     // Hooks defined in config can't be turned off
     runGit(git, root, {"config", "hook.x.command", "touch pwned"});
     CHECK_FALSE(operationCommands(git, root, GitOperation::Checkout).skippable);

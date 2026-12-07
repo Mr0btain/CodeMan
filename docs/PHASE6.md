@@ -181,8 +181,9 @@ Status: **in progress**. Parts 1 to 4 are done.
   (`GIT_EDITOR=:`), so a merge takes git's own message.
 - **The repository's own commands, for every operation.** Part 3's question before a commit now covers each
   operation (`operationCommands` in `src/vcs/Git.cpp`). Every operation: any program in the hooks folder git uses,
-  `core.hooksPath`, and hooks defined in config (`hook.*`). Commit and pull (a merge commit): signing programs.
-  Fetch, pull and push: credential helpers, `core.sshCommand`, `core.gitProxy`, `core.askpass`, a remote's
+  `core.hooksPath`, and hooks defined in config (`hook.*`). Commit, pull (a merge commit) and push
+  (`push.gpgSign`): signing programs. Fetch, pull and push: credential helpers, `core.sshCommand`, `core.gitProxy`,
+  `core.askpass`, `core.alternateRefsCommand` (which fetch runs to list an alternate's refs), a remote's
   `uploadpack` or `receivepack`, and `protocol.*.allow` (which could let a remote's address run a command). Pull:
   merge drivers. Each answer is kept for exactly what was shown (the latest 16 answers, with the project's
   session). "Switch, Push, ... Without Them" turns hooks and signing off; it isn't offered when what was found

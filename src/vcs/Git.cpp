@@ -428,7 +428,7 @@ std::vector<std::string> withoutCommands()
 {
     std::vector<std::string> args = noHooks();
     // Nothing signed, and the repository's signing programs replaced by git's defaults all the same
-    args.insert(args.end(), {"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "gpg.program=gpg", "-c",
+    args.insert(args.end(), {"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "push.gpgSign=false", "-c", "gpg.program=gpg", "-c",
                              "gpg.ssh.program=ssh-keygen", "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.defaultKeyCommand="});
     return args;
 }
@@ -456,7 +456,8 @@ RepositoryCommands operationCommands(const std::string& git, const fs::path& roo
     const fs::path dir = gitDir(root);
     if (dir.empty())
         return found;
-    const bool signs = operation == GitOperation::Commit || operation == GitOperation::Pull;
+    // A merge commit is signed if the config says; so is a push, with push.gpgSign
+    const bool signs = operation == GitOperation::Commit || operation == GitOperation::Pull || operation == GitOperation::Push;
     const bool network = operation == GitOperation::Fetch || operation == GitOperation::Pull || operation == GitOperation::Push;
     std::vector<fs::path> files = {dir / "config", dir / "config.worktree"};
     std::ifstream common(dir / "commondir");
@@ -485,7 +486,7 @@ RepositoryCommands operationCommands(const std::string& git, const fs::path& roo
             else if (signs && starts("gpg.") && (ends("program") || ends("command")))
                 note(key, value, true);
             else if (network && ((starts("credential.") && ends(".helper")) || key == "core.sshcommand" ||
-                                 key == "core.gitproxy" || key == "core.askpass" ||
+                                 key == "core.gitproxy" || key == "core.askpass" || key == "core.alternaterefscommand" ||
                                  (starts("remote.") && (ends(".uploadpack") || ends(".receivepack"))) ||
                                  (starts("protocol.") && ends("allow"))))
                 note(key, value, false); // how git reaches the remote: there's no going without it

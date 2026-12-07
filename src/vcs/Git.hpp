@@ -140,9 +140,10 @@ struct RepositoryCommands {
 /**
  * What [operation] would run that the repository itself supplies, not the user's own git config. Every operation:
  * the hooks git would find (any program in its hooks folder) and core.hooksPath, and hooks defined in config
- * (hook.*, which can't be turned off). Commit and Pull (a merge commit): signing programs. Fetch, Pull and Push:
- * credential helpers, core.sshCommand, core.gitProxy, core.askpass, a remote's uploadpack or receivepack, and
- * protocol.*.allow (which could let a remote's address run a command). Pull: merge drivers
+ * (hook.*, which can't be turned off). Commit, Pull (a merge commit) and Push (push.gpgSign): signing programs.
+ * Fetch, Pull and Push: credential helpers, core.sshCommand, core.gitProxy, core.askpass,
+ * core.alternateRefsCommand, a remote's uploadpack or receivepack, and protocol.*.allow (which could let a remote's
+ * address run a command). Pull: merge drivers
  */
 RepositoryCommands operationCommands(const std::string& git, const std::filesystem::path& root, GitOperation operation);
 
