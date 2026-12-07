@@ -829,3 +829,40 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-diff-sides { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; gap: 1dp; }
 .cm-diff-side { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; }
 .cm-diff-caption { padding: 2dp 12dp 4dp 12dp; flex: 0 0 auto; }
+
+/* Status bar: commits to push and pull */
+#status-sync { display: flex; flex-direction: row; align-items: center; gap: 1dp; }
+#status-sync svg { width: 11dp; height: 11dp; image-color: var(--tm-text-muted); }
+
+/* Git window: the log */
+.cm-gitlog, #git-log { display: flex; flex-direction: row; flex: 1 1 0; min-height: 0; min-width: 0; }
+.cm-gitlog-left { display: flex; flex-direction: column; flex: 3 1 0; min-width: 0; min-height: 0; }
+.cm-gitlog-bar { padding: 4dp 8dp; flex: 0 0 auto; }
+.cm-gitlog-list { flex: 1 1 0; min-height: 0; overflow-y: auto; padding: 2dp 4dp; focus: auto; tab-index: auto; }
+.cm-gitlog-rule { width: 1dp; flex: 0 0 auto; background-color: var(--tm-hairline); }
+.cm-gitlog-details {
+    flex: 2 1 0; min-width: 0; min-height: 0; overflow-y: auto; padding: 8dp 8dp 8dp 10dp; focus: auto; tab-index: auto;
+}
+.cm-gitlog-row {
+    display: flex; flex-direction: row; align-items: center; gap: 10dp;
+    height: 24dp; padding: 0 8dp; white-space: nowrap; border-radius: var(--tm-radius-chip); cursor: pointer;
+}
+.cm-gitlog-row:hover { background-color: var(--tm-neutral-soft); }
+.cm-gitlog-row.cm-selected { background-color: var(--tm-neutral-soft); }
+.cm-gitlog-list:focus .cm-gitlog-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-gitlog-subject { display: flex; flex-direction: row; align-items: center; gap: 4dp; flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; }
+.cm-gitlog-author { flex: 0 0 auto; width: 120dp; overflow: hidden; white-space: nowrap; }
+.cm-gitlog-date { flex: 0 0 auto; width: 96dp; white-space: nowrap; text-align: right; }
+.cm-gitlog-more { color: var(--tm-accent); cursor: pointer; padding: 6dp 8dp; }
+.cm-gitlog-more:hover { text-decoration: underline; }
+.cm-gitlog-message { display: flex; flex-direction: column; gap: 2dp; padding-bottom: 6dp; }
+.cm-gitlog-body { white-space: pre-wrap; }
+.cm-gitlog-meta { display: flex; flex-direction: row; align-items: center; gap: 4dp; padding: 1dp 0; flex-wrap: wrap; }
+.cm-gitlog-hash { font-family: var(--tm-font-code); }
+.cm-gitlog-details .cm-commit-row { padding-left: 6dp; }
+.cm-gitlog-details:focus .cm-commit-row.cm-selected { background-color: var(--tm-accent-soft); }
+.cm-ref { padding: 0 5dp; border-radius: var(--tm-radius-chip); white-space: nowrap; flex: 0 0 auto; }
+.cm-ref-head { background-color: var(--tm-accent-soft); color: var(--tm-accent); }
+.cm-ref-branch { background-color: var(--tm-success-soft); color: var(--tm-success); }
+.cm-ref-remote { background-color: var(--tm-neutral-soft); color: var(--tm-text-muted); }
+.cm-ref-tag { background-color: var(--tm-warning-soft); color: var(--tm-warning); }

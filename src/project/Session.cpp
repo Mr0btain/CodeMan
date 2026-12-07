@@ -123,7 +123,14 @@ Session Session::fromJson(const Json& json)
             session.toolWindows = json["toolWindows"];
         session.cmakeProfile = json.value("cmakeProfile", std::string());
         session.trusted = json.value("trusted", false);
-        session.gitAllowedCommands = json.value("gitAllowedCommands", std::string());
+        if (const auto it = json.find("gitAllowedCommands"); it != json.end()) {
+            if (it->is_string())
+                session.gitAllowedCommands = {it->get<std::string>()};
+            else if (it->is_array())
+                for (const Json& f : *it)
+                    if (f.is_string())
+                        session.gitAllowedCommands.push_back(f.get<std::string>());
+        }
         session.buildTarget = json.value("buildTarget", std::string());
         if (json.contains("runConfigurations") && json["runConfigurations"].is_array())
             session.runConfigurations = json["runConfigurations"];

@@ -78,6 +78,16 @@ public:
     /** Commands queued or running */
     int pending() const { return pending_; }
 
+    /**
+     * Runs `git [args]` that reaches a remote (fetch, pull, push) on a thread of its own, so a slow remote never
+     * holds up status; then [done] on the UI thread, then reads the status again. One at a time
+     */
+    void network(std::vector<std::string> args, std::string what, Done done);
+    /** What the network command running is ("Pushing"); empty if none */
+    const std::string& networking() const { return networking_; }
+    /** Stops the network command running; its [done] gets a failure */
+    void cancelNetwork();
+
     /** The status changed */
     std::function<void()> onStatus;
     /** HEAD's text of [path] arrived */
@@ -85,7 +95,7 @@ public:
 
 private:
     void run(std::function<void()> job);
-    void worker();
+    void worker(bool network);
     void readStatus();
 
     tmui::App& app_;
@@ -109,6 +119,12 @@ private:
     std::condition_variable wake_;
     std::deque<std::function<void()>> jobs_;
     bool stopping_ = false;
+    // Fetch, pull and push
+    std::thread networkThread_;
+    std::deque<std::function<void()>> networkJobs_;
+    class Process* networkProcess_ = nullptr; // under mutex_
+    bool networkCancelled_ = false;           // under mutex_
+    std::string networking_;
     std::shared_ptr<char> alive_ = std::make_shared<char>();
 };
 

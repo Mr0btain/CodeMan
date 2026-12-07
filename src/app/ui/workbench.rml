@@ -81,7 +81,7 @@
         </div>
         <span id="status-message" class="tm-caption tm-faint"/>
         <div class="cm-spacer"/>
-        <span id="status-branch" class="tm-caption tm-muted cm-status-button cm-hidden"><svg src="codeman://icons/git-branch.svg"/><span id="status-branch-name"/></span>
+        <span id="status-branch" class="tm-caption tm-muted cm-status-button cm-hidden"><svg src="codeman://icons/git-branch.svg"/><span id="status-branch-name"/><span id="status-sync"/></span>
         <span id="status-readonly" class="tm-caption tm-muted cm-status-button"/>
         <span id="status-caret" class="tm-caption cm-status-button"/>
         <span id="status-ending" class="tm-caption tm-muted cm-status-button"/>

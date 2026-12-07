@@ -11,7 +11,8 @@ namespace fs = std::filesystem;
 
 Vcs::Vcs(tmui::App& app, const Settings& settings) : app_(app), settings_(settings)
 {
-    thread_ = std::thread([this] { worker(); });
+    thread_ = std::thread([this] { worker(false); });
+    networkThread_ = std::thread([this] { worker(true); });
 }
 
 Vcs::~Vcs()
@@ -20,9 +21,13 @@ Vcs::~Vcs()
         std::lock_guard lock(mutex_);
         stopping_ = true;
         jobs_.clear();
+        networkJobs_.clear();
+        if (networkProcess_)
+            networkProcess_->terminate();
     }
     wake_.notify_all();
     thread_.join();
+    networkThread_.join();
 }
 
 void Vcs::run(std::function<void()> job)
@@ -31,23 +36,75 @@ void Vcs::run(std::function<void()> job)
         std::lock_guard lock(mutex_);
         jobs_.push_back(std::move(job));
     }
-    wake_.notify_one();
+    wake_.notify_all();
 }
 
-void Vcs::worker()
+void Vcs::worker(bool network)
 {
+    std::deque<std::function<void()>>& jobs = network ? networkJobs_ : jobs_;
     for (;;) {
         std::function<void()> job;
         {
             std::unique_lock lock(mutex_);
-            wake_.wait(lock, [this] { return stopping_ || !jobs_.empty(); });
+            wake_.wait(lock, [&] { return stopping_ || !jobs.empty(); });
             if (stopping_)
                 return;
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
+            job = std::move(jobs.front());
+            jobs.pop_front();
         }
         job();
     }
+}
+
+void Vcs::network(std::vector<std::string> args, std::string what, Done done)
+{
+    if (!active() || !networking_.empty())
+        return;
+    networking_ = std::move(what);
+    const int generation = generation_;
+    const std::string git = git_;
+    const fs::path root = repository_;
+    std::weak_ptr<char> alive = alive_;
+    {
+        std::lock_guard lock(mutex_);
+        networkCancelled_ = false;
+        networkJobs_.push_back([this, generation, git, root, alive, args = std::move(args), done = std::move(done)] {
+            GitResult r = runGit(git, root, args, true, std::nullopt, true, [this](Process* process) {
+                std::lock_guard lock(mutex_);
+                networkProcess_ = process;
+                if (process && (networkCancelled_ || stopping_))
+                    process->terminate();
+            });
+            bool cancelled;
+            {
+                std::lock_guard lock(mutex_);
+                cancelled = networkCancelled_;
+            }
+            if (cancelled) {
+                r.exitCode = -1;
+                r.out = "Stopped.";
+            }
+            app_.post([this, generation, alive, done, r = std::move(r)] {
+                if (alive.expired())
+                    return;
+                networking_.clear();
+                if (generation != generation_)
+                    return;
+                if (done)
+                    done(r);
+                refresh();
+            });
+        });
+    }
+    wake_.notify_all();
+}
+
+void Vcs::cancelNetwork()
+{
+    std::lock_guard lock(mutex_);
+    networkCancelled_ = true;
+    if (networkProcess_)
+        networkProcess_->terminate();
 }
 
 void Vcs::setRoot(const fs::path& projectRoot)

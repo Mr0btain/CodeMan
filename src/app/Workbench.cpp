@@ -48,7 +48,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"selection", {"edit.extendSelection", "edit.shrinkSelection", "edit.selectNextOccurrence",
                    "edit.unselectOccurrence", "edit.selectAllOccurrences", "edit.addCaretAbove", "edit.addCaretBelow",
                    "edit.moveLineUp", "edit.moveLineDown"}},
-    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleCommit", "view.toggleTerminal", "terminal.newTab", "view.toggleNotifications", "view.hideToolWindows",
+    {"view", {"view.toggleProject", "view.toggleStructure", "view.toggleFind", "view.toggleProblems", "view.toggleHierarchy", "view.toggleCMake", "view.toggleCommit", "view.toggleGit", "view.toggleTerminal", "terminal.newTab", "view.toggleNotifications", "view.hideToolWindows",
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
@@ -65,7 +65,8 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
              "debug.editBreakpoint", "debug.toggleBreakpointEnabled", "debug.addFunctionBreakpoint",
              "debug.viewBreakpoints", "debug.removeAllBreakpoints", "test.runAll", "test.rerunFailed", "test.refresh", "view.toggleRun",
              "view.toggleDebug", "view.toggleTests"}},
-    {"git", {"vcs.commit", "vcs.showDiff", "vcs.refresh", "view.toggleCommit"}},
+    {"git", {"vcs.commit", "vcs.push", "vcs.pull", "vcs.fetch", "vcs.cancelNetwork", "vcs.branches", "vcs.newBranch",
+             "vcs.annotate", "vcs.showDiff", "vcs.refresh", "view.toggleCommit", "view.toggleGit"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -122,6 +123,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         project_->restyle();
         editors_->restyleTabs();
         renderCommitView();
+        const GitStatus& status = vcs_->status();
+        if (status.head + "\n" + status.branch != logHead_ || !vcs_->active())
+            logStale_ = true;
     };
     vcs_->onBase = [this](const fs::path&) { ++vcsVersion_; };
     structure_ = std::make_unique<StructureView>(document_->GetElementById("structure"));
@@ -266,6 +270,25 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     diffView_ = std::make_unique<DiffView>(document_->GetElementById("diff-view"), document_->GetElementById("editors"));
     diffView_->setColors(app_.theme().colors());
     diffView_->onClose = [this] { editors_->focusActive(); };
+    gitLog_ = std::make_unique<GitLogView>(document_->GetElementById("git-log"));
+    gitLog_->onSelect = [this](const GitCommit& commit) { showCommitDetails(commit); };
+    gitLog_->onFileDiff = [this](const GitCommit& commit, const GitCommitFile& file) { showCommitFileDiff(commit, file); };
+    gitLog_->onMore = [this] {
+        if (!vcs_->active() || logLoading_)
+            return;
+        logLoading_ = true;
+        const std::string git = vcs_->git();
+        const fs::path root = vcs_->repository();
+        const int skip = int(gitLog_->count());
+        vcs_->background([this, git, root, skip]() -> std::function<void()> {
+            std::vector<GitCommit> commits = parseLog(runGit(git, root, logArgs(300, skip)).out);
+            return [this, commits = std::move(commits)]() mutable {
+                logLoading_ = false;
+                const bool more = commits.size() == 300;
+                gitLog_->appendCommits(std::move(commits), more);
+            };
+        });
+    };
     terminalView_ = std::make_unique<TerminalView>(app_, document_->GetElementById("terminal"));
     terminalView_->folder = [this] { return root_; };
     terminalView_->shell = [this] {
@@ -549,6 +572,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
                 return;
             }
     });
+    listen(document_->GetElementById("status-branch"), Rml::EventId::Click, [this](Rml::Event&) { showBranches(); });
     for (const char* id : {"status-ending", "status-encoding", "status-caret", "status-readonly"})
         listen(document_->GetElementById(id), Rml::EventId::Click, [this, id](Rml::Event& event) {
             statusMenu(id, event.GetCurrentElement());
@@ -838,8 +862,26 @@ void Workbench::addCommands()
                    [this] { return vcs_->active(); }, "codeman://icons/git-commit.svg"});
     commands_.add({"vcs.showDiff", "Show Diff", "Git", [this] { showFileDiff(); },
                    [this] { return vcs_->active() && editors_->active(); }});
-    commands_.add({"vcs.refresh", "Refresh Git Status", "Git", [this] { vcs_->refresh(); }, [this] { return vcs_->active(); },
-                   "refresh-cw"});
+    commands_.add({"vcs.refresh", "Refresh Git Status", "Git",
+                   [this] {
+                       vcs_->refresh();
+                       logStale_ = true;
+                   },
+                   [this] { return vcs_->active(); }, "refresh-cw"});
+    commands_.add({"view.toggleGit", "Git", "View", [this] { tools_->activate("git"); }, haveProject,
+                   "codeman://icons/git-branch.svg"});
+    const auto gitOn = [this] { return vcs_->active(); };
+    const auto canSync = [this] { return vcs_->active() && vcs_->networking().empty() && !vcs_->status().head.empty(); };
+    commands_.add({"vcs.branches", "Branches…", "Git", [this] { showBranches(); }, gitOn, "codeman://icons/git-branch.svg"});
+    commands_.add({"vcs.newBranch", "New Branch…", "Git", [this] { newBranchDialog(); },
+                   [this] { return vcs_->active() && !vcs_->status().head.empty(); }, "plus"});
+    commands_.add({"vcs.fetch", "Fetch", "Git", [this] { syncRepository(GitOperation::Fetch); }, canSync, "refresh-cw"});
+    commands_.add({"vcs.pull", "Pull", "Git", [this] { syncRepository(GitOperation::Pull); }, canSync, "download"});
+    commands_.add({"vcs.push", "Push", "Git", [this] { syncRepository(GitOperation::Push); }, canSync, "upload"});
+    commands_.add({"vcs.cancelNetwork", "Stop Fetch, Pull or Push", "Git", [this] { vcs_->cancelNetwork(); },
+                   [this] { return !vcs_->networking().empty(); }, "x"});
+    commands_.add({"vcs.annotate", "Annotate with Git Blame", "Git", [this] { toggleBlame(); },
+                   [this] { return vcs_->active() && editors_->active() && !vcs_->status().head.empty(); }});
     commands_.add({"view.toggleTerminal", "Terminal", "View", [this] { tools_->activate("terminal"); }, {},
                    "codeman://icons/terminal.svg"});
     commands_.add({"terminal.newTab", "New Terminal Tab", "View", [this] {
@@ -1130,30 +1172,45 @@ void Workbench::commitChanges(const std::string& text, bool amend)
     if (!vcs_->active())
         return;
     saveQuietly(); // so a file changed again after staging shows as changed in the window afterwards
-    std::string commands, fingerprint;
-    for (const std::string& c : commitCommands(vcs_->git(), vcs_->repository(), &fingerprint))
-        commands += (commands.empty() ? "" : ", ") + c;
+    withRepositoryCommands(GitOperation::Commit, "Commit",
+                           [this, text, amend](bool repositoryCommands) { runCommit(text, amend, repositoryCommands); });
+}
+
+void Workbench::withRepositoryCommands(GitOperation operation, const std::string& what, std::function<void(bool)> go)
+{
+    const RepositoryCommands found = operationCommands(vcs_->git(), vcs_->repository(), operation);
     // The answer holds for exactly what was shown: changed hooks or settings are asked about again
-    if (commands.empty() || fingerprint == gitAllowedCommands_) {
-        runCommit(text, amend, true);
+    if (found.names.empty() ||
+        std::find(gitAllowedCommands_.begin(), gitAllowedCommands_.end(), found.fingerprint) != gitAllowedCommands_.end()) {
+        go(true);
         return;
     }
-    // The repository's own hooks or signing program: a folder from someone else can carry them
+    std::string commands;
+    for (const std::string& c : found.names)
+        commands += (commands.empty() ? "" : ", ") + c;
+    std::string verb = gitOperationName(operation);
+    for (char& c : verb)
+        c = char(std::tolower(static_cast<unsigned char>(c)));
+    // The repository's own hooks, signing program or credential helper: a folder from someone else can carry them
     auto dialog = std::make_shared<tmui::Dialog>(tmui::Dialog::open(
-        app_.context(), {.title = "Run this repository's commit commands?",
-                         .description = "Committing runs commands that come with this repository, not with your own git "
-                                        "settings: " + commands + ". A folder from someone else can carry them. Run them "
-                                        "only if you trust where it came from."}));
+        app_.context(),
+        {.title = "Run this repository's " + verb + " commands?",
+         .description = what + " runs commands that come with this repository, not with your own git settings: " + commands +
+                        ". A folder from someone else can carry them. Run them only if you trust where it came from." +
+                        (found.skippable ? "" : " Some of them decide how git connects or merges, so it can't go without them.")}));
     dialog->addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog] { dialog->close(); });
-    dialog->addAction("Commit Without Them", {.variant = tmui::Variant::Secondary}, [this, dialog, text, amend] {
+    if (found.skippable)
+        dialog->addAction(what + " Without Them", {.variant = tmui::Variant::Secondary}, [dialog, go] {
+            dialog->close();
+            go(false);
+        });
+    dialog->addAction("Run Them", {}, [this, dialog, go, fingerprint = found.fingerprint] {
         dialog->close();
-        runCommit(text, amend, false);
-    });
-    dialog->addAction("Run Them", {}, [this, dialog, text, amend, fingerprint] {
-        dialog->close();
-        gitAllowedCommands_ = fingerprint;
+        gitAllowedCommands_.push_back(fingerprint);
+        if (gitAllowedCommands_.size() > 16)
+            gitAllowedCommands_.erase(gitAllowedCommands_.begin());
         saveSessionNow();
-        runCommit(text, amend, true);
+        go(true);
     });
 }
 
@@ -1236,6 +1293,476 @@ void Workbench::showFileDiff()
             diffView_->show(path, title, std::move(left), std::move(right));
         };
     });
+}
+
+namespace {
+
+/** The end of git's output, for a message: its last few lines */
+std::string gitWords(const GitResult& r)
+{
+    std::string out = r.out;
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ' || out.back() == '\r'))
+        out.pop_back();
+    if (out.empty())
+        return r.missing ? "git couldn't be started" : "git exited with " + std::to_string(r.exitCode);
+    // Progress lines end in \r; keep what's after the last one
+    std::string clean;
+    for (std::size_t pos = 0; pos <= out.size();) {
+        std::size_t end = out.find('\n', pos);
+        if (end == std::string::npos)
+            end = out.size();
+        std::string line = out.substr(pos, end - pos);
+        if (const std::size_t cr = line.rfind('\r'); cr != std::string::npos)
+            line = line.substr(cr + 1);
+        if (!line.empty())
+            clean += (clean.empty() ? "" : "\n") + line;
+        pos = end + 1;
+    }
+    std::vector<std::string> lines;
+    for (std::size_t pos = 0; pos <= clean.size();) {
+        std::size_t end = clean.find('\n', pos);
+        if (end == std::string::npos)
+            end = clean.size();
+        lines.push_back(clean.substr(pos, end - pos));
+        pos = end + 1;
+    }
+    std::string text;
+    for (std::size_t i = lines.size() > 4 ? lines.size() - 4 : 0; i < lines.size(); ++i)
+        text += (text.empty() ? "" : "\n") + lines[i];
+    return text;
+}
+
+/** "2026-03-04  Ann": a blamed line's column */
+std::string blameText(const GitBlameLine& line)
+{
+    if (line.hash.empty())
+        return {};
+    const std::time_t t = std::time_t(line.time);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    char date[16];
+    std::strftime(date, sizeof date, "%Y-%m-%d", &tm);
+    std::string author = line.author;
+    // Up to 14 characters of it, cut on a character's start
+    std::size_t chars = 0, cut = author.size();
+    for (std::size_t i = 0; i < author.size(); ++i)
+        if ((static_cast<unsigned char>(author[i]) & 0xC0) != 0x80 && chars++ == 14) {
+            cut = i;
+            break;
+        }
+    if (cut < author.size())
+        author = author.substr(0, cut) + "…";
+    return std::string(date) + "  " + author;
+}
+
+} // namespace
+
+void Workbench::loadLog()
+{
+    logStale_ = false;
+    if (!vcs_->active()) {
+        std::string note = "This project isn't in a git repository.";
+        if (!hasProject())
+            note = "Open a project to see its history.";
+        else if (!vcs_->repository().empty() && vcs_->git().empty())
+            note = "git wasn't found. Install it, or set git.path in your settings.";
+        else if (!vcs_->blocked().empty())
+            note = "Git is off for this project: " + vcs_->blocked() + ".";
+        gitLog_->setNote(note);
+        return;
+    }
+    const GitStatus& repo = vcs_->status();
+    logHead_ = repo.head + "\n" + repo.branch;
+    if (repo.head.empty()) {
+        gitLog_->setCommits({}, false);
+        return;
+    }
+    logLoading_ = true;
+    constexpr int page = 300;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    vcs_->background([this, git, root]() -> std::function<void()> {
+        std::vector<GitCommit> commits = parseLog(runGit(git, root, logArgs(page)).out);
+        return [this, commits = std::move(commits)]() mutable {
+            logLoading_ = false;
+            const bool more = commits.size() == std::size_t(page);
+            gitLog_->setCommits(std::move(commits), more);
+            if (!logSelect_.empty()) {
+                if (!gitLog_->selectHash(logSelect_))
+                    status("That commit isn't in the loaded log");
+                logSelect_.clear();
+            }
+        };
+    });
+}
+
+void Workbench::showCommit(const std::string& hash)
+{
+    tools_->show("git", false);
+    if (gitLog_->selectHash(hash)) {
+        gitLog_->focus();
+        return;
+    }
+    // Not loaded (yet): once the log is in
+    logSelect_ = hash;
+    if (!logLoading_)
+        loadLog();
+}
+
+void Workbench::showCommitDetails(const GitCommit& commit)
+{
+    if (!vcs_->active())
+        return;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    vcs_->background([this, git, root, commit]() -> std::function<void()> {
+        const GitResult message = runGit(git, root, {"show", "-s", "--format=%B", commit.hash, "--"});
+        std::vector<GitCommitFile> files = parseCommitFiles(runGit(git, root, commitFilesArgs(commit)).out, root);
+        return [this, root, hash = commit.hash, text = message.exitCode == 0 ? message.out : std::string(),
+                files = std::move(files)]() mutable { gitLog_->setDetails(hash, text, std::move(files), root); };
+    });
+}
+
+void Workbench::showCommitFileDiff(const GitCommit& commit, const GitCommitFile& file)
+{
+    if (!vcs_->active())
+        return;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    vcs_->background([this, git, root, commit, file]() -> std::function<void()> {
+        const std::string parent = commit.parents.empty() ? std::string() : commit.parents[0];
+        const fs::path from = file.from.empty() ? file.path : file.from;
+        DiffSide left{parent.empty() ? "Nothing before" : parent.substr(0, 8),
+                      parent.empty() || file.letter == 'A' ? std::string() : textAt(git, root, parent, from).value_or("")};
+        DiffSide right{commit.hash.substr(0, 8), file.letter == 'D' ? std::string() : textAt(git, root, commit.hash, file.path).value_or("")};
+        const std::string title = file.path.lexically_relative(root).generic_string() + " in " + commit.hash.substr(0, 8);
+        return [this, path = file.path, title, left = std::move(left), right = std::move(right)]() mutable {
+            diffView_->show(path, title, std::move(left), std::move(right));
+        };
+    });
+}
+
+void Workbench::showBranches()
+{
+    if (!vcs_->active())
+        return;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    vcs_->background([this, git, root]() -> std::function<void()> {
+        std::vector<GitBranch> branches = parseBranches(runGit(git, root, branchesArgs()).out);
+        return [this, branches = std::move(branches)] {
+            quick_.open("Git Branches", "Branch name", [this, branches](const std::string& query) {
+                std::vector<QuickItem> items;
+                auto action = [&](const std::string& text, const std::string& command) {
+                    if (!query.empty() && !fuzzyMatch(query, text).matched)
+                        return;
+                    QuickItem item;
+                    item.section = "Actions";
+                    item.text = text;
+                    item.detail = keymap_.shortcutText(command);
+                    item.enabled = commands_.isEnabled(command);
+                    item.run = [this, command] { commands_.run(command); };
+                    items.push_back(std::move(item));
+                };
+                action("New Branch…", "vcs.newBranch");
+                action("Fetch", "vcs.fetch");
+                action("Pull", "vcs.pull");
+                action("Push", "vcs.push");
+                for (const GitBranch& b : branches) {
+                    QuickItem item;
+                    item.section = b.remote ? "Remote Branches" : "Local Branches";
+                    item.text = b.name;
+                    if (!query.empty()) {
+                        FuzzyMatch match = fuzzyMatch(query, b.name);
+                        if (!match.matched)
+                            continue;
+                        item.positions = std::move(match.positions);
+                    }
+                    std::string detail = b.current ? "current" : "";
+                    if (!b.upstream.empty())
+                        detail += (detail.empty() ? "" : " · ") + b.upstream;
+                    if (!b.track.empty())
+                        detail += (detail.empty() ? "" : " · ") + b.track;
+                    item.detail = detail;
+                    // A remote branch that has a local one of its name: that one
+                    std::string target = b.name;
+                    bool remote = b.remote;
+                    if (b.remote) {
+                        const std::string local = b.name.substr(b.name.find('/') + 1);
+                        for (const GitBranch& l : branches)
+                            if (!l.remote && l.name == local) {
+                                target = local;
+                                remote = false;
+                            }
+                    }
+                    const bool current = b.current;
+                    item.run = [this, target, remote, current] {
+                        if (current)
+                            status("Already on " + target);
+                        else
+                            checkoutBranch(target, remote);
+                    };
+                    items.push_back(std::move(item));
+                }
+                return items;
+            });
+        };
+    });
+}
+
+void Workbench::checkoutBranch(const std::string& branch, bool remote)
+{
+    if (!vcs_->active() || !validBranchName(branch))
+        return;
+    saveQuietly(); // git switch reads the files on disk
+    withRepositoryCommands(GitOperation::Checkout, "Switch", [this, branch, remote](bool repositoryCommands) {
+        std::vector<std::string> args = repositoryCommands ? std::vector<std::string>() : withoutCommands();
+        for (std::string& a : switchArgs(branch, remote))
+            args.push_back(std::move(a));
+        vcs_->command(args, std::nullopt, [this, branch, remote](const GitResult& r) {
+            if (r.exitCode == 0)
+                status("Switched to " + (remote ? branch.substr(branch.find('/') + 1) : branch));
+            else
+                message("Couldn't switch to " + branch + ": " + gitWords(r));
+        });
+    });
+}
+
+void Workbench::createBranch(const std::string& name)
+{
+    if (!vcs_->active() || !validBranchName(name))
+        return;
+    saveQuietly();
+    withRepositoryCommands(GitOperation::Checkout, "Switch", [this, name](bool repositoryCommands) {
+        std::vector<std::string> args = repositoryCommands ? std::vector<std::string>() : withoutCommands();
+        for (std::string& a : newBranchArgs(name))
+            args.push_back(std::move(a));
+        vcs_->command(args, std::nullopt, [this, name](const GitResult& r) {
+            if (r.exitCode == 0)
+                status("Made branch " + name);
+            else
+                message("Couldn't make branch " + name + ": " + gitWords(r));
+        });
+    });
+}
+
+void Workbench::newBranchDialog()
+{
+    if (!vcs_->active())
+        return;
+    auto field = std::make_shared<tmui::TextField>();
+    const std::string from = vcs_->status().headName();
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(), {.title = "New Branch", .description = from.empty() ? "" : "From " + from + ", and switched to.",
+                         .maxWidth = 420.f, .dismissOnOutsideClick = false});
+    Rml::Element* content = dialog.content();
+    if (!content)
+        return;
+    *field = tmui::TextField(content, {.label = "Name", .placeholder = "feature/name"});
+    auto create = [this, field, dialog]() mutable {
+        std::string name = field->value();
+        name.erase(0, name.find_first_not_of(" \t"));
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\t'))
+            name.pop_back();
+        if (!validBranchName(name)) {
+            field->setError(name.empty() ? "A name, please" : "Git can't take that name");
+            return;
+        }
+        dialog.close();
+        createBranch(name);
+    };
+    field->onSubmit([create](const std::string&) mutable { create(); });
+    dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog]() mutable { dialog.close(); });
+    dialog.addAction("Create", {.variant = tmui::Variant::Primary}, create);
+    field->focus();
+}
+
+void Workbench::syncRepository(GitOperation operation)
+{
+    if (!vcs_->active() || !vcs_->networking().empty())
+        return;
+    const GitStatus& s = vcs_->status();
+    const std::string branch = s.branch;
+    if (operation == GitOperation::Pull)
+        saveQuietly(); // pull writes the files
+    if (operation == GitOperation::Push && branch.empty()) {
+        message("Push needs a branch: HEAD is detached");
+        return;
+    }
+    if (operation == GitOperation::Push && !validBranchName(branch)) {
+        message("Push needs a branch name git takes, not " + branch);
+        return;
+    }
+    const bool hasUpstream = !s.upstream.empty();
+    const std::string what = gitOperationName(operation);
+    auto start = [this, operation, branch, what](const std::string& remote, bool repositoryCommands) {
+        std::vector<std::string> args = repositoryCommands ? std::vector<std::string>() : withoutCommands();
+        std::vector<std::string> command = operation == GitOperation::Fetch ? fetchArgs()
+                                           : operation == GitOperation::Pull ? pullArgs()
+                                                                              : pushArgs(branch, remote);
+        args.insert(args.end(), command.begin(), command.end());
+        const std::string doing = operation == GitOperation::Fetch ? "Fetching" : operation == GitOperation::Pull ? "Pulling" : "Pushing";
+        status(doing + "…");
+        vcs_->network(args, doing, [this, operation, branch, remote, what](const GitResult& r) {
+            logStale_ = true;
+            if (r.exitCode != 0) {
+                message(what + " failed: " + gitWords(r));
+                return;
+            }
+            if (operation == GitOperation::Push)
+                status(remote.empty() ? "Pushed " + branch : "Pushed " + branch + " to " + remote + ", and it tracks it now");
+            else if (operation == GitOperation::Pull)
+                status(r.out.find("Already up to date") != std::string::npos ? "Already up to date" : "Pulled");
+            else
+                status("Fetched");
+        });
+    };
+    auto ask = [this, operation, what, start](const std::string& remote) {
+        withRepositoryCommands(operation, what, [start, remote](bool repositoryCommands) { start(remote, repositoryCommands); });
+    };
+    if (operation != GitOperation::Push || hasUpstream) {
+        ask({});
+        return;
+    }
+    // No upstream yet: origin, or the only remote
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    vcs_->background([this, git, root, branch, ask]() -> std::function<void()> {
+        std::vector<std::string> remotes;
+        const GitResult r = runGit(git, root, {"remote"});
+        for (std::size_t pos = 0; pos < r.out.size();) {
+            std::size_t end = r.out.find('\n', pos);
+            if (end == std::string::npos)
+                end = r.out.size();
+            std::string name = r.out.substr(pos, end - pos);
+            if (!name.empty() && name.front() != '-')
+                remotes.push_back(name);
+            pos = end + 1;
+        }
+        return [this, remotes, branch, ask] {
+            if (remotes.empty()) {
+                message("Nothing to push to: this repository has no remote. Add one with git remote add.");
+                return;
+            }
+            const bool origin = std::find(remotes.begin(), remotes.end(), "origin") != remotes.end();
+            if (!origin && remotes.size() > 1) {
+                message(branch + " has no upstream, and there are several remotes. Push it once with git push -u <remote> " + branch + ".");
+                return;
+            }
+            ask(origin ? "origin" : remotes[0]);
+        };
+    });
+}
+
+void Workbench::toggleBlame()
+{
+    EditorTab* tab = editors_->active();
+    if (!tab || !vcs_->active())
+        return;
+    if (blames_.erase(tab)) {
+        tab->editor->setAnnotations({});
+        return;
+    }
+    if (vcs_->status().changeOf(tab->path) == GitChange::Untracked) {
+        message(tab->path.filename().string() + " isn't in git yet: nothing to annotate");
+        return;
+    }
+    runBlame(*tab);
+}
+
+void Workbench::runBlame(EditorTab& tab)
+{
+    Blame& blame = blames_[&tab];
+    blame.loading = true;
+    blame.head = vcs_->status().head;
+    const std::string git = vcs_->git();
+    const fs::path root = vcs_->repository();
+    const fs::path path = tab.path;
+    std::string text = tab.editor->buffer().text();
+    const EditorTab* key = &tab;
+    vcs_->background([this, git, root, path, key, text = std::move(text)]() mutable -> std::function<void()> {
+        const GitResult r = runGit(git, root, blameArgs(root, path), true, text);
+        std::vector<GitBlameLine> lines = r.exitCode == 0 ? parseBlame(r.out) : std::vector<GitBlameLine>();
+        return [this, key, r, text = std::move(text), lines = std::move(lines)]() mutable {
+            const auto it = blames_.find(key);
+            if (it == blames_.end())
+                return; // turned off, or the tab closed
+            if (r.exitCode != 0) {
+                blames_.erase(it);
+                message("Couldn't annotate: " + gitWords(r));
+                return;
+            }
+            it->second.loading = false;
+            it->second.text = std::move(text);
+            it->second.lines = std::move(lines);
+            it->second.state = std::uint64_t(-1); // shown on the next frame
+        };
+    });
+}
+
+void Workbench::updateBlames()
+{
+    if (blames_.empty())
+        return;
+    std::vector<const EditorTab*> live;
+    for (int g = 0; g < editors_->groupCount(); ++g)
+        for (EditorTab* tab : editors_->tabs(g))
+            live.push_back(tab);
+    for (auto it = blames_.begin(); it != blames_.end();) {
+        if (std::find(live.begin(), live.end(), it->first) == live.end()) {
+            it = blames_.erase(it);
+            continue;
+        }
+        EditorTab* tab = const_cast<EditorTab*>(it->first);
+        Blame& blame = it->second;
+        if (!blame.loading && !vcs_->status().head.empty() && blame.head != vcs_->status().head) {
+            // A commit or a checkout: what's blamed on whom changed
+            runBlame(*tab);
+            ++it;
+            continue;
+        }
+        const std::uint64_t state = tab->editor->model().stateId() ^ (std::uint64_t(tab->editor->buffer().length()) << 32);
+        if (blame.loading || blame.state == state) {
+            ++it;
+            continue;
+        }
+        blame.state = state;
+        // The blamed text's lines follow edits: an unchanged line keeps its commit, an edited one has none
+        const std::string text = tab->editor->buffer().text();
+        const std::size_t lineCount = tab->editor->buffer().lineCount();
+        std::vector<std::string> column(lineCount);
+        blame.shown.assign(lineCount, std::string());
+        const std::vector<LineChange> changes = diffLines(blame.text, text);
+        std::size_t oldLine = 0, newLine = 0;
+        auto copyUntil = [&](std::size_t newEnd) {
+            for (; newLine < newEnd && newLine < lineCount; ++newLine, ++oldLine)
+                if (oldLine < blame.lines.size()) {
+                    column[newLine] = blameText(blame.lines[oldLine]);
+                    blame.shown[newLine] = blame.lines[oldLine].hash;
+                }
+        };
+        for (const LineChange& c : changes) {
+            copyUntil(c.line);
+            newLine = c.line + c.count;
+            oldLine = c.baseLine + c.baseCount;
+        }
+        copyUntil(lineCount);
+        // Not empty, so the column stays while every line is new
+        if (std::all_of(column.begin(), column.end(), [](const std::string& t) { return t.empty(); }) && !column.empty())
+            column[0] = " ";
+        tab->editor->setAnnotations(std::move(column));
+        tab->editor->onAnnotationClick([this, key = it->first](std::size_t line) {
+            const auto found = blames_.find(key);
+            if (found == blames_.end() || line >= found->second.shown.size() || found->second.shown[line].empty())
+                return;
+            showCommit(found->second.shown[line]);
+        });
+        ++it;
+    }
 }
 
 void Workbench::vcsChanged()
@@ -2859,8 +3386,21 @@ void Workbench::afterFrame()
         if (shown && s.head.empty() && name.empty())
             name = "No commits";
         show("status-branch-name", name);
+        // Commits to push and to pull, and what's on the way
+        std::string sync;
+        if (shown && s.ahead > 0)
+            sync += "<svg src=\"codeman://icons/arrow-up.svg\"/>" + std::to_string(s.ahead);
+        if (shown && s.behind > 0)
+            sync += "<svg src=\"codeman://icons/arrow-down.svg\"/>" + std::to_string(s.behind);
+        if (shown && !vcs_->networking().empty())
+            sync += " " + vcs_->networking() + "…";
+        if (Rml::Element* e = document_->GetElementById("status-sync"); e && e->GetInnerRML() != sync)
+            e->SetInnerRML(sync);
     }
     updateLineChanges();
+    updateBlames();
+    if (logStale_ && !logLoading_ && tools_->visible("git"))
+        loadLog();
     commitView_->setBusy(vcs_->pending() > 0);
     diffView_->update();
     renderBreadcrumb();
@@ -3325,6 +3865,14 @@ void Workbench::addToolWindows()
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"commit\"/>"); },
                  .focus = [this] { commitView_->focus(); },
                  .actions = {{"refresh-cw", "Refresh", [this] { vcs_->refresh(); }}}});
+    tools_->add({.id = "git",
+                 .title = "Git",
+                 .icon = "codeman://icons/git-branch.svg",
+                 .dock = Dock::Bottom,
+                 .command = "view.toggleGit",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"git-log\"/>"); },
+                 .focus = [this] { gitLog_->focus(); },
+                 .actions = {{"refresh-cw", "Refresh", [this] { loadLog(); }}}});
     tools_->add({.id = "terminal",
                  .title = "Terminal",
                  .icon = "codeman://icons/terminal.svg",

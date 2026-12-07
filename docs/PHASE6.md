@@ -1,13 +1,14 @@
 # Phase 6: Terminal, VCS and search
 
-Status: **in progress**. Parts 1, 2 and 3 are done.
+Status: **in progress**. Parts 1 to 4 are done.
 
 - **Part 1: the Terminal window.** libvterm and a pseudo-terminal, the user's shell in tabs, colors, scrollback,
   selection and the clipboard, and links to `file:line` in the output.
 - **Part 2: git status.** Changed-line markers in the gutter, file colors in the project tree and tabs, and the
   branch in the status bar.
 - **Part 3: committing.** A Commit window (stage, unstage, commit, amend) and a side-by-side diff viewer.
-- **Part 4: branches and history.** Switching and creating branches, the log, blame annotations, push and pull.
+- **Part 4: branches and history.** Switching and creating branches, the log, blame annotations, fetch, push and
+  pull.
 - **Part 5: getting around.** Go to class and symbol, and recent locations.
 
 ## The Terminal window (part 1)
@@ -137,9 +138,73 @@ Status: **in progress**. Parts 1, 2 and 3 are done.
   nothing against the file. Git > Show Diff: HEAD against the active editor's
   text, saved or not. Texts are read with `git cat-file` on git's worker thread.
 
-## Self-test (209 of 209 pass)
+## Branches and history (part 4)
 
-The Phase 5 checks pass. These are new in part 3, in the same repository:
+![The Git window](phase6/log.png)
+
+- **The Git window** (`src/app/GitLogView.cpp`; View > Git, Alt+9, in the bottom dock) lists the commits of every
+  branch, remote branch and tag, newest first (`git log --branches --remotes --tags HEAD`), 300 at a time with Load
+  more at the end. Each row has the commit's branches and tags as chips (HEAD's branch in the accent color, other
+  local branches green, remote ones grey, tags yellow), its subject, author and date ("Today 14:03", "Mar 4",
+  "Mar 4, 2025"). The filter matches the subject, the author, a hash's start, or a branch or tag name. It's read
+  when the window shows and again when HEAD or the branch changes, after a fetch, pull or push, or with its Refresh.
+- **A commit's details** are on the right: the whole message, the author and email, the date and the hash, and the
+  files it changed against its first parent (`git diff-tree --name-status -M`; everything, for the first commit),
+  renames with where they came from. A double click or Enter on a file shows its diff: the parent's text against the
+  commit's, both read with `git cat-file`.
+
+![Blame in the gutter](phase6/blame.png)
+
+- **Blame.** Git > Annotate with Git Blame puts each line's date and author in a column left of the line numbers.
+  It's `git blame --porcelain --contents -` with the editor's text on stdin, so unsaved edits count. As the text
+  changes, the blamed text's lines are followed with the line diff: an unchanged line keeps its commit, and a new or
+  edited one has none. A commit or a checkout runs it again. A click on a line's annotation shows its commit in the
+  Git window. Annotate again takes the column away.
+
+![The branches popup](phase6/branches.png)
+
+- **Branches.** A click on the branch in the status bar, or Git > Branches… (Ctrl+Shift+`), opens a popup: New
+  Branch…, Fetch, Pull and Push, then the local branches (the current one marked, with its upstream and how far ahead
+  or behind) and the remote ones, filtered as you type. Choosing a local branch switches to it (`git switch`);
+  choosing a remote one switches to the local branch of its name if there is one, or makes one that tracks it
+  (`git switch --track`). New Branch… asks for a name, checks it as git would (`check-ref-format`'s rules, and no
+  leading `-`), and makes it at HEAD and switches to it (`git switch -c`). Files are saved first. When git refuses
+  (changes that would be overwritten), its words are shown. Submodules aren't touched (`--no-recurse-submodules`).
+- **Fetch, pull and push** (Git menu; Pull is Ctrl+T, Push Ctrl+Shift+K). Fetch is `git fetch --all --prune`; pull is
+  `git pull --no-edit`, merging or rebasing as the user's git config says; push is `git push`, or for a branch with
+  no upstream, `git push -u` to `origin` (or the only remote), so it tracks it after. They're the only commands
+  allowed to reach a remote, and run on a thread of their own, so a slow remote never holds up status. The status
+  bar says what's running and shows the commits to push and to pull (arrows with counts); Git > Stop Fetch, Pull or
+  Push ends it. No submodule is fetched or pushed. git runs in a session of its own, with no terminal: ssh can't
+  stop to ask for a passphrase on the one CodeMan was started from (an ssh agent or an askpass program works), and
+  `GIT_TERMINAL_PROMPT=0` stops git asking for a password. Every git command runs with no editor
+  (`GIT_EDITOR=:`), so a merge takes git's own message.
+- **The repository's own commands, for every operation.** Part 3's question before a commit now covers each
+  operation (`operationCommands` in `src/vcs/Git.cpp`). Every operation: any program in the hooks folder git uses,
+  `core.hooksPath`, and hooks defined in config (`hook.*`). Commit and pull (a merge commit): signing programs.
+  Fetch, pull and push: credential helpers, `core.sshCommand`, `core.gitProxy`, `core.askpass`, a remote's
+  `uploadpack` or `receivepack`, and `protocol.*.allow` (which could let a remote's address run a command). Pull:
+  merge drivers. Each answer is kept for exactly what was shown (the latest 16 answers, with the project's
+  session). "Switch, Push, ... Without Them" turns hooks and signing off; it isn't offered when what was found
+  decides how git connects or merges, or is a hook defined in config, which no setting turns off.
+
+## Self-test (223 of 223 pass)
+
+The Phase 5 checks pass. The sample repository has its own `user.name` and `user.email`, so commits made from
+the Commit window (and the pictures) show nobody's name. These are new in part 4:
+
+- The Git window lists the four commits, newest first, with HEAD's branch on the first.
+- Down selects the commit before; its changed file is listed, and its diff is the parent against the commit.
+- The filter finds a commit by its subject.
+- Annotate shows each line's date and author; a line typed at the top has none and the rest move down with the text.
+- Showing a line's commit selects it in the Git window; Annotate again takes the column away.
+- New Branch makes `part4` and switches to it; the branches popup lists it as current, and choosing `main`
+  switches back.
+- Push sends `main`, which has no upstream, to a bare `origin` and tracks it. A commit pushed from another clone shows
+  as one to pull after Fetch (the status bar's down arrow), and Pull brings it in.
+- A `pre-push` hook is asked about, and Push Without Them pushes without running it.
+
+These are new in part 3, in the same repository:
 
 - The Commit window lists the changed `main.cpp` and the unversioned `notes.txt`; a click on the row's + stages it.
 - Commit is off without a message and on with one.
@@ -178,7 +243,13 @@ ignored folders, ahead and behind, a detached HEAD, no commits), the config chec
 an include found), and a real repository: status, HEAD's text of a file and of a dotfile, and none for an untracked
 one. For part 3 they cover staging and unstaging (a file named `*.txt`, before and after the first commit, a deleted
 file, the staged text), that staging runs no `post-index-change` hook, and what a commit would run: a hook found and
-`gpg.program` found, a commit without them that doesn't run the hook, and one with them that does.
+`gpg.program` found, a commit without them that doesn't run the hook, and one with them that does. For part 4
+they cover parsing branches (upstreams, `gone`, a remote's HEAD left out), the log (refs, a separator in a subject),
+`diff-tree` output (renames, spaces) and blame (repeated commits, lines not committed); branch names git refuses;
+and, in real repositories, the log and its paging, a commit's files, text at a commit, blame of unsaved text, a new
+branch with and without its `post-checkout` hook, and push (with `-u`), fetch, pull and checking out a remote
+branch against a bare remote. What each operation would run: a credential helper and `core.sshCommand` for push
+(not skippable) but not for commit, merge drivers only for pull, and `hook.*` never skippable.
 
 The unit tests in `tests/terminal_tests.cpp` cover the screen (text, 256 and 24-bit colors, the title, scrollback
 and its limit, the alternate screen, wide characters, resizing), keys to bytes (application cursor keys, bracketed
@@ -202,5 +273,15 @@ code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says
    home-made parser disagrees with git in cases like this, which is why git reads the config for the check.
 6. **Writing the index runs a hook.** `git add` runs the repository's `post-index-change` hook, which is easy to
    miss when thinking of hooks as commit-time only. Stage and unstage turn hooks off.
-7. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+7. **A flex row draws only elements.** Text placed straight in an RmlUi flex container (`display: flex`) isn't drawn;
+   the commit details' author and date lines were empty until their text went in spans.
+8. **A new session is already a process group.** `POSIX_SPAWN_SETSID` makes the child a session and process group
+   leader, and asking for `POSIX_SPAWN_SETPGROUP` too makes the spawn fail, so a git started in its own session isn't
+   given both.
+9. **git won't pull divergent branches on its own.** Without `pull.rebase` or `pull.ff` in the user's config, recent
+   git refuses to pull when both sides have new commits and says how to choose. CodeMan shows that and leaves the
+   choice to the user's config rather than picking one.
+10. **Hooks can live in config.** `hook.<name>.command` runs whatever `core.hooksPath` says, so those can't be turned
+    off for a "Without Them" and are asked about with Run Them only.
+11. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
    compile only there.

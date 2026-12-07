@@ -1892,7 +1892,9 @@ public:
                 return cm::runGit(git, project_, all, true).exitCode;
             };
             writeFile(project_ / ".gitignore", "build/\ncmake-build-*/\n");
-            const bool made = gitRun({"init", "-q", "-b", "main"}) == 0 && gitRun({"add", "."}) == 0 &&
+            // Its own identity, so commits from the Commit window (and the pictures) show nobody's name
+            const bool made = gitRun({"init", "-q", "-b", "main"}) == 0 && gitRun({"config", "user.name", "CodeMan"}) == 0 &&
+                              gitRun({"config", "user.email", "selftest@example.com"}) == 0 && gitRun({"add", "."}) == 0 &&
                               gitRun({"commit", "-q", "-m", "first"}) == 0;
             // As opening the project does
             vcs.setRoot(project_);
@@ -2068,6 +2070,123 @@ public:
             check("A repository's own hook is asked about first, and Commit Without Them skips it",
                   asked && skipped && !fs::exists(project_ / "hooked.txt"));
             fs::remove(project_ / ".git/hooks/pre-commit");
+
+            // Phase 6, part 4: the log, branches, blame, push and pull
+            auto dialogButton = [&](const std::string& text) -> Rml::Element* {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementList buttons;
+                    app_.context()->GetDocument(d)->GetElementsByTagName(buttons, "tm-button");
+                    for (Rml::Element* b : buttons)
+                        if (b->GetInnerRML().find(text) != std::string::npos && b->IsVisible())
+                            return b;
+                }
+                return nullptr;
+            };
+            cm::GitLogView& log = bench_.gitLog();
+            bench_.commands().run("view.toggleGit");
+            const bool logged = waitFor([&] { return log.count() == 4; }, 8000);
+            check("The Git window lists every commit, newest first",
+                  tools.visible("git") && logged && log.selected() && log.selected()->subject == "Notes" &&
+                      log.selected()->refs == std::vector<std::string>{"HEAD -> feature"});
+            // The commit before: its files, and a file's diff
+            log.focus();
+            key(SDLK_DOWN);
+            const bool detailed = waitFor([&] { return log.files().size() == 1; }, 5000);
+            check("Selecting a commit shows the files it changed",
+                  detailed && log.selected()->subject == "Part 3 from the Commit window" && log.files()[0].path == mainFile &&
+                      log.files()[0].letter == 'M');
+            frames(3);
+            snap("log.png");
+            log.onFileDiff(*log.selected(), log.files()[0]);
+            const bool diffed = waitFor([&] { return diff.visible(); }, 5000);
+            check("A changed file's diff is the commit against its parent",
+                  diffed && diff.changes().size() == 1 && diff.changes()[0].kind == cm::LineChange::Kind::Added);
+            diff.close();
+            log.setFilter("second");
+            check("The filter finds a commit by its subject", log.shown() == 1);
+            log.setFilter("");
+
+            // Blame in the gutter, following edits, and a click to its commit
+            bench_.editors().open(mainFile);
+            bench_.editors().focusActive();
+            bench_.commands().run("vcs.annotate");
+            const bool blamed = waitFor([&] { frames(1); return !tab->editor->annotations().empty(); }, 5000);
+            const auto& notes = tab->editor->annotations();
+            check("Annotate shows each line's date and author", blamed && notes.size() == tab->editor->buffer().lineCount() &&
+                                                                   notes[0].rfind("20", 0) == 0 && notes[4].find("  ") != std::string::npos);
+            tab->editor->setCaret(0);
+            tab->editor->insertText("// not committed\n");
+            frames(2);
+            check("An edited line has no annotation, and the others move with the text",
+                  tab->editor->annotations()[0].empty() && !tab->editor->annotations()[1].empty() &&
+                      tab->editor->annotations().size() == tab->editor->buffer().lineCount());
+            frames(2);
+            snap("blame.png");
+            tab->editor->undo();
+            frames(2);
+            // A click on an annotation shows its commit in the log
+            const std::string second = cm::runGit(git, project_, {"rev-parse", "HEAD~2"}).out.substr(0, 40);
+            bench_.showCommit(second);
+            check("Showing a line's commit selects it in the Git window",
+                  log.selected() && log.selected()->hash == second && log.selected()->subject == "second");
+            bench_.commands().run("vcs.annotate");
+            check("Annotate again takes the column away", tab->editor->annotations().empty());
+
+            // Branches: a new one, and back through the popup
+            bench_.createBranch("part4");
+            check("New Branch makes the branch and switches to it",
+                  waitFor([&] { frames(1); return branchName->GetInnerRML() == "part4"; }, 8000));
+            bench_.commands().run("vcs.branches");
+            waitFor([&] { return bench_.quickOpen().isOpen(); }, 5000);
+            const auto& items = bench_.quickOpen().items();
+            const auto mainItem = std::find_if(items.begin(), items.end(), [](const cm::QuickItem& i) { return i.text == "main"; });
+            const bool listedBranches = bench_.quickOpen().title() == "Git Branches" && mainItem != items.end() &&
+                                        std::any_of(items.begin(), items.end(), [](const cm::QuickItem& i) {
+                                            return i.text == "part4" && i.detail == "current";
+                                        });
+            frames(2);
+            snap("branches.png");
+            if (mainItem != items.end())
+                mainItem->run();
+            bench_.quickOpen().close();
+            check("The branches popup lists them, and switches to the one chosen",
+                  listedBranches && waitFor([&] { frames(1); return branchName->GetInnerRML() == "main"; }, 8000));
+
+            // Push to a remote, then someone else's commit: fetch, then pull
+            const fs::path remote = project_.parent_path() / "remote.git";
+            const fs::path other = project_.parent_path() / "other";
+            cm::runGit(git, project_.parent_path(), {"init", "-q", "--bare", "-b", "main", remote.string()});
+            gitRun({"remote", "add", "origin", remote.string()});
+            bench_.commands().run("vcs.push");
+            const bool pushed = waitFor([&] { return vcs.networking().empty() && vcs.status().upstream == "origin/main"; }, 15000);
+            check("Push sends a branch with no upstream to origin, and tracks it", pushed);
+            cm::runGit(git, project_.parent_path(), {"clone", "-q", remote.string(), other.string()}, true, std::nullopt, true);
+            writeFile(other / "theirs.txt", "theirs\n");
+            cm::runGit(git, other, {"add", "."});
+            cm::runGit(git, other, {"-c", "user.name=Other", "-c", "user.email=other@example.com", "commit", "-q", "-m", "Theirs"});
+            cm::runGit(git, other, {"push", "-q"}, true, std::nullopt, true);
+            bench_.commands().run("vcs.fetch");
+            const bool fetched = waitFor([&] { frames(1); return vcs.networking().empty() && vcs.status().behind == 1; }, 15000);
+            check("Fetch shows the commit to pull in the status bar",
+                  fetched && document_->GetElementById("status-sync")->GetInnerRML().find("arrow-down") != std::string::npos);
+            // A pre-push hook is asked about; pull has none to ask about
+            bench_.commands().run("vcs.pull");
+            const bool pulled = waitFor([&] { return vcs.networking().empty() && vcs.status().behind == 0 && fs::exists(project_ / "theirs.txt"); }, 15000);
+            check("Pull brings it in", pulled);
+            writeFile(project_ / ".git/hooks/pre-push", "#!/bin/sh\ntouch pushed-hook.txt\n");
+            fs::permissions(project_ / ".git/hooks/pre-push", fs::perms::owner_all, fs::perm_options::add);
+            gitRun({"commit", "-q", "--allow-empty", "-m", "To push"});
+            waitFor([&] { return vcs.status().ahead == 1; }, 8000);
+            bench_.commands().run("vcs.push");
+            frames(3);
+            Rml::Element* pushWithout = dialogButton("Push Without Them");
+            if (pushWithout)
+                click(pushWithout);
+            const bool pushedAgain = waitFor([&] { return vcs.networking().empty() && vcs.status().ahead == 0; }, 15000);
+            check("A repository's pre-push hook is asked about, and Push Without Them skips it",
+                  pushWithout && pushedAgain && !fs::exists(project_ / "pushed-hook.txt"));
+            fs::remove(project_ / ".git/hooks/pre-push");
+            tools.hide("git");
         } else {
             std::printf("       (no git: the git checks are skipped)\n");
         }

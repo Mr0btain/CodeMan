@@ -248,6 +248,10 @@ Keymap Keymap::defaults()
     keymap.bind("view.toggleTerminal", "Alt+F12");
     keymap.bind("view.toggleCommit", "Alt+0");
     keymap.bind("vcs.commit", "Mod+K");
+    keymap.bind("vcs.push", "Mod+Shift+K");
+    keymap.bind("vcs.pull", "Mod+T");
+    keymap.bind("vcs.branches", "Mod+Shift+`");
+    keymap.bind("view.toggleGit", "Alt+9");
     keymap.bind("debug.debug", "Shift+F9");
     keymap.bind("debug.resume", "F9");
     keymap.bind("debug.stepOver", "F8");

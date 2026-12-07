@@ -360,7 +360,15 @@ std::unique_ptr<Process> Process::start(const std::vector<std::string>& argv, co
     // A tree gets a process group of its own, whose id is its pid
     posix_spawnattr_t attributes;
     posix_spawnattr_init(&attributes);
-    if (tree) {
+    bool grouped = false;
+#ifdef POSIX_SPAWN_SETSID
+    // A session of its own has no controlling terminal, and is a process group of its own too (setpgid would fail)
+    if (options.session) {
+        posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID);
+        grouped = true;
+    }
+#endif
+    if (tree && !grouped) {
         posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETPGROUP);
         posix_spawnattr_setpgroup(&attributes, 0);
     }

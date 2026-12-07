@@ -22,6 +22,11 @@ struct ProcessOptions {
      * stops them all: for builds, whose compilers would otherwise outlive it and keep its output open
      */
     bool tree = false;
+    /**
+     * A session of its own (POSIX), with no controlling terminal: a program that would ask on the terminal (ssh's
+     * passphrase) can't stop and wait on the one CodeMan was started from. With [tree], stopping it stops the session
+     */
+    bool session = false;
     /** Variables set on top of ours */
     std::vector<std::pair<std::string, std::string>> environment;
 };

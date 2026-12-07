@@ -224,6 +224,7 @@ void EditorElement::setText(std::string text)
     matches_.clear();
     lines_.clear();
     numbers_.clear();
+    annotationMeshes_.clear();
     valueMeshes_.clear();
     rewrap();
     if (syntax_)
@@ -237,6 +238,7 @@ void EditorElement::setColors(const tmui::Colors& colors)
         setSyntax(std::move(syntax_));
     lines_.clear();
     numbers_.clear();
+    annotationMeshes_.clear();
     valueMeshes_.clear();
 }
 
@@ -299,6 +301,23 @@ void EditorElement::setSemanticTokens(std::vector<SemanticSpan> spans, std::vect
 void EditorElement::setLineChanges(std::vector<LineChange> changes)
 {
     lineChanges_ = std::move(changes);
+}
+
+void EditorElement::setAnnotations(std::vector<std::string> lines)
+{
+    if (lines == annotations_)
+        return;
+    annotations_ = std::move(lines);
+    std::size_t widest = 0;
+    for (const std::string& text : annotations_) {
+        std::size_t n = 0;
+        for (unsigned char c : text)
+            n += (c & 0xC0) != 0x80;
+        widest = std::max(widest, n);
+    }
+    annotationCells_ = annotations_.empty() ? 0 : std::min<std::size_t>(widest, 40) + 2;
+    annotationMeshes_.clear();
+    gutterDigits_ = 0; // the gutter's width again
 }
 
 void EditorElement::setBreakpoints(std::vector<GutterBreakpoint> breakpoints)
@@ -1213,7 +1232,16 @@ void EditorElement::onMouse(Rml::Event& event)
     }
     case Rml::EventId::Mousedown: {
         const int button = event.GetParameter<int>("button", 0);
-        if (button == 1 && gutterContextHandler_ && areaAt(local) == areaGutter && local.x < textLeft() - 2.f * cellWidth_) {
+        if (button == 0 && areaAt(local) == areaGutter && local.x < annotationWidth()) {
+            // An annotation: its commit
+            const std::size_t line = lineOfRow(visualAt(local).row);
+            if (annotationClickHandler_ && line < annotations_.size() && !annotations_[line].empty())
+                annotationClickHandler_(line);
+            event.StopPropagation();
+            return;
+        }
+        if (button == 1 && gutterContextHandler_ && areaAt(local) == areaGutter && local.x >= annotationWidth() &&
+            local.x < textLeft() - 2.f * cellWidth_) {
             // A right click on a line number: its breakpoint's details
             if (gutterContextHandler_(lineOfRow(visualAt(local).row)))
                 event.StopPropagation();
@@ -1392,6 +1420,7 @@ bool EditorElement::updateMetrics()
         baseline_ = std::round((lineHeight_ - (metrics.ascent + metrics.descent)) / 2 + metrics.ascent);
         lines_.clear();
         numbers_.clear();
+        annotationMeshes_.clear();
         valueMeshes_.clear();
         if (wrap_)
             rewrap();
@@ -1402,8 +1431,9 @@ bool EditorElement::updateMetrics()
     digits = std::max<std::size_t>(digits, 3);
     if (digits != gutterDigits_) {
         gutterDigits_ = digits;
-        gutterWidth_ = std::round(float(digits + 3) * cellWidth_);
+        gutterWidth_ = std::round(float(digits + 3) * cellWidth_) + std::round(annotationWidth());
         numbers_.clear();
+        annotationMeshes_.clear();
         valueMeshes_.clear();
     }
     if (wrap_ && cellWidth_ > 0) {
@@ -1877,8 +1907,9 @@ void EditorElement::OnRender()
             render.MakeGeometry(std::move(carets)).Render({0, 0});
     }
 
-    // Gutter: line numbers, right aligned, on each line's first row
+    // Gutter: line numbers, right aligned, on each line's first row, after the annotations' column
     clip(Rml::Rectanglef::FromCorners(origin, {origin.x + textLeft(), origin.y + visibleHeight}));
+    const float gutterX = origin.x + std::round(annotationWidth());
     Rml::FontEngineInterface* engine = Rml::GetFontEngineInterface();
     static const Rml::String language;
     const Rml::TextShapingContext shaping{language};
@@ -1900,14 +1931,33 @@ void EditorElement::OnRender()
             cached.parts = merge(render, meshes);
         }
         for (auto& [geometry, texture] : cached.parts)
-            geometry.Render({origin.x, lineY(line)}, texture);
+            geometry.Render({gutterX, lineY(line)}, texture);
+    }
+
+    // Annotations (blame), left of the numbers, in the first line's row
+    if (!annotations_.empty()) {
+        if (annotationMeshes_.size() > (last - first + 1) * 4)
+            annotationMeshes_.clear();
+        for (std::size_t line = first; line <= last && line < annotations_.size(); ++line) {
+            if (lineHidden(line) || annotations_[line].empty())
+                continue;
+            auto& cached = annotationMeshes_[line];
+            if (cached.parts.empty()) {
+                Rml::TexturedMeshList meshes;
+                engine->GenerateString(render, font_, fontEffects_, annotations_[line], {cellWidth_, baseline_},
+                                       premultiplied(colors_.textMuted), 1.f, shaping, meshes);
+                cached.parts = merge(render, meshes);
+            }
+            for (auto& [geometry, texture] : cached.parts)
+                geometry.Render({origin.x, lineY(line)}, texture);
+        }
     }
 
     // Breakpoints: a red dot over the number (hollow when the debugger couldn't place it, faint when turned off); the
     // execution point: an arrow
     if (!breakpoints_.empty() || executionLine_ != std::size_t(-1)) {
         Rml::Mesh marks;
-        const float cx = origin.x + std::round(float(gutterDigits_ + 2) * cellWidth_ / 2);
+        const float cx = gutterX + std::round(float(gutterDigits_ + 2) * cellWidth_ / 2);
         const float radius = std::round(std::min(lineHeight_ * 0.34f, float(gutterDigits_) * cellWidth_ * 0.5f));
         auto disc = [&](float x, float y, float r, Paint paint) {
             const int segments = 24;
@@ -1979,7 +2029,7 @@ void EditorElement::OnRender()
     if (!lineChanges_.empty()) {
         Rml::Mesh marks;
         const float width = std::max(2.f, std::round(3.f * dp));
-        const float x = origin.x + std::round(float(gutterDigits_ + 1) * cellWidth_ + 2.f * dp);
+        const float x = gutterX + std::round(float(gutterDigits_ + 1) * cellWidth_ + 2.f * dp);
         for (const LineChange& change : lineChanges_) {
             if (change.kind == LineChange::Kind::Deleted) {
                 // A wedge on the boundary where lines went

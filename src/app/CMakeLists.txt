@@ -23,6 +23,7 @@ add_executable(codeman
     TerminalView.cpp
     Vcs.cpp
     CommitView.cpp
+    GitLogView.cpp
     DiffView.cpp
     Tests.cpp
     TestsView.cpp

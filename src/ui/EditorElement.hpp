@@ -135,6 +135,14 @@ public:
      */
     void setLineChanges(std::vector<LineChange> changes);
     const std::vector<LineChange>& lineChanges() const { return lineChanges_; }
+    /**
+     * Text in a column left of the line numbers, one per line (git blame's author and date); lines past the end have
+     * none. Empty takes the column away
+     */
+    void setAnnotations(std::vector<std::string> lines);
+    const std::vector<std::string>& annotations() const { return annotations_; }
+    /** A click on a line's annotation, with the line */
+    void onAnnotationClick(std::function<void(std::size_t line)> handler) { annotationClickHandler_ = std::move(handler); }
     /** Lines shaded behind the text, as a diff shows them; a shade of no lines is a rule between two */
     struct LineShade {
         enum class Tone { Added, Removed, Changed };
@@ -362,6 +370,12 @@ private:
 
     std::unordered_map<std::size_t, LineGeometry> lines_;
     std::unordered_map<std::size_t, LineGeometry> numbers_;
+    std::vector<std::string> annotations_;
+    /** The annotation column's width in cells, 0 without one */
+    std::size_t annotationCells_ = 0;
+    float annotationWidth() const { return float(annotationCells_) * cellWidth_; }
+    std::unordered_map<std::size_t, LineGeometry> annotationMeshes_;
+    std::function<void(std::size_t)> annotationClickHandler_;
     std::vector<LineValue> lineValues_;
     std::unordered_map<std::size_t, LineGeometry> valueMeshes_;
 

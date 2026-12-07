@@ -284,7 +284,7 @@ std::vector<std::string> repositoryCommands(const std::string& git, const fs::pa
 }
 
 GitResult runGit(const std::string& git, const fs::path& root, const std::vector<std::string>& args, bool errors,
-                 const std::optional<std::string>& input, bool network)
+                 const std::optional<std::string>& input, bool network, const std::function<void(Process*)>& track)
 {
     GitResult result;
     // Paths are paths: a file named ":(glob)x" or "*" means itself, never a pattern
@@ -305,14 +305,21 @@ GitResult runGit(const std::string& git, const fs::path& root, const std::vector
     options.workingDir = root.string();
     options.mergeErrors = errors;
     // Never ask for anything on a terminal it doesn't have, and speak English for anything parsed
-    options.environment = {{"GIT_TERMINAL_PROMPT", "0"}, {"LC_ALL", "C"}, {"GIT_OPTIONAL_LOCKS", "0"}};
+    // No editor either (":" is git's own "don't start one"): a merge or a rebase goes ahead with git's message
+    options.environment = {{"GIT_TERMINAL_PROMPT", "0"}, {"LC_ALL", "C"},  {"GIT_OPTIONAL_LOCKS", "0"},
+                           {"GIT_EDITOR", ":"},          {"GIT_SEQUENCE_EDITOR", ":"}, {"GIT_MERGE_AUTOEDIT", "no"}};
     if (!network)
         options.environment.emplace_back("GIT_NO_LAZY_FETCH", "1");
+    // No terminal to ask on (ssh's passphrase), and stopping it stops what it started (ssh)
+    options.session = true;
+    options.tree = true;
     std::unique_ptr<Process> process = Process::start(argv, options);
     if (!process) {
         result.missing = true;
         return result;
     }
+    if (track)
+        track(process.get());
     if (input)
         process->write(*input);
     process->closeInput();
@@ -320,6 +327,8 @@ GitResult runGit(const std::string& git, const fs::path& root, const std::vector
     for (std::size_t n; (n = process->read(buffer, sizeof(buffer))) > 0;)
         result.out.append(buffer, n);
     result.exitCode = process->wait();
+    if (track)
+        track(nullptr);
     return result;
 }
 
@@ -405,12 +414,8 @@ std::vector<std::string> unstageArgs(const fs::path& root, const std::vector<fs:
 std::vector<std::string> commitArgs(bool amend, bool repositoryCommands)
 {
     std::vector<std::string> args;
-    if (!repositoryCommands) {
-        args = noHooks();
-        // Nothing signed, and the repository's signing programs replaced by git's defaults all the same
-        args.insert(args.end(), {"-c", "commit.gpgSign=false", "-c", "gpg.program=gpg", "-c", "gpg.ssh.program=ssh-keygen",
-                                 "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.defaultKeyCommand="});
-    }
+    if (!repositoryCommands)
+        args = withoutCommands();
     args.insert(args.end(), {"commit", "-q", "--cleanup=strip", "-F", "-"});
     if (!repositoryCommands)
         args.push_back("--no-verify");
@@ -419,17 +424,40 @@ std::vector<std::string> commitArgs(bool amend, bool repositoryCommands)
     return args;
 }
 
-std::vector<std::string> commitCommands(const std::string& git, const fs::path& root, std::string* fingerprint)
+std::vector<std::string> withoutCommands()
 {
-    std::vector<std::string> found;
-    std::string print;
-    auto note = [&](const std::string& what, const std::string& detail) {
-        found.push_back(what);
-        print += what + '\0' + detail + '\0';
+    std::vector<std::string> args = noHooks();
+    // Nothing signed, and the repository's signing programs replaced by git's defaults all the same
+    args.insert(args.end(), {"-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-c", "gpg.program=gpg", "-c",
+                             "gpg.ssh.program=ssh-keygen", "-c", "gpg.x509.program=gpgsm", "-c", "gpg.ssh.defaultKeyCommand="});
+    return args;
+}
+
+const char* gitOperationName(GitOperation operation)
+{
+    switch (operation) {
+    case GitOperation::Commit: return "Commit";
+    case GitOperation::Checkout: return "Checkout";
+    case GitOperation::Fetch: return "Fetch";
+    case GitOperation::Pull: return "Pull";
+    case GitOperation::Push: return "Push";
+    }
+    return "";
+}
+
+RepositoryCommands operationCommands(const std::string& git, const fs::path& root, GitOperation operation)
+{
+    RepositoryCommands found;
+    auto note = [&](const std::string& what, const std::string& detail, bool skippable) {
+        found.names.push_back(what);
+        found.fingerprint += what + '\0' + detail + '\0';
+        found.skippable = found.skippable && skippable;
     };
     const fs::path dir = gitDir(root);
     if (dir.empty())
         return found;
+    const bool signs = operation == GitOperation::Commit || operation == GitOperation::Pull;
+    const bool network = operation == GitOperation::Fetch || operation == GitOperation::Pull || operation == GitOperation::Push;
     std::vector<fs::path> files = {dir / "config", dir / "config.worktree"};
     std::ifstream common(dir / "commondir");
     std::string commonDir;
@@ -441,19 +469,28 @@ std::vector<std::string> commitCommands(const std::string& git, const fs::path& 
     for (const fs::path& file : files) {
         const auto settings = readConfig(git, file);
         if (!settings) {
-            note(file.filename().string() + " (unreadable)", {});
+            note(file.filename().string() + " (unreadable)", {}, false);
             continue;
         }
         for (const auto& [key, value] : *settings) {
+            auto starts = [&](const char* head) { return key.rfind(head, 0) == 0; };
             auto ends = [&](const char* tail) {
                 const std::size_t n = std::char_traits<char>::length(tail);
                 return key.size() > n && key.compare(key.size() - n, n, tail) == 0;
             };
-            // Signing programs (gpg.program, gpg.<format>.program, gpg.ssh.defaultKeyCommand), where hooks are,
-            // and hooks defined in config (hook.<name>.command)
-            if ((key.rfind("gpg.", 0) == 0 && (ends("program") || ends("command"))) || key == "core.hookspath" ||
-                key.rfind("hook.", 0) == 0)
-                note(key == "core.hookspath" ? "core.hooksPath" : key, value);
+            if (key == "core.hookspath")
+                note("core.hooksPath", value, true);
+            else if (starts("hook."))
+                note(key, value, false); // hooks defined in config: no setting turns them all off
+            else if (signs && starts("gpg.") && (ends("program") || ends("command")))
+                note(key, value, true);
+            else if (network && ((starts("credential.") && ends(".helper")) || key == "core.sshcommand" ||
+                                 key == "core.gitproxy" || key == "core.askpass" ||
+                                 (starts("remote.") && (ends(".uploadpack") || ends(".receivepack"))) ||
+                                 (starts("protocol.") && ends("allow"))))
+                note(key, value, false); // how git reaches the remote: there's no going without it
+            else if (operation == GitOperation::Pull && starts("merge.") && ends(".driver"))
+                note(key, value, false);
         }
     }
     // The hooks folder git uses (core.hooksPath from any config, or the git folder's), and every program in it:
@@ -485,11 +522,17 @@ std::vector<std::string> commitCommands(const std::string& git, const fs::path& 
         std::uint64_t hash = 1469598103934665603ull;
         for (unsigned char c : text)
             hash = (hash ^ c) * 1099511628211ull;
-        note(file.filename().string() + " hook", file.string() + ":" + std::to_string(hash));
+        note(file.filename().string() + " hook", file.string() + ":" + std::to_string(hash), true);
     }
-    if (fingerprint)
-        *fingerprint = print;
     return found;
+}
+
+std::vector<std::string> commitCommands(const std::string& git, const fs::path& root, std::string* fingerprint)
+{
+    RepositoryCommands found = operationCommands(git, root, GitOperation::Commit);
+    if (fingerprint)
+        *fingerprint = std::move(found.fingerprint);
+    return std::move(found.names);
 }
 
 std::optional<std::string> indexText(const std::string& git, const fs::path& root, const fs::path& path)
@@ -514,6 +557,269 @@ std::optional<std::string> headText(const std::string& git, const fs::path& root
     if (r.exitCode != 0)
         return std::nullopt;
     return std::move(r.out);
+}
+
+// ---- Branches, history and blame
+
+namespace {
+
+std::vector<std::string_view> split(std::string_view text, char separator)
+{
+    std::vector<std::string_view> parts;
+    std::size_t pos = 0;
+    for (;;) {
+        const std::size_t end = text.find(separator, pos);
+        if (end == std::string_view::npos) {
+            parts.push_back(text.substr(pos));
+            return parts;
+        }
+        parts.push_back(text.substr(pos, end - pos));
+        pos = end + 1;
+    }
+}
+
+std::int64_t toInt(std::string_view text)
+{
+    std::int64_t n = 0;
+    for (char c : text) {
+        if (c < '0' || c > '9')
+            break;
+        n = n * 10 + (c - '0');
+    }
+    return n;
+}
+
+} // namespace
+
+std::vector<std::string> branchesArgs()
+{
+    // Ref names can't hold a newline or a NUL, so each line is one ref and NUL separates its fields
+    return {"for-each-ref", "--format=%(refname)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(symref)",
+            "refs/heads", "refs/remotes"};
+}
+
+std::vector<GitBranch> parseBranches(std::string_view output)
+{
+    std::vector<GitBranch> local, remote;
+    for (std::string_view line : split(output, '\n')) {
+        const std::vector<std::string_view> f = split(line, '\0');
+        if (f.size() < 5 || !f[4].empty()) // a symbolic ref: origin/HEAD
+            continue;
+        GitBranch branch;
+        if (f[0].rfind("refs/heads/", 0) == 0) {
+            branch.name = std::string(f[0].substr(11));
+        } else if (f[0].rfind("refs/remotes/", 0) == 0) {
+            branch.name = std::string(f[0].substr(13));
+            branch.remote = true;
+        } else {
+            continue;
+        }
+        branch.current = f[1] == "*";
+        branch.upstream = std::string(f[2]);
+        branch.track = f[3] == "gone" ? "upstream gone" : std::string(f[3]);
+        (branch.remote ? remote : local).push_back(std::move(branch));
+    }
+    auto byName = [](const GitBranch& a, const GitBranch& b) { return a.name < b.name; };
+    std::sort(local.begin(), local.end(), byName);
+    std::sort(remote.begin(), remote.end(), byName);
+    local.insert(local.end(), std::make_move_iterator(remote.begin()), std::make_move_iterator(remote.end()));
+    return local;
+}
+
+bool validBranchName(std::string_view name)
+{
+    // git check-ref-format's rules for refs/heads/<name>, and not an option: no leading '-'
+    if (name.empty() || name == "@" || name.front() == '-' || name.front() == '/' || name.back() == '/' ||
+        name.back() == '.' || name == "HEAD")
+        return false;
+    if (name.find("..") != std::string_view::npos || name.find("@{") != std::string_view::npos ||
+        name.find("//") != std::string_view::npos)
+        return false;
+    for (unsigned char c : name)
+        if (c < 0x20 || c == 0x7f || c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' ||
+            c == '\\')
+            return false;
+    for (std::string_view part : split(name, '/')) {
+        if (part.empty() || part.front() == '.')
+            return false;
+        if (part.size() >= 5 && part.substr(part.size() - 5) == ".lock")
+            return false;
+    }
+    return true;
+}
+
+std::vector<std::string> switchArgs(const std::string& branch, bool remote)
+{
+    // Submodules stay as they are: their own configs and hooks aren't checked
+    if (remote)
+        return {"switch", "--no-recurse-submodules", "--track", branch};
+    return {"switch", "--no-recurse-submodules", "--no-guess", branch};
+}
+
+std::vector<std::string> newBranchArgs(const std::string& name, const std::string& from)
+{
+    std::vector<std::string> args = {"switch", "--no-recurse-submodules", "-c", name};
+    if (!from.empty())
+        args.push_back(from);
+    return args;
+}
+
+std::vector<std::string> logArgs(int count, int skip)
+{
+    std::vector<std::string> args = {"log", "-z", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%D%x1f%s",
+                                     "--max-count=" + std::to_string(count)};
+    if (skip > 0)
+        args.push_back("--skip=" + std::to_string(skip));
+    args.insert(args.end(), {"--branches", "--remotes", "--tags", "HEAD", "--"});
+    return args;
+}
+
+std::vector<GitCommit> parseLog(std::string_view output)
+{
+    std::vector<GitCommit> commits;
+    for (std::string_view record : split(output, '\0')) {
+        while (!record.empty() && record.front() == '\n')
+            record.remove_prefix(1);
+        const std::vector<std::string_view> f = split(record, '\x1f');
+        if (f.size() < 7 || f[0].size() < 7)
+            continue;
+        GitCommit commit;
+        commit.hash = std::string(f[0]);
+        for (std::string_view parent : split(f[1], ' '))
+            if (!parent.empty())
+                commit.parents.emplace_back(parent);
+        commit.author = std::string(f[2]);
+        commit.email = std::string(f[3]);
+        commit.time = toInt(f[4]);
+        for (std::string_view ref : split(f[5], ',')) {
+            while (!ref.empty() && ref.front() == ' ')
+                ref.remove_prefix(1);
+            if (!ref.empty())
+                commit.refs.emplace_back(ref);
+        }
+        // The subject is last, so a 0x1f in it stays in it
+        commit.subject = std::string(record.substr(std::size_t(f[6].data() - record.data())));
+        commits.push_back(std::move(commit));
+    }
+    return commits;
+}
+
+std::vector<std::string> commitFilesArgs(const GitCommit& commit)
+{
+    std::vector<std::string> args = {"diff-tree", "--no-commit-id", "-r", "-z", "--name-status", "-M", "--no-ext-diff",
+                                     "--no-textconv"};
+    if (commit.parents.empty()) {
+        args.push_back("--root");
+    } else {
+        args.push_back(commit.parents[0]);
+    }
+    args.push_back(commit.hash);
+    return args;
+}
+
+std::vector<GitCommitFile> parseCommitFiles(std::string_view output, const fs::path& root)
+{
+    std::vector<GitCommitFile> files;
+    const std::vector<std::string_view> f = split(output, '\0');
+    for (std::size_t i = 0; i + 1 < f.size();) {
+        const std::string_view status = f[i];
+        if (status.empty()) {
+            ++i;
+            continue;
+        }
+        GitCommitFile file;
+        file.letter = status[0];
+        if ((file.letter == 'R' || file.letter == 'C') && i + 2 < f.size()) {
+            file.from = absolute(root, f[i + 1]);
+            file.path = absolute(root, f[i + 2]);
+            i += 3;
+        } else {
+            file.path = absolute(root, f[i + 1]);
+            i += 2;
+        }
+        files.push_back(std::move(file));
+    }
+    return files;
+}
+
+std::vector<std::string> blameArgs(const fs::path& root, const fs::path& path)
+{
+    std::vector<std::string> args = {"blame", "--porcelain", "--no-textconv", "--contents", "-", "--"};
+    for (std::string& p : gitPaths(root, {path}))
+        args.push_back(std::move(p));
+    return args;
+}
+
+std::vector<GitBlameLine> parseBlame(std::string_view output)
+{
+    std::vector<GitBlameLine> lines;
+    std::map<std::string, GitBlameLine, std::less<>> commits;
+    GitBlameLine* current = nullptr;
+    for (std::string_view line : split(output, '\n')) {
+        if (line.empty())
+            continue;
+        if (line.front() == '\t') {
+            if (current)
+                lines.push_back(*current);
+            continue;
+        }
+        const std::size_t space = line.find(' ');
+        const std::string_view first = line.substr(0, space);
+        if (first.size() == 40 && first.find_first_not_of("0123456789abcdef") == std::string_view::npos) {
+            GitBlameLine& entry = commits[std::string(first)];
+            if (entry.hash.empty() && first.find_first_not_of('0') != std::string_view::npos)
+                entry.hash = std::string(first);
+            current = &entry;
+            continue;
+        }
+        if (!current || space == std::string_view::npos)
+            continue;
+        const std::string_view value = line.substr(space + 1);
+        if (first == "author")
+            current->author = std::string(value);
+        else if (first == "author-time")
+            current->time = toInt(value);
+        else if (first == "summary")
+            current->summary = std::string(value);
+    }
+    // Lines not committed yet have no author worth showing
+    for (GitBlameLine& line : lines)
+        if (line.hash.empty()) {
+            line.author.clear();
+            line.summary.clear();
+        }
+    return lines;
+}
+
+std::optional<std::string> textAt(const std::string& git, const fs::path& root, const std::string& revision, const fs::path& path)
+{
+    const fs::path relative = path.lexically_relative(root);
+    if (relative.empty() || *relative.begin() == ".." || revision.empty() || revision.front() == '-')
+        return std::nullopt;
+    GitResult r = runGit(git, root, {"cat-file", "blob", revision + ":" + relative.generic_string()}, true);
+    if (r.exitCode != 0)
+        return std::nullopt;
+    return std::move(r.out);
+}
+
+// ---- Fetch, pull and push
+
+std::vector<std::string> fetchArgs()
+{
+    return {"fetch", "--all", "--prune", "--no-recurse-submodules"};
+}
+
+std::vector<std::string> pullArgs()
+{
+    return {"pull", "--no-edit", "--no-recurse-submodules"};
+}
+
+std::vector<std::string> pushArgs(const std::string& branch, const std::string& remote)
+{
+    std::vector<std::string> args = {"push", "--recurse-submodules=no"};
+    if (!remote.empty())
+        args.insert(args.end(), {"-u", remote, branch});
+    return args;
 }
 
 } // namespace cm

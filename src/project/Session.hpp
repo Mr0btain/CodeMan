@@ -57,9 +57,10 @@ struct Session {
     // data folder, so a project can't declare itself trusted
     std::string cmakeProfile;
     bool trusted = false;
-    // The repository's own commit-time commands (hooks, a signing program) the user let commits run: their
-    // fingerprint from commitCommands() (values, hook paths and hashes), so any change is asked about again
-    std::string gitAllowedCommands;
+    // The repository's own commands (hooks, a signing program, a credential helper) the user let git run: each
+    // answer's fingerprint from operationCommands() (values, hook paths and hashes), so any change is asked about
+    // again. The latest few
+    std::vector<std::string> gitAllowedCommands;
     // The target Build builds; empty: all of them
     std::string buildTarget;
     // Run configurations, and the one chosen

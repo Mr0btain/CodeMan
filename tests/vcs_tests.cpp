@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <fstream>
 
 using namespace cm;
@@ -273,4 +274,194 @@ TEST_CASE("staging and unstaging")
     fs::remove(root / "x.txt");
     REQUIRE(runGit(git, root, stageArgs(root, {root / "x.txt"})).exitCode == 0);
     CHECK(status().files.at(root / "x.txt").staged == 'D');
+}
+
+TEST_CASE("branches, log, commit files and blame parsing")
+{
+    using namespace std::string_literals;
+    const std::string refs = "refs/heads/main\0*\0origin/main\0ahead 1\0\n"s
+                             "refs/heads/feature\0 \0\0\0\n"s
+                             "refs/remotes/origin/HEAD\0 \0\0\0refs/remotes/origin/main\n"s
+                             "refs/remotes/origin/main\0 \0\0\0\n"s
+                             "refs/heads/old\0 \0origin/old\0gone\0\n"s;
+    const auto branches = parseBranches(refs);
+    REQUIRE(branches.size() == 4);
+    CHECK(branches[0].name == "feature");
+    CHECK(branches[1].name == "main");
+    CHECK(branches[1].current);
+    CHECK(branches[1].upstream == "origin/main");
+    CHECK(branches[1].track == "ahead 1");
+    CHECK(branches[2].track == "upstream gone");
+    CHECK(branches[3].name == "origin/main");
+    CHECK(branches[3].remote);
+
+    CHECK(validBranchName("feature/x-1"));
+    for (const char* bad : {"", "-x", "a..b", "a b", "a:b", "x.lock", "a/.b", "a/", "/a", "a//b", "a@{1}", "@", "a~1", "x."})
+        CHECK_MESSAGE(!validBranchName(bad), bad);
+
+    const std::string a(40, 'a'), b(40, 'b');
+    const std::string log = a + "\x1f" + b + "\x1f" "Ann\x1f" + "ann@x\x1f" + "1700000000\x1fHEAD -> main, origin/main, tag: v1\x1f" +
+                            "Subject\x1fwith a separator" + '\0' + b + "\x1f\x1f" + "Bob\x1f" + "b@x\x1f" + "1600000000\x1f\x1froot" + '\0';
+    const auto commits = parseLog(log);
+    REQUIRE(commits.size() == 2);
+    CHECK(commits[0].hash == a);
+    CHECK(commits[0].parents == std::vector<std::string>{b});
+    CHECK(commits[0].author == "Ann");
+    CHECK(commits[0].time == 1700000000);
+    CHECK(commits[0].refs == std::vector<std::string>{"HEAD -> main", "origin/main", "tag: v1"});
+    CHECK(commits[0].subject == "Subject\x1fwith a separator");
+    CHECK(commits[1].parents.empty());
+    CHECK(commits[1].refs.empty());
+    CHECK(commitFilesArgs(commits[1]).back() == b);
+    CHECK(std::find(commitFilesArgs(commits[1]).begin(), commitFilesArgs(commits[1]).end(), "--root") != commitFilesArgs(commits[1]).end());
+
+    const auto files = parseCommitFiles("M\0src/a.cpp\0R087\0old.txt\0new.txt\0A\0b c.txt\0"s, "/r");
+    REQUIRE(files.size() == 3);
+    CHECK(files[0].letter == 'M');
+    CHECK(files[0].path == fs::path("/r/src/a.cpp"));
+    CHECK(files[1].letter == 'R');
+    CHECK(files[1].from == fs::path("/r/old.txt"));
+    CHECK(files[1].path == fs::path("/r/new.txt"));
+    CHECK(files[2].path == fs::path("/r/b c.txt"));
+
+    const std::string blame = a + " 1 1 2\nauthor Ann\nauthor-time 1700000000\nsummary First\nfilename f\n\tone\n" + a +
+                              " 2 2\n\ttwo\n" + std::string(40, '0') +
+                              " 3 3 1\nauthor External file (--contents)\nauthor-time 1\nsummary Version\nfilename f\n\tnew\n";
+    const auto lines = parseBlame(blame);
+    REQUIRE(lines.size() == 3);
+    CHECK(lines[0].hash == a);
+    CHECK(lines[0].author == "Ann");
+    CHECK(lines[1].summary == "First");
+    CHECK(lines[2].hash.empty());
+    CHECK(lines[2].author.empty());
+}
+
+TEST_CASE("branches, history, blame, and a remote, in a real repository")
+{
+    const std::string git = findOnPath("git");
+    if (git.empty())
+        return;
+    TempDir dir;
+    const fs::path root = fs::canonical(dir.path) / "work";
+    const fs::path bare = fs::canonical(dir.path) / "remote.git";
+    fs::create_directories(root);
+    auto run = [&](std::vector<std::string> args, bool network = false) {
+        return runGit(git, root, args, true, std::nullopt, network);
+    };
+    REQUIRE(runGit(git, dir.path, {"init", "-q", "--bare", "-b", "main", bare.string()}).exitCode == 0);
+    REQUIRE(run({"init", "-q", "-b", "main"}).exitCode == 0);
+    run({"config", "user.email", "test@example.com"});
+    run({"config", "user.name", "Test"});
+    write(root / "a.txt", "one\ntwo\n");
+    run({"add", "."});
+    REQUIRE(run({"commit", "-q", "-m", "first"}).exitCode == 0);
+    write(root / "a.txt", "one\ntwo\nthree\n");
+    write(root / "b.txt", "b\n");
+    run({"add", "."});
+    REQUIRE(run({"commit", "-q", "-m", "second"}).exitCode == 0);
+
+    // The log, newest first, and what each commit changed
+    auto commits = parseLog(run(logArgs(10)).out);
+    REQUIRE(commits.size() == 2);
+    CHECK(commits[0].subject == "second");
+    CHECK(commits[0].refs == std::vector<std::string>{"HEAD -> main"});
+    auto files = parseCommitFiles(run(commitFilesArgs(commits[0])).out, root);
+    REQUIRE(files.size() == 2);
+    CHECK(files[0].path == root / "a.txt");
+    CHECK(files[0].letter == 'M');
+    CHECK(files[1].letter == 'A');
+    files = parseCommitFiles(run(commitFilesArgs(commits[1])).out, root);
+    REQUIRE(files.size() == 1);
+    CHECK(files[0].letter == 'A');
+    CHECK(parseLog(run(logArgs(10, 1)).out).size() == 1);
+    CHECK(textAt(git, root, commits[1].hash, root / "a.txt") == std::optional<std::string>("one\ntwo\n"));
+    CHECK_FALSE(textAt(git, root, commits[1].hash, root / "b.txt"));
+
+    // Blame of unsaved text: the new line isn't committed
+    const auto blame = parseBlame(runGit(git, root, blameArgs(root, root / "a.txt"), false, std::string("one\nNEW\ntwo\nthree\n")).out);
+    REQUIRE(blame.size() == 4);
+    CHECK(blame[0].hash == commits[1].hash);
+    CHECK(blame[1].hash.empty());
+    CHECK(blame[3].hash == commits[0].hash);
+    CHECK(blame[3].summary == "second");
+
+    // A new branch, and back; the post-checkout hook runs only when allowed
+    write(root / ".git/hooks/post-checkout", "#!/bin/sh\ntouch checked-out\n");
+    fs::permissions(root / ".git/hooks/post-checkout", fs::perms::owner_all, fs::perm_options::add);
+    const RepositoryCommands checkout = operationCommands(git, root, GitOperation::Checkout);
+    CHECK(checkout.names == std::vector<std::string>{"post-checkout hook"});
+    CHECK(checkout.skippable);
+    std::vector<std::string> args = withoutCommands();
+    for (const std::string& a : newBranchArgs("feature"))
+        args.push_back(a);
+    REQUIRE(run(args).exitCode == 0);
+    CHECK_FALSE(fs::exists(root / "checked-out"));
+    auto branches = parseBranches(run(branchesArgs()).out);
+    REQUIRE(branches.size() == 2);
+    CHECK(branches[0].name == "feature");
+    CHECK(branches[0].current);
+    REQUIRE(run(switchArgs("main")).exitCode == 0);
+    CHECK(fs::exists(root / "checked-out"));
+    fs::remove(root / "checked-out");
+    fs::remove(root / ".git/hooks/post-checkout");
+
+    // Push to a remote with no upstream yet, then fetch and pull
+    run({"remote", "add", "origin", bare.string()});
+    // Reads still can't reach it
+    CHECK(run({"ls-remote", "origin"}).exitCode != 0);
+    const GitResult pushed = run(pushArgs("main", "origin"), true);
+    CHECK_MESSAGE(pushed.exitCode == 0, pushed.out);
+    branches = parseBranches(run(branchesArgs()).out);
+    REQUIRE(branches.size() == 3);
+    CHECK(branches[1].upstream == "origin/main");
+    CHECK(branches[2].name == "origin/main");
+    CHECK(branches[2].remote);
+    // Someone else pushes; fetch sees it, pull brings it in
+    const fs::path other = fs::canonical(dir.path) / "other";
+    REQUIRE(runGit(git, dir.path, {"clone", "-q", bare.string(), other.string()}, true, std::nullopt, true).exitCode == 0);
+    write(other / "c.txt", "c\n");
+    runGit(git, other, {"add", "."});
+    REQUIRE(runGit(git, other, {"-c", "user.name=O", "-c", "user.email=o@x", "commit", "-q", "-m", "theirs"}).exitCode == 0);
+    REQUIRE(runGit(git, other, {"push", "-q"}, true, std::nullopt, true).exitCode == 0);
+    CHECK(run(fetchArgs(), true).exitCode == 0);
+    CHECK(parseStatus(run({"status", "--porcelain=v2", "--branch", "-z"}).out, root).behind == 1);
+    const GitResult pulled = run(pullArgs(), true);
+    CHECK_MESSAGE(pulled.exitCode == 0, pulled.out);
+    CHECK(fs::exists(root / "c.txt"));
+    CHECK(run(pushArgs("main"), true).exitCode == 0);
+    // A remote branch checked out makes a local one that tracks it
+    runGit(git, other, {"switch", "-q", "-c", "topic"});
+    runGit(git, other, {"push", "-q", "-u", "origin", "topic"}, true, std::nullopt, true);
+    run(fetchArgs(), true);
+    REQUIRE(run(switchArgs("origin/topic", true)).exitCode == 0);
+    branches = parseBranches(run(branchesArgs()).out);
+    const auto topic = std::find_if(branches.begin(), branches.end(), [](const GitBranch& b) { return b.name == "topic"; });
+    REQUIRE(topic != branches.end());
+    CHECK(topic->current);
+    CHECK(topic->upstream == "origin/topic");
+}
+
+TEST_CASE("what each operation would run")
+{
+    const std::string git = findOnPath("git");
+    if (git.empty())
+        return;
+    TempDir dir;
+    const fs::path root = fs::canonical(dir.path);
+    REQUIRE(runGit(git, root, {"init", "-q", "-b", "main"}).exitCode == 0);
+    runGit(git, root, {"config", "credential.helper", "!touch pwned"});
+    runGit(git, root, {"config", "core.sshCommand", "touch pwned"});
+    runGit(git, root, {"config", "merge.x.driver", "touch pwned"});
+    runGit(git, root, {"config", "gpg.program", "touch"});
+    CHECK(operationCommands(git, root, GitOperation::Checkout).names.empty());
+    CHECK(operationCommands(git, root, GitOperation::Commit).names == std::vector<std::string>{"gpg.program"});
+    CHECK(operationCommands(git, root, GitOperation::Commit).skippable);
+    const RepositoryCommands push = operationCommands(git, root, GitOperation::Push);
+    CHECK(push.names == std::vector<std::string>{"core.sshcommand", "credential.helper"});
+    CHECK_FALSE(push.skippable);
+    CHECK(operationCommands(git, root, GitOperation::Pull).names ==
+          std::vector<std::string>{"core.sshcommand", "credential.helper", "merge.x.driver", "gpg.program"});
+    // Hooks defined in config can't be turned off
+    runGit(git, root, {"config", "hook.x.command", "touch pwned"});
+    CHECK_FALSE(operationCommands(git, root, GitOperation::Checkout).skippable);
 }

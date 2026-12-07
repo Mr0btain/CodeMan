@@ -19,6 +19,7 @@
 #include "Vcs.hpp"
 #include "CommitView.hpp"
 #include "DiffView.hpp"
+#include "GitLogView.hpp"
 #include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
@@ -112,6 +113,21 @@ public:
     void showChangeDiff(const std::filesystem::path& path, CommitView::Group group);
     /** Commits what's staged, asking first if the repository's own commands (hooks, signing) would run */
     void commitChanges(const std::string& message, bool amend);
+    GitLogView& gitLog() { return *gitLog_; }
+    /** Reads the log again into the Git window */
+    void loadLog();
+    /** Switches to [branch]; a remote one ("origin/x") is checked out as a local branch that tracks it */
+    void checkoutBranch(const std::string& branch, bool remote);
+    /** Makes branch [name] at HEAD and switches to it */
+    void createBranch(const std::string& name);
+    /** Fetch, pull or push, asking first if the repository's own commands would run */
+    void syncRepository(GitOperation operation);
+    /** Shows or hides git blame in the active editor's gutter */
+    void toggleBlame();
+    /** Shows [commit] in the Git window, selected */
+    void showCommit(const std::string& hash);
+    /** The branches popup (also the status bar's branch) */
+    void showBranches();
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -233,8 +249,36 @@ private:
     std::string vcsClass(const std::filesystem::path& path) const;
     std::unique_ptr<CommitView> commitView_;
     std::unique_ptr<DiffView> diffView_;
-    /** The repository's commit commands the user let run (Session::gitAllowedCommands) */
-    std::string gitAllowedCommands_;
+    /** The repository's own commands the user let run (Session::gitAllowedCommands) */
+    std::vector<std::string> gitAllowedCommands_;
+    /**
+     * Runs [go] after asking whether [operation] may run the repository's own commands (hooks, signing, credential
+     * helpers), unless there are none or the user said yes to exactly these. [go] gets false for "Without Them"
+     */
+    void withRepositoryCommands(GitOperation operation, const std::string& what, std::function<void(bool)> go);
+    std::unique_ptr<GitLogView> gitLog_;
+    bool logStale_ = true;
+    bool logLoading_ = false;
+    /** HEAD and the branch when the log was read: a change reads it again */
+    std::string logHead_;
+    /** A commit to select once the log has it */
+    std::string logSelect_;
+    void showCommitDetails(const GitCommit& commit);
+    void showCommitFileDiff(const GitCommit& commit, const GitCommitFile& file);
+    void newBranchDialog();
+    // git blame per open editor: the text it was run on, and its lines
+    struct Blame {
+        std::string text;
+        std::string head;
+        std::vector<GitBlameLine> lines;
+        /** The commit of each line shown now */
+        std::vector<std::string> shown;
+        bool loading = false;
+        std::uint64_t state = std::uint64_t(-1);
+    };
+    std::map<const EditorTab*, Blame> blames_;
+    void runBlame(EditorTab& tab);
+    void updateBlames();
     void runCommit(const std::string& message, bool amend, bool repositoryCommands);
     /** The active editor's text against HEAD */
     void showFileDiff();
