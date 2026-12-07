@@ -316,6 +316,33 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     diffView_ = std::make_unique<DiffView>(document_->GetElementById("diff-view"), document_->GetElementById("editors"));
     diffView_->setColors(app_.theme().colors());
     diffView_->onClose = [this] { editors_->focusActive(); };
+    javaBuildView_ = std::make_unique<JavaBuildView>(document_->GetElementById("javabuild"));
+    javaBuildView_->onRun = [this](const std::string& goal) { runJavaGoals({goal}); };
+    javaBuildView_->onAction = [this] {
+        if (!projectTrusted_)
+            trustProject();
+        else
+            reloadJavaBuild();
+    };
+    taskRunner_ = std::make_unique<ProcessRunner>(app_);
+    taskRunner_->onOutput = [this](const std::string& chunk) {
+        if (taskOutput_.size() < (8u << 20))
+            taskOutput_ += chunk;
+    };
+    taskRunner_->onExit = [this](int code) {
+        tasksLoading_ = false;
+        gradleTasks_ = code == 0 ? parseGradleTasks(stripAnsi(taskOutput_)) : std::vector<GradleTask>();
+        tasksError_.clear();
+        if (code != 0) {
+            // Gradle's own words: the lines after "What went wrong:"
+            const std::size_t at = taskOutput_.find("What went wrong:");
+            std::string why = at == std::string::npos ? taskOutput_ : taskOutput_.substr(at + 16);
+            why.erase(0, why.find_first_not_of(" \r\n"));
+            why = why.substr(0, why.find("\n\n"));
+            tasksError_ = "Gradle couldn't list the tasks (exit code " + std::to_string(code) + ")" + (why.empty() ? "" : ": " + why);
+        }
+        renderJavaBuild();
+    };
     gitLog_ = std::make_unique<GitLogView>(document_->GetElementById("git-log"));
     gitLog_->onSelect = [this](const GitCommit& commit) { showCommitDetails(commit); };
     gitLog_->onFileDiff = [this](const GitCommit& commit, const GitCommitFile& file) { showCommitFileDiff(commit, file); };
@@ -779,7 +806,7 @@ void Workbench::addCommands()
     commands_.add({"make.stop", "Stop Loading Makefile", "Build", [this] { cmake_->stop(); },
                    [this] { return cmake_->busy() && cmake_->kind() == CMakeProjects::Kind::Makefile; }});
     commands_.add({"cmake.toolchains", "Toolchains…", "Build", [this] { showToolchains(); }, {}});
-    auto canBuild = [this] { return hasProject() && cmake_->active(); };
+    auto canBuild = [this] { return hasProject() && (cmake_->active() || javaBuild_.kind != JavaBuildKind::None); };
     commands_.add({"build.build", "Build", "Build", [this] { startBuild(BuildAction::Build); }, canBuild,
                    "codeman://icons/build.svg"});
     commands_.add({"build.buildProject", "Build Project", "Build", [this] { startBuild(BuildAction::Build, ""); }, canBuild});
@@ -1103,6 +1130,10 @@ void Workbench::addCommands()
     commands_.add({"navigate.findAction", "Find Action…", "Navigate", [this] { findAction(); }});
     commands_.add({"navigate.recentFiles", "Recent Files…", "Navigate", [this] { recentFiles(); }, haveProject, "clock"});
     commands_.add({"java.chooseJdk", "Project JDK…", "Java", [this] { chooseJdk(); }, haveProject});
+    commands_.add({"view.toggleJavaBuild", "Gradle or Maven", "View", [this] { tools_->activate("javabuild"); }, haveProject,
+                   "codeman://icons/build-tool.svg"});
+    commands_.add({"javabuild.reload", "Reload Gradle or Maven Project", "Build", [this] { reloadJavaBuild(); },
+                   [this] { return javaBuild_.kind != JavaBuildKind::None; }, "refresh-cw"});
     commands_.add({"project.trust", "Trust Project", "File", [this] { trustProject(); },
                    [this] { return hasProject() && !projectTrusted_; }, "shield"});
     commands_.add({"navigate.gotoClass", "Go to Class…", "Navigate", [this] { gotoSymbol(true); }, haveProject});
@@ -2106,6 +2137,8 @@ bool Workbench::openProject(const fs::path& path)
     projectTrusted_ = session.trusted;
     servers_->setStateFolder(sessionFile_.parent_path());
     servers_->setTrusted(projectTrusted_);
+    javaModule_.clear();
+    reloadJavaBuild();
     recentLocations_.clear();
     for (const nlohmann::json& l : session.recentLocations)
         if (l.is_object() && l.value("path", std::string()).size() > 0) {
@@ -2228,6 +2261,13 @@ void Workbench::closeProject()
     symbolCancel_->store(true);
     symbols_.set({});
     rebuildSymbols_ = false;
+    taskRunner_->stop();
+    tasksLoading_ = false;
+    javaBuild_ = {};
+    gradleTasks_.clear();
+    tasksError_.clear();
+    javaModule_.clear();
+    renderJavaBuild();
     recentLocations_.clear();
     lastPlace_.clear();
     ++generation_;
@@ -2412,6 +2452,17 @@ void Workbench::startBuild(BuildAction action, std::optional<std::string> target
 {
     if (!hasProject())
         return;
+    if (!cmake_->active() && javaBuild_.kind != JavaBuildKind::None) {
+        // Gradle's build, Maven's package; Rebuild cleans first
+        const std::string goal = javaBuild_.kind == JavaBuildKind::Gradle ? "build" : "package";
+        if (action == BuildAction::Clean)
+            runJavaGoals({"clean"});
+        else if (action == BuildAction::Rebuild)
+            runJavaGoals({"clean", goal});
+        else
+            runJavaGoals({goal});
+        return;
+    }
     // Building reads the files from disk
     saveQuietly();
     if (builds_->build(target ? *target : builds_->target(), action))
@@ -3733,6 +3784,7 @@ void Workbench::trustProject()
     if (cmake_->active() && !cmake_->trusted())
         cmake_->trust();
     saveSessionNow();
+    reloadJavaBuild();
     status("Trusted: CodeMan runs this project's builds now");
 }
 
@@ -3777,6 +3829,143 @@ void Workbench::chooseJdk()
             items.push_back({.section = "JDKs", .text = "No JDKs found", .detail = "Install one, or set JAVA_HOME", .enabled = false});
         return items;
     });
+}
+
+// --- Gradle and Maven ---
+
+std::string Workbench::javaBuildProgram() const
+{
+    if (!javaBuild_.wrapper.empty())
+        return javaBuild_.wrapper.string();
+    // Only the user's own settings say what runs
+    const bool gradle = javaBuild_.kind == JavaBuildKind::Gradle;
+    const std::string chosen = settings_.getFromUser(gradle ? "gradle.path" : "maven.path", std::string());
+    return findOnPath(chosen.empty() ? (gradle ? "gradle" : "mvn") : chosen);
+}
+
+std::vector<std::pair<std::string, std::string>> Workbench::javaBuildEnvironment() const
+{
+    // The project's JDK if it's a full JDK new enough for what the build asks; else one that is
+    const Jdk* jdk = projectJdk();
+    if (!jdk || !jdk->compiler || (javaBuild_.javaRelease && jdk->feature < javaBuild_.javaRelease)) {
+        if (const Jdk* other = pickJdk(jdks_, {}, javaBuild_.javaRelease); other && other->compiler)
+            jdk = other;
+    }
+    if (!jdk)
+        return {};
+    return {{"JAVA_HOME", jdk->home.string()}};
+}
+
+void Workbench::reloadJavaBuild()
+{
+    taskRunner_->stop();
+    tasksLoading_ = false;
+    gradleTasks_.clear();
+    tasksError_.clear();
+    javaBuild_ = hasProject() ? detectJavaBuild(root_) : JavaBuild{};
+    tools_->setTitle("javabuild", javaBuild_.kind == JavaBuildKind::Maven ? "Maven" : "Gradle");
+    std::vector<std::string> views;
+    if (!javaBuild_.modules.empty()) {
+        views.push_back(javaBuild_.name());
+        for (const JavaModule& m : javaBuild_.modules)
+            views.push_back(m.name);
+    }
+    if (std::find(views.begin(), views.end(), javaModule_) == views.end())
+        javaModule_.clear();
+    tools_->setViews("javabuild", views);
+    if (javaBuild_.kind == JavaBuildKind::Gradle && projectTrusted_)
+        loadGradleTasks();
+    renderJavaBuild();
+}
+
+void Workbench::loadGradleTasks()
+{
+    const std::string program = javaBuildProgram();
+    if (program.empty())
+        return;
+    taskOutput_.clear();
+    tasksLoading_ = true;
+    if (!taskRunner_->start({program, "tasks", "--all", "--console=plain"}, root_, javaBuildEnvironment())) {
+        tasksLoading_ = false;
+        tasksError_ = program + " didn't start";
+    }
+}
+
+void Workbench::renderJavaBuild()
+{
+    if (!javaBuildView_)
+        return;
+    if (javaBuild_.kind == JavaBuildKind::None) {
+        javaBuildView_->show({}, hasProject() ? "This project has no Gradle or Maven build." : "Open a project to see its build.");
+        return;
+    }
+    const bool gradle = javaBuild_.kind == JavaBuildKind::Gradle;
+    std::vector<JavaBuildView::Item> items;
+    std::string note, action;
+    if (gradle) {
+        // The tasks of the module shown: "app:test" in app is "test"; the whole build's have no prefix
+        const std::string prefix = javaModule_.empty() ? std::string() : javaModule_ + ":";
+        for (const GradleTask& t : gradleTasks_) {
+            if (prefix.empty() ? t.name.find(':') != std::string::npos : t.name.rfind(prefix, 0) != 0)
+                continue;
+            const std::string name = t.name.substr(prefix.size());
+            if (name.find(':') != std::string::npos)
+                continue; // a deeper module's
+            items.push_back({name, t.description, t.group});
+        }
+        if (gradleTasks_.empty())
+            for (const char* t : {"build", "assemble", "test", "check", "clean"})
+                items.push_back({t, "", "Common Tasks"});
+    } else {
+        static const std::map<std::string, std::string> what = {
+            {"clean", "Deletes the build's output"},  {"validate", "Checks the project is correct"},
+            {"compile", "Compiles the sources"},      {"test", "Runs the tests"},
+            {"package", "Makes the jar or war"},      {"verify", "Runs the integration checks"},
+            {"install", "Puts it in the local repository"}};
+        for (const std::string& phase : mavenPhases())
+            items.push_back({phase, what.count(phase) ? what.at(phase) : "", "Lifecycle"});
+    }
+    if (!projectTrusted_) {
+        note = "Running " + javaBuild_.name() + " runs this project's build scripts. Trust the project to " +
+               (gradle ? "list its tasks and run them." : "run them.");
+        action = "Trust Project";
+    } else if (javaBuildProgram().empty()) {
+        note = gradle ? "Gradle wasn't found: the project has no gradlew, and there's no gradle on PATH. Set gradle.path in your settings."
+                      : "Maven wasn't found: the project has no mvnw, and there's no mvn on PATH. Set maven.path in your settings.";
+    } else if (tasksLoading_) {
+        note = "Loading the tasks…";
+    } else if (!tasksError_.empty()) {
+        note = tasksError_;
+        action = "Try Again";
+    }
+    javaBuildView_->show(std::move(items), note, action);
+}
+
+bool Workbench::runJavaGoals(const std::vector<std::string>& goals)
+{
+    if (javaBuild_.kind == JavaBuildKind::None || goals.empty())
+        return false;
+    if (!projectTrusted_) {
+        message("Running " + javaBuild_.name() + " runs this project's build scripts. Trust the project first.",
+                "Trust Project", [this] { trustProject(); });
+        return false;
+    }
+    const std::string program = javaBuildProgram();
+    if (program.empty()) {
+        message(javaBuild_.name() + " wasn't found. Set " + (javaBuild_.kind == JavaBuildKind::Gradle ? "gradle.path" : "maven.path") +
+                " in your settings.");
+        return false;
+    }
+    saveQuietly(); // the build reads the files on disk
+    std::string title = javaBuild_.name();
+    for (const std::string& g : goals)
+        title += " " + g;
+    if (!javaModule_.empty())
+        title += " (" + javaModule_ + ")";
+    const bool started = builds_->runCommand(title, javaBuildCommand(javaBuild_, program, goals, javaModule_), root_,
+                                             javaBuildEnvironment());
+    tools_->show("build", false);
+    return started;
 }
 
 // --- Layout ---
@@ -4292,6 +4481,20 @@ void Workbench::addToolWindows()
                  .command = "view.toggleProblems",
                  .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"problems\" class=\"tm-scroll\"/>"); },
                  .focus = [this] { document_->GetElementById("problems")->Focus(); }});
+    tools_->add({.id = "javabuild",
+                 .title = "Gradle",
+                 .icon = "codeman://icons/build-tool.svg",
+                 .dock = Dock::Right,
+                 .command = "view.toggleJavaBuild",
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"javabuild\"/>"); },
+                 .focus = [this] { javaBuildView_->focus(); },
+                 .actions = {{"refresh-cw", "Reload", [this] { reloadJavaBuild(); }}},
+                 // Its views are the whole build (named for its tool) and its modules
+                 .view = [this] { return javaModule_.empty() ? javaBuild_.name() : javaModule_; },
+                 .setView = [this](const std::string& view) {
+                     javaModule_ = view == javaBuild_.name() ? std::string() : view;
+                     renderJavaBuild();
+                 }});
     tools_->add({.id = "cmake",
                  .title = "CMake",
                  .icon = "codeman://icons/file-cmake.svg",

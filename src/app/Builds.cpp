@@ -103,6 +103,33 @@ bool Builds::build(const std::string& target, BuildAction action)
     return true;
 }
 
+bool Builds::runCommand(const std::string& title, const std::vector<std::string>& command, const std::filesystem::path& folder,
+                        const std::vector<std::pair<std::string, std::string>>& environment)
+{
+    runner_->stop();
+    building_.clear();
+    title_ = title;
+    output_.clear();
+    partial_.clear();
+    problems_.clear();
+    errors_ = warnings_ = 0;
+    if (onStart)
+        onStart();
+    parser_ = std::make_unique<BuildOutputParser>(folder);
+    line(showCommand(command));
+    started_ = std::chrono::steady_clock::now();
+    if (!runner_->start(command, folder, environment)) {
+        line(command.front() + " didn't start");
+        ++runs_;
+        setState(State::Failed);
+        if (onFinished)
+            onFinished(false);
+        return false;
+    }
+    setState(State::Building);
+    return true;
+}
+
 void Builds::cmakeChanged()
 {
     if (state_ != State::Waiting || cmake_.busy())

@@ -593,6 +593,8 @@ cm-editor {
 .cm-crumb:hover { background-color: var(--tm-neutral-soft); color: var(--tm-text); }
 .cm-crumb.cm-last { color: var(--tm-text); }
 .cm-crumb-sep { width: 12dp; height: 12dp; image-color: var(--tm-text-faint); }
+/* One line: a long message is cut, and stays whole in Notifications */
+#status-message { white-space: nowrap; overflow: hidden; flex: 0 1 auto; min-width: 0; }
 #status-progress { display: flex; flex-direction: row; align-items: center; gap: 6dp; }
 #status-progress.cm-hidden { display: none; }
 .cm-progress-spinner { width: 14dp; height: 14dp; image-color: var(--tm-accent); }
@@ -871,3 +873,7 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 /* Recent Locations: each place's line of code */
 .cm-quick-text.cm-quick-code { font-family: var(--tm-font-mono); white-space: pre; flex: 1 1 0; min-width: 0; }
 .cm-quick-code + .cm-quick-detail { flex: 0 0 auto; }
+
+/* Gradle and Maven */
+.cm-javabuild, #javabuild { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.cm-javabuild-icon { width: 14dp; height: 14dp; flex: 0 0 auto; image-color: var(--tm-success); }

@@ -24,6 +24,7 @@ add_executable(codeman
     Vcs.cpp
     CommitView.cpp
     GitLogView.cpp
+    JavaBuildView.cpp
     DiffView.cpp
     Tests.cpp
     TestsView.cpp

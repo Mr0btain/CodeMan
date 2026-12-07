@@ -20,6 +20,8 @@
 #include "CommitView.hpp"
 #include "DiffView.hpp"
 #include "GitLogView.hpp"
+#include "JavaBuildView.hpp"
+#include "ProcessRunner.hpp"
 #include "Debugs.hpp"
 #include "OutputView.hpp"
 #include "Runs.hpp"
@@ -38,6 +40,7 @@
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
 #include "project/FileTree.hpp"
+#include "project/JavaProject.hpp"
 #include "project/Jdks.hpp"
 #include "project/Session.hpp"
 #include "syntax/SymbolIndex.hpp"
@@ -156,6 +159,14 @@ public:
     /** Lets CodeMan run the project's builds: CMake, make, and Gradle or Maven imports in JDT LS */
     void trustProject();
     bool projectTrusted() const { return projectTrusted_; }
+    /** The project's Gradle or Maven build, as its files say */
+    const JavaBuild& javaBuild() const { return javaBuild_; }
+    JavaBuildView& javaBuildView() { return *javaBuildView_; }
+    /** Reads the build's files again, and its Gradle tasks if it's trusted */
+    void reloadJavaBuild();
+    /** Runs Gradle tasks or Maven phases in the Build window, in the module the window shows; false if it can't */
+    bool runJavaGoals(const std::vector<std::string>& goals);
+    bool gradleTasksLoading() const { return tasksLoading_; }
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -398,6 +409,22 @@ private:
 
     std::vector<Jdk> jdks_;
     bool projectTrusted_ = false;
+    // Gradle and Maven
+    std::unique_ptr<JavaBuildView> javaBuildView_;
+    JavaBuild javaBuild_;
+    std::vector<GradleTask> gradleTasks_;
+    std::unique_ptr<ProcessRunner> taskRunner_;
+    std::string taskOutput_;
+    std::string tasksError_;
+    bool tasksLoading_ = false;
+    /** The module the window shows; empty: the whole build */
+    std::string javaModule_;
+    /** gradlew/mvnw, else gradle.path or maven.path from the user's settings, else gradle or mvn on PATH */
+    std::string javaBuildProgram() const;
+    /** JAVA_HOME: the JDK for the release the build asks for */
+    std::vector<std::pair<std::string, std::string>> javaBuildEnvironment() const;
+    void renderJavaBuild();
+    void loadGradleTasks();
     std::filesystem::path projectJdk_;
     // The project's symbols, found on a thread of their own after each scan
     SymbolIndex symbols_;

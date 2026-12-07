@@ -42,6 +42,12 @@ public:
     /** Builds the chosen target; false (and onMessage says why) if it can't */
     bool build(BuildAction action = BuildAction::Build) { return build(target_, action); }
     bool build(const std::string& target, BuildAction action);
+    /**
+     * Runs another build tool's [command] in [folder] ("Gradle build", "./gradlew --console=plain build"), with
+     * [environment] over ours, as a build: its output and problems in the Build window. The caller checks trust
+     */
+    bool runCommand(const std::string& title, const std::vector<std::string>& command, const std::filesystem::path& folder,
+                    const std::vector<std::pair<std::string, std::string>>& environment = {});
     void stop();
     /** The CMake project's state changed: starts a build that was waiting for a configure */
     void cmakeChanged();

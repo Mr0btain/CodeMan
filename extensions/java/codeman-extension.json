@@ -178,7 +178,7 @@
                     }
                 }
             },
-            "install": "CodeMan downloads Eclipse JDT LS 1.59.0 (from the VS Code Java extension) when asked, or set lsp.jdtls.path to an Eclipse JDT LS launcher jar (plugins/org.eclipse.equinox.launcher_*.jar). It runs on Java 21 or newer."
+            "install": "Or set lsp.jdtls.path to an Eclipse JDT LS launcher jar (plugins/org.eclipse.equinox.launcher_*.jar). It runs on Java 21 or newer."
         }
     ]
 }

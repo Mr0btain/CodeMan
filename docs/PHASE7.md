@@ -1,6 +1,6 @@
 # Phase 7: Java and Kotlin (M2)
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1 to 3 are done.
 
 The goal is M2: a Java or Kotlin developer with a Gradle or Maven project gets what a C++ developer got in M1. Code
 intelligence comes from the languages' own servers (JDT LS, kotlin-lsp), debugging from java-debug, and the build
@@ -89,9 +89,49 @@ from the project's own Gradle or Maven.
   `java.project.sourcePaths`; an imported build's own folders take over once it's trusted.
 - **Settings that say what runs** (`lsp.<id>.path`, `.java`, `.args`) start the server again when they change.
 
-## Self-test (243 of 243 pass)
+## Gradle and Maven (part 3)
 
-The Phase 6 checks pass. These are new in part 2:
+![The Gradle window](phase7/gradle.png)
+
+- **The build** (`src/project/JavaProject.cpp`) is read from its files, without running it: Gradle if there's a
+  `settings.gradle(.kts)` or `build.gradle(.kts)` (Gradle wins when both are there), else Maven if there's a
+  `pom.xml`. Its wrapper (`gradlew`, `mvnw`; `.bat`/`.cmd` on Windows), its modules (Gradle's `include(...)` and
+  `include '...'`, with `project(':x').projectDir` moving one; Maven's `<modules>`), and the Java release it asks
+  for (Maven's `maven.compiler.release`, `.source`, `.target` or `java.version`, following one property; Gradle's
+  toolchain `JavaLanguageVersion.of(N)`, `jvmToolchain(N)` or `sourceCompatibility`). Comments are skipped.
+- **The Gradle or Maven window** (on the right; View > Gradle or Maven) is named for the build. Gradle's lists the
+  tasks `gradle tasks --all` reports, by group; Maven's lists the lifecycle (clean, validate, compile, test,
+  package, verify, install). A build with modules has them in the header: the build's own name for the whole
+  build, then each module, whose tasks are listed without their prefix and run as `:module:task` (Maven: `-pl
+  module -am`). A double click or Enter runs one; Reload reads the files and the tasks again.
+- **Running** goes through the Build window, as a CMake build does: the output streams in, and compiler messages
+  become problems you can click. javac's (`File.java:12: error: ...`) already matched; now Maven's compiler plugin's
+  (`[ERROR] /x/A.java:[12,5] ...`) and Kotlin's, through Gradle (`e: file:///x/A.kt:12:5 ...`, and the older
+  `e: /x/A.kt: (12, 5): ...`) and Maven, do too. Gradle runs with `--console=plain`, Maven with `-B -ntp` (no
+  prompts, no download progress). Build, Rebuild and Clean in a Java project that isn't also a CMake project run
+  `build` (Gradle) or `package` (Maven), with `clean` first or alone.
+- **Which Gradle or Maven.** The project's wrapper, else `gradle.path` or `maven.path` from the user's own settings,
+  else `gradle` or `mvn` on PATH. `JAVA_HOME` is the project's JDK if it's a full JDK new enough for the release the
+  build asks for, else the newest full JDK that is.
+- **Trust.** Running Gradle or Maven runs the build's scripts (and a wrapper downloads whatever distribution it
+  names), so none of it happens before the project is trusted: the window shows the usual tasks or the lifecycle,
+  with Trust Project, and running one says so. Listing Gradle's tasks runs Gradle too, so it waits for trust.
+- **Small things.** A tool window can be renamed (`setTitle`); the status bar's message stays on one line.
+
+## Self-test (249 of 249 pass)
+
+The Phase 6 checks pass. These are new in part 3, with stand-ins for `gradlew` and `mvnw` (shell scripts that print
+what the real ones would), so they need no network and no build; they don't run on Windows:
+
+- A Gradle build is found with its wrapper, its module and the Java release its module's build file asks for, and
+  its tasks are listed by group.
+- Running `build` shows its output in the Build window and makes javac's error a problem (file and line), with
+  `JAVA_HOME` set to a JDK for that release.
+- A module's view lists its own tasks, and a task run there is `:app:test`.
+- A Maven build lists its lifecycle, in a window named Maven; `package` runs in batch mode, and the compiler
+  plugin's error is a problem with its column.
+
+These are new in part 2:
 
 - The Java pack names JDT LS, to run on Java 21 or newer, with a pinned download for this platform.
 
@@ -122,7 +162,11 @@ version, JDK or runtime, no release file), and finding them: newest first, a ful
 release, a link to one already found, a macOS bundle, and which is picked (JAVA_HOME's, unless too old; a chosen
 one; none new enough). For part 2 they cover a Java file's package (past comments and annotations, spaced, unfinished) and a
 project's source folders (Maven's main and test, a file whose folder doesn't match its package, the default package,
-files that aren't Java), and what marks a build JDT LS would read (Eclipse's project files too).
+files that aren't Java), and what marks a build JDT LS would read (Eclipse's project files too). For part 3
+they cover Gradle's settings (both include forms, a moved project, comments and includeBuild left out), Maven's
+modules, the Java release from each kind of file, Gradle's task list (groups, descriptions, a task with none, the
+lines around it), detecting each build and its wrapper, the commands (a module, batch mode), and javac, Maven and
+Kotlin messages.
 
 ## Findings
 

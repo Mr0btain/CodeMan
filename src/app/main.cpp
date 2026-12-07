@@ -2461,6 +2461,89 @@ public:
                 bench_.settings().set("lsp.jdtls.path", "");
             }
             bench_.editors().closeAll();
+
+#ifndef _WIN32
+            // Phase 7, part 3: Gradle and Maven, with stand-ins for gradlew and mvnw that print what the real ones would
+            {
+                const bool trusted = bench_.projectTrusted();
+                writeFile(project_ / "settings.gradle.kts", "rootProject.name = \"demo\"\ninclude(\"app\")\n");
+                writeFile(project_ / "app/build.gradle.kts", "java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }\n");
+                writeFile(project_ / "gradlew",
+                          "#!/bin/sh\n"
+                          "case \"$*\" in\n"
+                          "*tasks*) printf '%s\\n' '> Task :tasks' '' 'Build tasks' '-----------' "
+                          "'build - Assembles and tests this project.' 'clean - Deletes the build directory.' "
+                          "'app:compileJava - Compiles main Java source.' 'app:test - Runs the test suite.' '' "
+                          "'Verification tasks' '------------------' 'check - Runs all checks.' '' 'BUILD SUCCESSFUL in 1s' ;;\n"
+                          "*) echo \"JAVA_HOME=$JAVA_HOME\"; echo \"args: $*\"; echo '> Task :app:compileJava FAILED'\n"
+                          "   echo \"$PWD/java/src/main/java/demo/Broken.java:5: error: incompatible types: int cannot be converted to String\"\n"
+                          "   echo 'BUILD FAILED in 2s'; exit 1 ;;\n"
+                          "esac\n");
+                fs::permissions(project_ / "gradlew", fs::perms::owner_all, fs::perm_options::add);
+                bench_.reloadJavaBuild();
+                tools.show("javabuild", false);
+                const bool listed = waitFor([&] { return !bench_.gradleTasksLoading() && !bench_.javaBuildView().items().empty() &&
+                                                         bench_.javaBuildView().items()[0].group == "Build tasks"; }, 10000);
+                const auto& items = bench_.javaBuildView().items();
+                check("A Gradle build is found, with its wrapper, module and Java release, and its tasks listed by group",
+                      trusted && bench_.javaBuild().kind == cm::JavaBuildKind::Gradle && !bench_.javaBuild().wrapper.empty() &&
+                          bench_.javaBuild().modules.size() == 1 && bench_.javaBuild().javaRelease == 21 && listed &&
+                          items.size() == 3 && items[0].name == "build" && items[2].name == "check" &&
+                          items[2].group == "Verification tasks");
+                frames(2);
+                snap("gradle.png");
+                // Run a task: its output in the Build window, its compiler error a problem, on the JDK for Java 21
+                const int runs0 = bench_.builds().runs();
+                bench_.javaBuildView().onRun("build");
+                const bool ran = waitFor([&] { return bench_.builds().runs() > runs0; }, 10000);
+                const auto& problems = bench_.builds().problems();
+                const cm::Jdk* jdk21 = cm::pickJdk(bench_.jdks(), {}, 21);
+                const std::string javaHome = std::string("JAVA_HOME=") + (jdk21 && bench_.projectJdk() && bench_.projectJdk()->feature >= 21
+                                                                              ? bench_.projectJdk()->home.string() : jdk21 ? jdk21->home.string() : "");
+                check("Running a Gradle task shows its output and makes javac's error a problem",
+                      ran && bench_.builds().state() == cm::Builds::State::Failed && problems.size() == 1 &&
+                          problems[0].file.filename() == "Broken.java" && problems[0].line == 5 &&
+                          bench_.builds().output().find("args: --console=plain build") != std::string::npos &&
+                          (!jdk21 || bench_.builds().output().find(javaHome) != std::string::npos));
+                // In a module: its own tasks
+                tools.spec("javabuild")->setView("app");
+                frames(1);
+                const auto& moduleItems = bench_.javaBuildView().items();
+                check("A module's view lists its own tasks", moduleItems.size() == 2 && moduleItems[0].name == "compileJava");
+                const int runs1 = bench_.builds().runs();
+                bench_.runJavaGoals({"test"});
+                waitFor([&] { return bench_.builds().runs() > runs1; }, 10000);
+                check("A task run in a module is that module's", bench_.builds().output().find("args: --console=plain :app:test") != std::string::npos);
+                tools.spec("javabuild")->setView("Gradle");
+
+                // Maven, with a mvnw
+                for (const char* f : {"settings.gradle.kts", "app/build.gradle.kts", "gradlew"})
+                    fs::remove(project_ / f);
+                writeFile(project_ / "pom.xml", "<project><properties><maven.compiler.release>17</maven.compiler.release></properties></project>\n");
+                writeFile(project_ / "mvnw", "#!/bin/sh\necho \"args: $*\"\n"
+                                             "echo \"[ERROR] $PWD/java/src/main/java/demo/Broken.java:[5,20] incompatible types\"\n"
+                                             "echo '[INFO] BUILD FAILURE'\nexit 1\n");
+                fs::permissions(project_ / "mvnw", fs::perms::owner_all, fs::perm_options::add);
+                bench_.reloadJavaBuild();
+                frames(2);
+                const auto& phases = bench_.javaBuildView().items();
+                check("A Maven build lists its lifecycle", bench_.javaBuild().kind == cm::JavaBuildKind::Maven &&
+                                                              tools.spec("javabuild")->title == "Maven" && phases.size() == 7 &&
+                                                              phases[0].name == "clean" && phases[4].name == "package");
+                snap("maven.png");
+                const int runs2 = bench_.builds().runs();
+                bench_.runJavaGoals({"package"});
+                waitFor([&] { return bench_.builds().runs() > runs2; }, 10000);
+                check("A Maven phase runs in batch mode, and its compiler errors are problems",
+                      bench_.builds().output().find("args: -B -ntp package") != std::string::npos &&
+                          bench_.builds().problems().size() == 1 && bench_.builds().problems()[0].column == 20);
+                fs::remove(project_ / "pom.xml");
+                fs::remove(project_ / "mvnw");
+                bench_.reloadJavaBuild();
+                tools.hide("javabuild");
+                tools.hide("build");
+            }
+#endif
         }
 
         // Settings apply as they change

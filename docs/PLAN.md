@@ -425,7 +425,8 @@ index of the project's outlines (and clangd's symbols when it runs), and Recent 
 
 Status: **in progress** ([PHASE7.md](PHASE7.md)). Part 1, Java editing and JDKs, is done: tree-sitter-java and a
 `java` pack, the JDKs on the machine, and the project's JDK. Part 2, JDT LS, is done: downloaded at a pinned
-version, run on a Java 21+, with its state in CodeMan's data folder, and builds imported only once trusted.
+version, run on a Java 21+, with its state in CodeMan's data folder, and builds imported only once trusted. Part 3, Gradle and Maven, is done: the build read from its files, a window of its tasks or lifecycle by module, and
+runs in the Build window with clickable compiler errors.
 
 - JDK detection and management (find installed JDKs, `JAVA_HOME`, the project's toolchain).
 - `java` pack: JDT LS, tree-sitter-java, Maven and Gradle import through JDT LS, java-debug, JUnit test running.
