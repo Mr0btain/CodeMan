@@ -285,6 +285,10 @@ TEST_CASE("JUnit's XML reports")
     CHECK(surefire[0].message == "boom");
     CHECK(surefire[0].output == "java.lang.IllegalStateException: boom\nline & more");
     CHECK(parseJUnitXml("<testsuite/>").empty());
+    // Gradle's message starts with the exception's class
+    const auto prefixed = parseJUnitXml(R"xml(<testcase name="t" classname="a.B"><failure message="org.opentest4j.AssertionFailedError: expected: &lt;1&gt;"/></testcase>)xml");
+    REQUIRE(prefixed.size() == 1);
+    CHECK(prefixed[0].message == "expected: <1>");
     CHECK(parseJUnitXml("not xml at all").empty());
 
     // Where they're found: build/test-results and target/surefire-reports, in modules too

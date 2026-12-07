@@ -164,6 +164,20 @@ std::vector<JUnitCase> parseJUnitXml(std::string_view xml)
             c.status = JUnitCase::Status::Failed;
             const std::size_t fTagEnd = body.find('>', at);
             c.message = attribute(body.substr(at, (fTagEnd == std::string_view::npos ? body.size() : fTagEnd) - at), "message");
+            // Gradle puts the exception's class first ("org.opentest4j.AssertionFailedError: expected ..."): the
+            // stack trace says that, the message is the rest
+            if (const std::size_t colon = c.message.find(": "); colon != std::string::npos && colon > 0) {
+                const std::string head = c.message.substr(0, colon);
+                const bool qualified = head.find('.') != std::string::npos &&
+                                       head.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$.") ==
+                                           std::string::npos;
+                auto endsWith = [&](const char* tail) {
+                    const std::size_t n = std::char_traits<char>::length(tail);
+                    return head.size() > n && head.compare(head.size() - n, n, tail) == 0;
+                };
+                if (qualified && (endsWith("Error") || endsWith("Exception") || endsWith("Failure")))
+                    c.message.erase(0, colon + 2);
+            }
             std::size_t fEnd = 0;
             c.output = elementText(elementBody(body, at, failure, fEnd));
             break;

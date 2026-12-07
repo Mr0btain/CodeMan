@@ -149,7 +149,7 @@ from the project's own Gradle or Maven.
 
 ![JUnit results](phase7/junit.png)
 
-## Self-test (255 of 255 pass)
+## Self-test (258 of 258 pass)
 
 The Phase 6 checks pass. These are new in part 4. With JDT LS (see part 2) and java-debug
 (`CODEMAN_TEST_JAVA_DEBUG`: its plugin jar):
@@ -164,6 +164,14 @@ With the stand-in `gradlew`:
 - Run All Tests runs `test` and reads its JUnit report into the Tests window: one passed, one failed with its
   message and stack trace.
 - Rerun Failed runs `test --tests demo.GreeterTest.greetsTwo`.
+
+With a real Gradle (`CODEMAN_TEST_GRADLE`: its program; checked with Gradle 9.9.3 on JetBrains Runtime 25, with
+`GRADLE_USER_HOME` in a scratch folder), on a `build.gradle.kts` with JUnit 5 from Maven Central:
+
+- Its tasks are listed by group: `build` in Build tasks, `test` in Verification tasks, `compileJava` in Other tasks.
+- Run All Tests runs the tests; one passes and one fails, the failure's message read from Gradle's own report and
+  the test's class found in the project.
+- Rerun Failed runs only the failed one.
 
 These are new in part 3, with stand-ins for `gradlew` and `mvnw` (shell scripts that print
 what the real ones would), so they need no network and no build; they don't run on Windows:
@@ -232,3 +240,6 @@ port (initialize, an event, disconnect, nothing listening).
    `BuildWorkspaceStatus` (FAILED, SUCCEED, WITH_ERROR, CANCELLED); CodeMan takes it as an ordinal or a name.
 6. **A failed test fails the build.** Gradle and Maven exit with an error when a test fails, which opened the Build
    window over the Tests window; the test results are now read last, so they're what shows.
+7. **Gradle starts a failure's message with the exception's class** (`org.opentest4j.AssertionFailedError:
+   expected ...`); the stand-in's report didn't. The class is taken off, as the stack trace says it, and the Tests
+   window keeps a test's name whole and cuts the message instead.

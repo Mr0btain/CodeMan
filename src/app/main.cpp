@@ -2635,6 +2635,83 @@ public:
                 tools.hide("build");
             }
 #endif
+            // Phase 7, part 4: a real Gradle (CODEMAN_TEST_GRADLE: its program), listing tasks and running JUnit 5 tests
+            if (const char* gradle = std::getenv("CODEMAN_TEST_GRADLE"); !gradle) {
+                std::printf("[skip] CODEMAN_TEST_GRADLE isn't set, so the real Gradle checks didn't run\n");
+            } else {
+                bench_.settings().set("gradle.path", gradle);
+                writeFile(project_ / "settings.gradle.kts", "rootProject.name = \"demo\"\n");
+                writeFile(project_ / "build.gradle.kts",
+                          "plugins { java }\n"
+                          "repositories { mavenCentral() }\n"
+                          "dependencies {\n"
+                          "    testImplementation(\"org.junit.jupiter:junit-jupiter:5.11.4\")\n"
+                          "    testRuntimeOnly(\"org.junit.platform:junit-platform-launcher\")\n"
+                          "}\n"
+                          "sourceSets {\n"
+                          "    main { java.setSrcDirs(listOf(\"java/src/main/java\")) }\n"
+                          "    test { java.setSrcDirs(listOf(\"java/src/test/java\")) }\n"
+                          "}\n"
+                          "tasks.test { useJUnitPlatform() }\n");
+                writeFile(project_ / "java/src/main/java/demo/Broken.java", "package demo;\n\nclass Broken {\n}\n");
+                writeFile(project_ / "java/src/test/java/demo/GreeterTest.java",
+                          "package demo;\n\n"
+                          "import static org.junit.jupiter.api.Assertions.assertEquals;\n\n"
+                          "import java.util.List;\n"
+                          "import org.junit.jupiter.api.Test;\n\n"
+                          "class GreeterTest {\n"
+                          "    @Test\n"
+                          "    void greetsOne() {\n"
+                          "        assertEquals(\"Hello, A\", new Greeter(List.of(\"A\")).toString());\n"
+                          "    }\n\n"
+                          "    @Test\n"
+                          "    void greetsTwo() {\n"
+                          "        assertEquals(\"Hello, A and B\", new Greeter(List.of(\"A\", \"B\")).toString());\n"
+                          "    }\n"
+                          "}\n");
+                bench_.reloadJavaBuild();
+                const bool listed = waitFor([&] { return !bench_.gradleTasksLoading(); }, 300000);
+                const auto& tasks = bench_.javaBuildView().items();
+                auto hasTask = [&](const std::string& name, const std::string& group) {
+                    return std::any_of(tasks.begin(), tasks.end(), [&](const cm::JavaBuildView::Item& i) {
+                        return i.name == name && i.group == group;
+                    });
+                };
+                check("A real Gradle lists the project's tasks by group",
+                      listed && bench_.javaBuild().kind == cm::JavaBuildKind::Gradle && hasTask("build", "Build tasks") &&
+                          hasTask("test", "Verification tasks") && hasTask("compileJava", "Other tasks"));
+                if (!hasTask("build", "Build tasks"))
+                    std::printf("       %s\n", bench_.javaBuildView().note().c_str());
+                const int before = bench_.builds().runs();
+                bench_.runJavaTests({});
+                const bool tested = waitFor([&] { return bench_.builds().runs() > before; }, 600000);
+                const auto& results = bench_.tests().items();
+                const auto two = std::find_if(results.begin(), results.end(), [](const cm::Tests::Item& i) {
+                    return i.info.name == "GreeterTest.greetsTwo()";
+                });
+                check("A real Gradle runs JUnit 5 tests, and its reports fill the Tests window",
+                      tested && results.size() == 2 && two != results.end() && two->status == cm::TestStatus::Failed &&
+                          two->detail.find("expected: <Hello, A and B> but was: <Hello, A, B>") != std::string::npos &&
+                          two->info.file.filename() == "GreeterTest.java");
+                if (results.size() != 2)
+                    std::printf("       %s\n", bench_.builds().output().c_str());
+                frames(2);
+                snap("gradle-junit.png");
+                const int again = bench_.builds().runs();
+                bench_.runJavaTests(bench_.tests().failed());
+                waitFor([&] { return bench_.builds().runs() > again; }, 300000);
+                check("A real Gradle reruns only the failed test",
+                      bench_.tests().items().size() == 1 && bench_.tests().items()[0].info.name == "GreeterTest.greetsTwo()");
+                for (const char* f : {"settings.gradle.kts", "build.gradle.kts"})
+                    fs::remove(project_ / f);
+                fs::remove_all(project_ / "java/src/test");
+                fs::remove_all(project_ / "build");
+                fs::remove_all(project_ / ".gradle");
+                bench_.settings().set("gradle.path", "");
+                bench_.reloadJavaBuild();
+                tools.hide("tests");
+                tools.hide("javabuild");
+            }
         }
 
         // Settings apply as they change

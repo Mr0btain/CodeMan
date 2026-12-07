@@ -184,7 +184,7 @@ void TestsView::show(const Tests& tests)
                (group ? " cm-test-group" : "") + (name == selected_ ? " cm-selected" : "") + "\" data-name=\"" +
                escapeRml(name) + "\"><svg class=\"cm-test-icon " + statusClass(status) + "\" src=\"" +
                statusIcon(status) + "\"/><span class=\"tm-body cm-test-name\">" + escapeRml(label) +
-               "</span><span class=\"tm-caption tm-faint\">" + escapeRml(trailing) + "</span></div>";
+               "</span><span class=\"tm-caption tm-faint cm-test-trailing\">" + escapeRml(trailing) + "</span></div>";
         ++rows_;
     };
     for (const std::string& group : order) {

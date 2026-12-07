@@ -674,7 +674,9 @@ cm-editor {
 .cm-test-row.cm-selected { background-color: var(--tm-accent-soft); }
 .cm-test-indent { padding-left: 26dp; }
 .cm-test-group .cm-test-name { font-weight: 600; }
-.cm-test-name { flex: 1 1 auto; overflow: hidden; white-space: nowrap; }
+.cm-test-name { flex: 0 0 auto; white-space: nowrap; }
+/* A failure's message, cut to the row: the whole of it is in the output on the right */
+.cm-test-trailing { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-align: right; }
 .cm-test-icon { width: 14dp; height: 14dp; flex: 0 0 auto; }
 .cm-test-passed { image-color: var(--tm-success); }
 .cm-test-failed { image-color: var(--tm-danger); }
