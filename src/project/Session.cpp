@@ -94,7 +94,7 @@ Json Session::toJson() const
         files.push_back({{"path", f.path}, {"caret", f.caret}, {"scroll", f.scroll}, {"group", f.group}});
     return {{"files", files},       {"active", active},
             {"activeGroup", activeGroup}, {"groups", groups},
-            {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"projectWidth", projectWidth},
+            {"expandedFolders", expandedFolders}, {"recentFiles", recentFiles}, {"recentLocations", recentLocations.is_array() ? recentLocations : Json::array()}, {"projectWidth", projectWidth},
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
             {"cmakeProfile", cmakeProfile}, {"trusted", trusted}, {"gitAllowedCommands", gitAllowedCommands}, {"buildTarget", buildTarget},
             {"runConfigurations", runConfigurations}, {"runConfiguration", runConfiguration},
@@ -123,6 +123,8 @@ Session Session::fromJson(const Json& json)
             session.toolWindows = json["toolWindows"];
         session.cmakeProfile = json.value("cmakeProfile", std::string());
         session.trusted = json.value("trusted", false);
+        if (json.contains("recentLocations") && json["recentLocations"].is_array())
+            session.recentLocations = json["recentLocations"];
         if (const auto it = json.find("gitAllowedCommands"); it != json.end()) {
             if (it->is_string())
                 session.gitAllowedCommands = {it->get<std::string>()};

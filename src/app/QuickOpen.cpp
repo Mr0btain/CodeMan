@@ -59,8 +59,26 @@ void QuickOpen::open(std::string title, std::string placeholder, Source source, 
     search(query);
 }
 
+void QuickOpen::refresh()
+{
+    if (!overlay_.isOpen() || !source_)
+        return;
+    const std::string chosen = selected_ >= 0 && selected_ < int(items_.size()) ? items_[std::size_t(selected_)].text : "";
+    items_ = source_(query_);
+    selected_ = 0;
+    for (std::size_t i = 0; i < items_.size(); ++i)
+        if (!chosen.empty() && items_[i].text == chosen && items_[i].enabled) {
+            selected_ = int(i);
+            break;
+        }
+    while (selected_ < int(items_.size()) && !items_[std::size_t(selected_)].enabled)
+        ++selected_;
+    render();
+}
+
 void QuickOpen::search(const std::string& query)
 {
+    query_ = query;
     items_ = source_ ? source_(query) : std::vector<QuickItem>{};
     selected_ = 0;
     while (selected_ < int(items_.size()) && !items_[std::size_t(selected_)].enabled)
@@ -82,7 +100,7 @@ void QuickOpen::render()
         }
         rml += "<div class=\"cm-quick-item" + std::string(int(i) == selected_ ? " cm-selected" : "") +
                std::string(item.enabled ? "" : " cm-disabled") + "\" data-index=\"" + std::to_string(i) +
-               "\"><span class=\"tm-body cm-quick-text\">" + highlightPositions(item.text, item.positions) +
+               "\"><span class=\"tm-body cm-quick-text" + std::string(item.code ? " cm-quick-code" : "") + "\">" + highlightPositions(item.text, item.positions) +
                "</span><span class=\"tm-caption tm-faint cm-quick-detail\">" + escapeRml(item.detail) + "</span></div>";
     }
     if (items_.empty())

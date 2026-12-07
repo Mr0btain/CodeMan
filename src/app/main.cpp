@@ -2191,6 +2191,105 @@ public:
             std::printf("       (no git: the git checks are skipped)\n");
         }
 
+        // Phase 6, part 5: Go to Class and Symbol, and Recent Locations
+        {
+            const bool indexed = waitFor([&] { return !bench_.indexingSymbols() && bench_.symbols().size() > 0; }, 15000);
+            bench_.gotoSymbol(true, "Point");
+            frames(2);
+            const auto& found = bench_.quickOpen().items();
+            // There are two: lsp_demo.cpp has one too
+            const auto inShapes = std::find_if(found.begin(), found.end(), [](const cm::QuickItem& i) {
+                return i.text == "Point" && i.detail == "struct  ·  shapes  ·  src/shapes.cpp:3";
+            });
+            check("Go to Class finds a struct by name, with its namespace and file",
+                  indexed && bench_.quickOpen().title() == "Go to Class" && found.size() == 2 && inShapes != found.end() &&
+                      found[0].text == "Point" && found[1].text == "Point");
+            snap("goto-class.png");
+            if (inShapes != found.end())
+                inShapes->run();
+            bench_.quickOpen().close();
+            cm::EditorTab* shapes = bench_.editors().active();
+            check("Choosing it puts the caret on its name",
+                  shapes && shapes->path.filename() == "shapes.cpp" && shapes->editor->caret() == shapes->editor->buffer().lineStart(2) + 7);
+            bench_.gotoSymbol(false, "shapes::area");
+            // A language server's answers come later: they mustn't bring in an area outside shapes
+            for (int i = 0; i < 20; ++i) {
+                frames(1);
+                SDL_Delay(25);
+            }
+            frames(2);
+            check("Go to Symbol finds a function by its container and name",
+                  bench_.quickOpen().items().size() == 1 && bench_.quickOpen().items()[0].text == "area" &&
+                      bench_.quickOpen().items()[0].detail == "function  ·  shapes  ·  src/shapes.cpp:7");
+            bench_.quickOpen().close();
+            check("Go to Class keeps to types", [&] {
+                bench_.gotoSymbol(true, "area");
+                frames(1);
+                const bool none = std::none_of(bench_.quickOpen().items().begin(), bench_.quickOpen().items().end(),
+                                               [](const cm::QuickItem& i) { return i.text == "area"; });
+                bench_.quickOpen().close();
+                return none;
+            }());
+            writeFile(project_ / "src/later.h", "#pragma once\nclass LaterAdded {};\n");
+            check("A class in a file written later is found once it's on disk",
+                  waitFor([&] { return !bench_.symbols().search("LaterAdded", true).empty(); }, 15000));
+            bench_.commands().run("navigate.searchEverywhere");
+            frames(1);
+            bench_.quickOpen().close();
+            bench_.searchEverywhere();
+            frames(1);
+            bench_.quickOpen().close();
+
+            // Recent Locations: an edit in one file, a look at another
+            const fs::path mainPath = fs::canonical(project_ / "src/main.cpp");
+            cm::EditorTab* main = bench_.editors().open(mainPath);
+            frames(2);
+            main->editor->setCaret(main->editor->buffer().lineStart(2));
+            main->editor->insertText("// recent\n");
+            frames(2);
+            bench_.openAtLine(fs::canonical(project_ / "src/shapes.cpp"), 8, "a");
+            frames(2);
+            bench_.openAtLine(fs::canonical(project_ / "src/lsp_demo.h"), 0, "");
+            frames(2);
+            bench_.commands().run("navigate.recentLocations");
+            frames(2);
+            const auto& places = bench_.quickOpen().items();
+            // The newest first (where we are now isn't offered); the edit in main.cpp is where the caret was after it
+            const bool listed = bench_.quickOpen().title() == "Recent Locations" && places.size() >= 2 &&
+                                places[0].text == "double a = p.x;" && places[0].detail.rfind("src/shapes.cpp:9", 0) == 0 &&
+                                places[1].detail == "src/main.cpp:4  ·  changed";
+            check("Recent Locations lists the places visited and edited, newest first, with their code", listed);
+            snap("recent-locations.png");
+            bench_.commands().run("navigate.recentLocations");
+            frames(2);
+            const auto& changedPlaces = bench_.quickOpen().items();
+            check("Again, it keeps to the changed places",
+                  bench_.quickOpen().title() == "Recent Changed Locations" && !changedPlaces.empty() &&
+                      std::all_of(changedPlaces.begin(), changedPlaces.end(),
+                                  [](const cm::QuickItem& i) { return i.detail.find("changed") != std::string::npos; }));
+            const auto mainPlace = std::find_if(changedPlaces.begin(), changedPlaces.end(), [](const cm::QuickItem& i) {
+                return i.detail.rfind("src/main.cpp:4", 0) == 0;
+            });
+            if (mainPlace != changedPlaces.end())
+                mainPlace->run();
+            bench_.quickOpen().close();
+            cm::EditorTab* back = bench_.editors().active();
+            check("Choosing a place goes there", mainPlace != changedPlaces.end() && back && back->path == mainPath &&
+                                                     back->editor->buffer().lineOf(back->editor->caret()) == 3);
+            // A line added above a place moves it down
+            back->editor->setCaret(0);
+            back->editor->insertText("// one\n// two\n");
+            const auto& list = bench_.recentLocationList();
+            // The place at line 4 (index 3) is at index 5 now
+            check("Places move with the lines above them",
+                  std::any_of(list.begin(), list.end(), [&](const cm::Workbench::RecentLocation& l) {
+                      return l.path == mainPath && l.line == 5;
+                  }));
+            back->editor->undo();
+            back->editor->undo();
+            bench_.commands().run("file.save");
+        }
+
         // Settings apply as they change
         bench_.settings().set("theme.dark", false);
         frames(2);

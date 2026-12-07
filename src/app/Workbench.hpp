@@ -39,6 +39,7 @@
 #include "core/Settings.hpp"
 #include "project/FileTree.hpp"
 #include "project/Session.hpp"
+#include "syntax/SymbolIndex.hpp"
 #include "ui/Keymap.hpp"
 
 #include <RmlUi/Core/ObserverPtr.h>
@@ -128,6 +129,21 @@ public:
     void showCommit(const std::string& hash);
     /** The branches popup (also the status bar's branch) */
     void showBranches();
+    /** Go to Class and Go to Symbol: the project's symbols, and a language server's where one runs */
+    void gotoSymbol(bool classes, std::string query = {});
+    /** Recent Locations: places visited and edited, newest first; [changedOnly] keeps the edited ones */
+    void recentLocations(bool changedOnly);
+    const SymbolIndex& symbols() const { return symbols_; }
+    /** Opens [path] with the caret on [name] in [line] (its start if the name isn't there), for Back */
+    void openAtLine(const std::filesystem::path& path, std::size_t line, const std::string& name);
+    bool indexingSymbols() const { return symbolsBuilding_; }
+    struct RecentLocation {
+        std::filesystem::path path;
+        std::size_t line = 0;
+        bool changed = false;
+    };
+    const std::vector<RecentLocation>& recentLocationList() const { return recentLocations_; }
+    void searchEverywhere();
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -173,7 +189,6 @@ private:
     void gotoFile(std::string query = {});
     void findAction(std::string query = {});
     std::vector<QuickItem> processItems(const std::string& query, std::size_t count);
-    void searchEverywhere();
     void recentFiles();
     std::vector<QuickItem> fileItems(const std::string& query, std::size_t count);
     std::vector<QuickItem> actionItems(const std::string& query, std::size_t count);
@@ -369,6 +384,30 @@ private:
     FileIndex index_;
     std::vector<std::string> excludePatterns_;
 
+    // The project's symbols, found on a thread of their own after each scan
+    SymbolIndex symbols_;
+    std::thread symbolThread_;
+    bool symbolsBuilding_ = false;
+    bool rebuildSymbols_ = false;
+    std::shared_ptr<std::atomic<bool>> symbolCancel_ = std::make_shared<std::atomic<bool>>(false);
+    void buildSymbols();
+    std::vector<QuickItem> symbolItems(const std::string& query, bool classes, std::size_t count, bool withServers);
+    /** A language server's workspace/symbol answer for [lspQuery_] */
+    struct ServerSymbol {
+        std::string name, kind, container;
+        std::filesystem::path path;
+        std::size_t line = 0;
+    };
+    std::string lspQuery_;
+    std::vector<ServerSymbol> lspSymbols_;
+    std::vector<std::pair<std::string, int>> lspRequests_; // server id, request id
+    void askServersForSymbols(const std::string& query);
+    // Recent Locations, newest first
+    std::vector<RecentLocation> recentLocations_;
+    std::filesystem::path lastPlace_;
+    std::size_t lastPlaceLine_ = 0;
+    void recordLocation(const std::filesystem::path& path, std::size_t line, bool changed);
+    void trackLocation();
     std::thread scanThread_;
     bool scanning_ = false;
     bool rescan_ = false;

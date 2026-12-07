@@ -209,6 +209,9 @@ Keymap Keymap::defaults()
     keymap.bind("navigate.findAction", "Mod+Shift+A");
     keymap.bind("navigate.findAction", "Mod+Shift+P");
     keymap.bind("navigate.recentFiles", "Mod+E");
+    keymap.bind("navigate.recentLocations", "Mod+Shift+E");
+    keymap.bind("navigate.gotoClass", "Mod+N");
+    keymap.bind("navigate.gotoSymbol", "Mod+Alt+Shift+N");
     keymap.bind("navigate.gotoLine", mac ? "Mod+L" : "Mod+G");
     keymap.bind("editor.previousTab", "Alt+Left");
     keymap.bind("editor.nextTab", "Alt+Right");

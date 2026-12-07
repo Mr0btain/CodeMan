@@ -1,6 +1,6 @@
 # Phase 6: Terminal, VCS and search
 
-Status: **in progress**. Parts 1 to 4 are done.
+Status: **done**. Parts 1 to 5 are done.
 
 - **Part 1: the Terminal window.** libvterm and a pseudo-terminal, the user's shell in tabs, colors, scrollback,
   selection and the clipboard, and links to `file:line` in the output.
@@ -189,10 +189,49 @@ Status: **in progress**. Parts 1 to 4 are done.
   session). "Switch, Push, ... Without Them" turns hooks and signing off; it isn't offered when what was found
   decides how git connects or merges, or is a hook defined in config, which no setting turns off.
 
-## Self-test (223 of 223 pass)
+## Getting around (part 5)
 
-The Phase 5 checks pass. The sample repository has its own `user.name` and `user.email`, so commits made from
-the Commit window (and the pictures) show nobody's name. These are new in part 4:
+![Go to Class](phase6/goto-class.png)
+
+- **The project's symbols** (`src/syntax/SymbolIndex.cpp`). After each scan of the project's files, a worker thread
+  parses every file whose language has an outline query (C, C++, CMake so far) and keeps what the query finds:
+  classes, structs, enums, unions, type aliases, concepts, namespaces, functions, fields, macros and CMake targets.
+  Each one's container is the types and namespaces holding it (`shapes::Point`). A file whose size and modification
+  time haven't changed keeps what was found before, so a change on disk reparses only that file. Files over 4 MB are
+  left out. It needs no language server, so it works before clangd has indexed anything, and without it.
+- **Go to Class** (Ctrl+N) lists types; **Go to Symbol** (Ctrl+Alt+Shift+N) lists everything. Names are fuzzy
+  matched, exact names first, then names that start with what's typed. `Outer::name` (or `Outer.name`) matches the
+  container too. Each row says what it is, where it's held and its file and line. Choosing one opens the file with
+  the caret on the name, and Back returns.
+- **A language server's symbols too.** While a server that answers `workspace/symbol` is running (clangd), what's
+  typed is asked of it as well, and its answers are merged in when they arrive. They're kept to the project's own
+  files (a server knows the system's headers too) and to the container typed, and a symbol both found is listed
+  once.
+- **Search Everywhere** (Double Shift) shows a few classes and symbols after the files.
+
+![Recent Locations](phase6/recent-locations.png)
+
+- **Recent Locations** (Ctrl+Shift+E) lists the places worked in, newest first, each with its line of code in the
+  code font and its file and line. A place is kept when an edit is made there (marked "changed"), when the caret
+  leaves a file, or when it jumps more than ten lines within one. Places within three lines of each other are one
+  place. They move with the lines above them as the text changes. Typing filters by the code or the file name;
+  Ctrl+Shift+E again shows the changed places only, as in IntelliJ. The latest 60 are kept with the project's
+  session.
+
+## Self-test (232 of 232 pass)
+
+The Phase 5 checks pass. These are new in part 5 (they run with or without git):
+
+- Go to Class finds both `Point` structs, one as `struct · shapes · src/shapes.cpp:3`, and choosing it puts the
+  caret on the name.
+- Go to Symbol finds `shapes::area` and only that one, after clangd's answers have had time to arrive.
+- Go to Class doesn't list functions.
+- A class in a file written to disk later is found once the file's there.
+- Recent Locations lists the place looked at last first, then the edit in `main.cpp`, marked changed; again, it
+  keeps to the changed places; choosing one goes there; and a place moves down when lines are added above it.
+
+The sample repository has its own `user.name` and `user.email`, so commits made from the Commit window (and the
+pictures) show nobody's name. These are new in part 4:
 
 - The Git window lists the four commits, newest first, with HEAD's branch on the first.
 - Down selects the commit before; its changed file is listed, and its diff is the parent against the commit.
@@ -252,6 +291,11 @@ branch with and without its `post-checkout` hook, and push (with `-u`), fetch, p
 branch against a bare remote. What each operation would run: a credential helper and `core.sshCommand` for push
 (not skippable) but not for commit, merge drivers only for pull, and `hook.*` never skippable.
 
+The unit tests in `tests/symbol_tests.cpp` cover the symbols of a C++ file (kinds, containers, lines, where the
+name starts), searching them (exact first, then prefixes, classes only, `Outer::name`), building from files (only
+languages with an outline, unchanged files kept, a changed one read again, stopping early), and the session keeping
+recent locations and the git answers (an answer saved before there could be several still loads).
+
 The unit tests in `tests/terminal_tests.cpp` cover the screen (text, 256 and 24-bit colors, the title, scrollback
 and its limit, the alternate screen, wide characters, resizing), keys to bytes (application cursor keys, bracketed
 paste, Ctrl+C, a cursor position query), link finding (GCC, MSVC, web addresses, `ls -l`, things that aren't
@@ -284,5 +328,9 @@ code shows; closing a tab ends a shell that ignores SIGINT; a missing shell says
    choice to the user's config rather than picking one.
 10. **Hooks can live in config.** `hook.<name>.command` runs whatever `core.hooksPath` says, so those can't be turned
     off for a "Without Them" and are asked about with Run Them only.
-11. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
+11. **An outline isn't a symbol table.** `int x, y;` is one item holding another, so going by nesting alone made
+    `y` a member of `x`. Containers are only the types and namespaces around a symbol.
+12. **clangd answers workspace/symbol for the whole include graph.** "Point" brought back 100 symbols, most from the
+    system's headers, so its answers are kept to the project's files, as IntelliJ does by default.
+13. **Not tried here:** ConPTY (Windows) and `proc_pidinfo` (macOS). They're written to their documentation and
    compile only there.

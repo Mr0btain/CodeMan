@@ -19,6 +19,7 @@
 
 #include "FileIcons.hpp"
 #include "ext/Packs.hpp"
+#include "syntax/Syntax.hpp"
 #include "lsp/Positions.hpp"
 #include "core/Process.hpp"
 #include "core/Processes.hpp"
@@ -27,6 +28,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <cctype>
 #include <ctime>
 #include <system_error>
@@ -52,7 +54,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
               "view.restoreToolButtons", "view.softWrap", "view.splitRight", "view.unsplit", "view.compact",
               "view.mainMenuBar", "view.toggleDark"}},
     {"navigate", {"navigate.searchEverywhere", "navigate.gotoFile", "navigate.gotoLine", "navigate.findAction",
-                  "navigate.recentFiles", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
+                  "navigate.recentFiles", "navigate.recentLocations", "navigate.gotoClass", "navigate.gotoSymbol", "navigate.declaration", "navigate.findUsages", "navigate.callHierarchy", "navigate.typeHierarchy", "navigate.switchHeaderSource", "navigate.back", "navigate.forward", "edit.matchingBracket", "editor.nextTab", "editor.previousTab",
                   "project.reveal"}},
     {"code", {"code.completion", "code.parameterInfo", "code.showActions", "code.reformat", "code.autoIndent", "refactor.rename", "edit.commentLine", "edit.commentBlock", "edit.newLineAbove", "editor.collapse", "editor.expand",
               "editor.collapseAll", "editor.expandAll", "lsp.restart", "lsp.downloadServer", "file.lineEndingLF", "file.lineEndingCRLF"}},
@@ -181,6 +183,19 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
     editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) {
         servers_->changed(tab, change);
+        {
+            // Recent locations move with their lines, and an edit is a changed place
+            const std::size_t line = tab.editor->buffer().lineOf(change.offset);
+            const long removed = long(std::count(change.removed.begin(), change.removed.end(), '\n'));
+            const long inserted = long(std::count(change.inserted.begin(), change.inserted.end(), '\n'));
+            if (removed != inserted)
+                for (RecentLocation& l : recentLocations_)
+                    if (l.path == tab.path && l.line > line)
+                        l.line = std::size_t(std::max(long(line), long(l.line) - removed + inserted));
+            if (lastPlace_ == tab.path && lastPlaceLine_ > line)
+                lastPlaceLine_ = std::size_t(std::max(long(line), long(lastPlaceLine_) - removed + inserted));
+            recordLocation(tab.path, line, true);
+        }
         // Breakpoints move with their lines
         if (!breakpoints_.in(tab.path).empty()) {
             const TextBuffer& buffer = tab.editor->buffer();
@@ -595,6 +610,9 @@ Workbench::~Workbench()
     findInFiles_.reset();
     if (scanThread_.joinable())
         scanThread_.join();
+    symbolCancel_->store(true);
+    if (symbolThread_.joinable())
+        symbolThread_.join();
 }
 
 // --- Commands, menus and keys ---
@@ -1052,6 +1070,17 @@ void Workbench::addCommands()
     commands_.add({"navigate.gotoFile", "Go to File…", "Navigate", [this] { gotoFile(); }, haveProject, "file-text"});
     commands_.add({"navigate.findAction", "Find Action…", "Navigate", [this] { findAction(); }});
     commands_.add({"navigate.recentFiles", "Recent Files…", "Navigate", [this] { recentFiles(); }, haveProject, "clock"});
+    commands_.add({"navigate.gotoClass", "Go to Class…", "Navigate", [this] { gotoSymbol(true); }, haveProject});
+    commands_.add({"navigate.gotoSymbol", "Go to Symbol…", "Navigate", [this] { gotoSymbol(false); }, haveProject});
+    commands_.add({"navigate.recentLocations", "Recent Locations…", "Navigate",
+                   [this] {
+                       // Again while it's open: the other list, as in IntelliJ
+                       const bool open = quick_.isOpen() && quick_.title().rfind("Recent ", 0) == 0 &&
+                                         quick_.title().find("Locations") != std::string::npos;
+                       const bool changed = open && quick_.title() == "Recent Locations";
+                       recentLocations(changed);
+                   },
+                   haveProject, "clock"});
     commands_.add({"navigate.gotoLine", "Go to Line:Column…", "Navigate", [this] { gotoLine(); }, haveEditor});
     commands_.add({"editor.nextTab", "Next Tab", "Navigate", [this] { editors_->cycle(1); }, haveEditor});
     commands_.add({"editor.previousTab", "Previous Tab", "Navigate", [this] { editors_->cycle(-1); }, haveEditor});
@@ -2035,6 +2064,14 @@ bool Workbench::openProject(const fs::path& path)
     cmake_->setStateFolder(sessionFile_.parent_path());
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     gitAllowedCommands_ = session.gitAllowedCommands;
+    recentLocations_.clear();
+    for (const nlohmann::json& l : session.recentLocations)
+        if (l.is_object() && l.value("path", std::string()).size() > 0) {
+            const fs::path rel = fs::path(l.value("path", std::string())).lexically_normal();
+            if (rel.is_absolute() || (!rel.empty() && *rel.begin() == ".."))
+                continue; // the session's own: inside the project only
+            recentLocations_.push_back({root_ / rel, l.value("line", std::size_t(0)), l.value("changed", false)});
+        }
     builds_->reset();
     builds_->setTarget(session.buildTarget);
     tests_->reset();
@@ -2142,6 +2179,11 @@ void Workbench::closeProject()
     watcher_.reset();
     project_->clear();
     index_.setFiles({});
+    symbolCancel_->store(true);
+    symbols_.set({});
+    rebuildSymbols_ = false;
+    recentLocations_.clear();
+    lastPlace_.clear();
     ++generation_;
     root_.clear();
     recentFiles_.clear();
@@ -2192,6 +2234,12 @@ Session Workbench::captureSession()
     session.toolWindows = tools_->save();
     session.trusted = cmake_->trusted();
     session.gitAllowedCommands = gitAllowedCommands_;
+    session.recentLocations = nlohmann::json::array();
+    for (const RecentLocation& l : recentLocations_) {
+        const fs::path rel = l.path.lexically_relative(root_);
+        if (!rel.empty() && *rel.begin() != "..")
+            session.recentLocations.push_back({{"path", rel.generic_string()}, {"line", l.line}, {"changed", l.changed}});
+    }
     if (const CMakeProfile* profile = cmake_->profile())
         session.cmakeProfile = profile->name;
     session.buildTarget = builds_->target();
@@ -3157,8 +3205,10 @@ void Workbench::startScan()
             if (alive.expired())
                 return;
             scanning_ = false;
-            if (generation == generation_)
+            if (generation == generation_) {
                 index_.setFiles(std::move(files));
+                buildSymbols();
+            }
             if (rescan_ || generation != generation_) {
                 rescan_ = false;
                 startScan();
@@ -3233,7 +3283,7 @@ void Workbench::findAction(std::string query)
 
 void Workbench::searchEverywhere()
 {
-    quick_.open("Search Everywhere", "Files and actions", [this](const std::string& q) {
+    quick_.open("Search Everywhere", "Files, classes, symbols and actions", [this](const std::string& q) {
         std::vector<QuickItem> items;
         if (hasProject())
             items = fileItems(q, q.empty() ? 0 : 30);
@@ -3248,6 +3298,19 @@ void Workbench::searchEverywhere()
                 item.run = [this, path = root_ / fs::path(file)] { openFile(path); };
                 items.push_back(std::move(item));
             }
+        }
+        if (hasProject() && !q.empty()) {
+            // Classes, then other symbols, a few of each
+            std::vector<QuickItem> classes = symbolItems(q, true, 6, false);
+            std::set<std::string> shown;
+            for (QuickItem& item : classes) {
+                shown.insert(item.detail);
+                items.push_back(std::move(item));
+            }
+            std::size_t symbols = 0;
+            for (QuickItem& item : symbolItems(q, false, 12, false))
+                if (!shown.count(item.detail) && symbols++ < 6)
+                    items.push_back(std::move(item));
         }
         for (QuickItem& item : actionItems(q, q.empty() ? 12 : 15))
             items.push_back(std::move(item));
@@ -3279,6 +3342,337 @@ void Workbench::recentFiles()
         }
         return items;
     });
+}
+
+// --- Symbols and recent locations ---
+
+void Workbench::buildSymbols()
+{
+    if (!hasProject())
+        return;
+    if (symbolsBuilding_) {
+        rebuildSymbols_ = true;
+        return;
+    }
+    if (symbolThread_.joinable())
+        symbolThread_.join();
+    symbolsBuilding_ = true;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    symbolCancel_ = cancel;
+    symbolThread_ = std::thread([this, root = root_, files = index_.files(), previous = symbols_.files(), generation = generation_,
+                                 alive = std::weak_ptr<char>(alive_), cancel] {
+        // One parser per language, made when first needed
+        std::map<std::string, std::unique_ptr<Syntax>> syntaxes;
+        auto syntaxFor = [&](const fs::path& path) -> Syntax* {
+            const LanguageDef* def = packRegistry().forFile(path);
+            if (!def || !def->spec.language || def->spec.outlineQuery.empty())
+                return nullptr;
+            auto [it, added] = syntaxes.try_emplace(def->id);
+            if (added)
+                it->second = Syntax::create(def->spec);
+            return it->second.get();
+        };
+        auto built = SymbolIndex::build(root, files, previous, syntaxFor, [cancel] { return cancel->load(); });
+        app_.post([this, built = std::move(built), generation, alive, cancel]() mutable {
+            if (alive.expired())
+                return;
+            symbolsBuilding_ = false;
+            if (generation == generation_ && !cancel->load()) {
+                symbols_.set(std::move(built));
+                if (quick_.isOpen() && (quick_.title() == "Go to Class" || quick_.title() == "Go to Symbol" ||
+                                        quick_.title() == "Search Everywhere"))
+                    quick_.refresh();
+            }
+            if (rebuildSymbols_ && generation == generation_) {
+                rebuildSymbols_ = false;
+                buildSymbols();
+            }
+        });
+    });
+}
+
+namespace {
+
+/** LSP's SymbolKind as the outline's kind names */
+std::string lspKindName(int kind)
+{
+    switch (kind) {
+    case 2: return "module";
+    case 3: return "namespace";
+    case 5: return "class";
+    case 6: return "method";
+    case 7: return "property";
+    case 8: return "field";
+    case 9: return "constructor";
+    case 10: return "enum";
+    case 11: return "interface";
+    case 12: return "function";
+    case 13: return "variable";
+    case 14: return "constant";
+    case 22: return "enummember";
+    case 23: return "struct";
+    case 26: return "type";
+    default: return "symbol";
+    }
+}
+
+/** The name part of a query ("draw" of "Widget::draw") */
+std::string symbolName(const std::string& query)
+{
+    std::string name = query;
+    for (const char* separator : {"::", "."}) {
+        const std::size_t at = name.rfind(separator);
+        if (at != std::string::npos) {
+            name = name.substr(at + std::char_traits<char>::length(separator));
+            break;
+        }
+    }
+    name.erase(0, name.find_first_not_of(' '));
+    while (!name.empty() && name.back() == ' ')
+        name.pop_back();
+    return name;
+}
+
+} // namespace
+
+void Workbench::askServersForSymbols(const std::string& query)
+{
+    if (query == lspQuery_)
+        return;
+    for (const auto& [server, id] : lspRequests_)
+        if (LspClient* client = servers_->clientById(server))
+            client->cancel(id);
+    lspRequests_.clear();
+    lspQuery_ = query;
+    lspSymbols_.clear();
+    const std::string name = symbolName(query);
+    if (name.empty())
+        return;
+    const std::weak_ptr<char> alive = alive_;
+    for (const LanguageServers::Status& status : servers_->statuses()) {
+        LspClient* client = servers_->clientById(status.id);
+        if (!client || !client->ready() || !client->supports("workspaceSymbolProvider"))
+            continue;
+        const int id = client->request("workspace/symbol", {{"query", name}}, [this, alive, query](const nlohmann::json& result) {
+            std::vector<ServerSymbol> found;
+            if (result.is_array())
+                for (const nlohmann::json& item : result) {
+                    if (!item.is_object() || !item.contains("location"))
+                        continue;
+                    const nlohmann::json& location = item["location"];
+                    ServerSymbol symbol;
+                    symbol.name = item.value("name", std::string());
+                    symbol.kind = lspKindName(item.value("kind", 0));
+                    symbol.container = item.value("containerName", std::string());
+                    symbol.path = fs::path(LspClient::uriPath(location.value("uri", std::string()))).lexically_normal();
+                    if (location.contains("range"))
+                        symbol.line = location["range"]["start"].value("line", std::size_t(0));
+                    if (!symbol.name.empty() && !symbol.path.empty())
+                        found.push_back(std::move(symbol));
+                }
+            app_.post([this, alive, query, found = std::move(found)]() mutable {
+                if (alive.expired() || query != lspQuery_)
+                    return;
+                for (ServerSymbol& s : found)
+                    lspSymbols_.push_back(std::move(s));
+                if (quick_.isOpen() && quick_.query() == query)
+                    quick_.refresh();
+            });
+        });
+        lspRequests_.emplace_back(status.id, id);
+    }
+}
+
+std::vector<QuickItem> Workbench::symbolItems(const std::string& query, bool classes, std::size_t count, bool withServers)
+{
+    struct Scored {
+        int score;
+        QuickItem item;
+    };
+    std::vector<Scored> scored;
+    std::set<std::string> seen; // file:line, so a server's answer for a symbol the index has isn't listed twice
+    const std::string section = classes ? "Classes" : "Symbols";
+    auto add = [&](const std::string& name, const std::string& kind, const std::string& container, const std::string& file,
+                   std::size_t line, int score, std::vector<int> positions) {
+        if (!seen.insert(file + ":" + std::to_string(line)).second)
+            return;
+        QuickItem item;
+        item.section = section;
+        item.text = name;
+        item.positions = std::move(positions);
+        item.detail = kind + "  ·  " + (container.empty() ? "" : container + "  ·  ") + file + ":" + std::to_string(line + 1);
+        item.run = [this, path = root_ / fs::path(file), line, name] { openAtLine(path, line, name); };
+        scored.push_back({score, std::move(item)});
+    };
+    for (SymbolIndex::Match& m : symbols_.search(query, classes, count))
+        add(m.symbol->name, m.symbol->kind, m.symbol->container, m.symbol->file, m.symbol->line, m.score, std::move(m.positions));
+    if (withServers) {
+        askServersForSymbols(query);
+        const std::string name = symbolName(query);
+        // "Outer::name": the server was asked for the name; its container has to match too
+        std::string outer = query.substr(0, std::min(query.rfind("::"), query.rfind('.')));
+        if (outer.size() == query.size())
+            outer.clear();
+        for (const ServerSymbol& s : lspSymbols_) {
+            if (classes && !isClassKind(s.kind))
+                continue;
+            // Only the project's own: a server knows the system's headers too
+            const fs::path relative = s.path.lexically_relative(root_);
+            if (relative.empty() || *relative.begin() == "..")
+                continue;
+            FuzzyMatch match = fuzzyMatch(name, s.name);
+            if (!match.matched || (!outer.empty() && !fuzzyMatch(outer, s.container).matched))
+                continue;
+            int score = match.score - int(std::min<std::size_t>(s.name.size(), 200));
+            if (s.name.size() == name.size())
+                score += 100000;
+            add(s.name, s.kind, s.container, relative.generic_string(), s.line, score, std::move(match.positions));
+        }
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) { return a.score > b.score; });
+    std::vector<QuickItem> items;
+    for (std::size_t i = 0; i < scored.size() && i < count; ++i)
+        items.push_back(std::move(scored[i].item));
+    return items;
+}
+
+void Workbench::gotoSymbol(bool classes, std::string query)
+{
+    const char* title = classes ? "Go to Class" : "Go to Symbol";
+    const char* placeholder = symbolsBuilding_ && symbols_.size() == 0 ? "Indexing symbols…"
+                              : classes                                 ? "Class name (Outer::Name works too)"
+                                                                        : "Symbol name (Class::member works too)";
+    quick_.open(title, placeholder, [this, classes](const std::string& q) { return symbolItems(q, classes, 60, true); },
+                std::move(query));
+}
+
+void Workbench::openAtLine(const fs::path& path, std::size_t line, const std::string& name)
+{
+    if (EditorTab* from = editors_->active()) {
+        navigationBack_.push_back({from->path, from->editor->caret()});
+        if (navigationBack_.size() > 100)
+            navigationBack_.erase(navigationBack_.begin());
+        navigationForward_.clear();
+    }
+    EditorTab* tab = editors_->open(path);
+    if (!tab)
+        return;
+    const TextBuffer& buffer = tab->editor->buffer();
+    line = std::min(line, buffer.lineCount() == 0 ? 0 : buffer.lineCount() - 1);
+    std::size_t offset = buffer.lineStart(line);
+    // The name's last part ("draw" of "Widget::draw"), as a whole word in the line
+    const std::string text = buffer.lineText(line);
+    std::string word = name;
+    if (const std::size_t at = word.rfind("::"); at != std::string::npos)
+        word = word.substr(at + 2);
+    auto isWord = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    for (std::size_t at = word.empty() ? std::string::npos : text.find(word); at != std::string::npos; at = text.find(word, at + 1))
+        if ((at == 0 || !isWord(text[at - 1])) && (at + word.size() >= text.size() || !isWord(text[at + word.size()]))) {
+            offset += at;
+            break;
+        }
+    tab->editor->select(offset, offset);
+    tab->editor->revealCaret(true);
+    tab->editor->focusEditor();
+}
+
+void Workbench::recordLocation(const fs::path& path, std::size_t line, bool changed)
+{
+    if (path.empty())
+        return;
+    // Nearby lines are the same place: it moves to the front, and stays changed once changed
+    for (auto it = recentLocations_.begin(); it != recentLocations_.end(); ++it)
+        if (it->path == path && (it->line > line ? it->line - line : line - it->line) <= 3) {
+            changed = changed || it->changed;
+            recentLocations_.erase(it);
+            break;
+        }
+    recentLocations_.insert(recentLocations_.begin(), {path, line, changed});
+    if (recentLocations_.size() > 60)
+        recentLocations_.pop_back();
+}
+
+void Workbench::trackLocation()
+{
+    EditorTab* tab = editors_->active();
+    const fs::path path = tab ? tab->path : fs::path();
+    const std::size_t line = tab ? tab->editor->buffer().lineOf(tab->editor->caret()) : 0;
+    // Leaving a file, or jumping far within one, makes the place left a recent location
+    const bool jumped = path == lastPlace_ && (line > lastPlaceLine_ ? line - lastPlaceLine_ : lastPlaceLine_ - line) > 10;
+    if (!lastPlace_.empty() && (path != lastPlace_ || jumped) && editors_->find(lastPlace_))
+        recordLocation(lastPlace_, lastPlaceLine_, false);
+    lastPlace_ = path;
+    lastPlaceLine_ = line;
+}
+
+void Workbench::recentLocations(bool changedOnly)
+{
+    // The place here counts too, so it's not offered as somewhere to go
+    if (EditorTab* tab = editors_->active())
+        recordLocation(tab->path, tab->editor->buffer().lineOf(tab->editor->caret()), false);
+    struct Place {
+        RecentLocation location;
+        std::string code;
+    };
+    // Each place's line, from its editor or the file
+    std::vector<Place> places;
+    std::map<fs::path, std::vector<std::string>> files;
+    std::set<std::pair<fs::path, std::size_t>> seen = {{recentLocations_.empty() ? fs::path() : recentLocations_[0].path,
+                                                        recentLocations_.empty() ? 0 : recentLocations_[0].line}};
+    for (std::size_t i = 1; i < recentLocations_.size(); ++i) {
+        const RecentLocation& l = recentLocations_[i];
+        // Edits can bring two places to one line
+        if ((changedOnly && !l.changed) || !seen.insert({l.path, l.line}).second)
+            continue;
+        std::string code;
+        if (EditorTab* tab = editors_->find(l.path)) {
+            if (l.line >= tab->editor->buffer().lineCount())
+                continue;
+            code = tab->editor->buffer().lineText(l.line);
+        } else {
+            auto [it, added] = files.try_emplace(l.path);
+            if (added) {
+                std::error_code ec;
+                if (fs::file_size(l.path, ec) < (8u << 20) && !ec) {
+                    std::ifstream in(l.path, std::ios::binary);
+                    for (std::string text; std::getline(in, text);) {
+                        if (!text.empty() && text.back() == '\r')
+                            text.pop_back();
+                        it->second.push_back(std::move(text));
+                    }
+                }
+            }
+            if (l.line >= it->second.size())
+                continue;
+            code = it->second[l.line];
+        }
+        code.erase(0, code.find_first_not_of(" \t"));
+        while (!code.empty() && (code.back() == ' ' || code.back() == '\t'))
+            code.pop_back();
+        if (code.size() > 120)
+            code = code.substr(0, 117) + "…";
+        places.push_back({l, code.empty() ? std::string("(empty line)") : code});
+    }
+    const std::string title = changedOnly ? "Recent Changed Locations" : "Recent Locations";
+    quick_.open(title, "File name or code; " + keymap_.shortcutText("navigate.recentLocations") + " again: " +
+                           (changedOnly ? "every place" : "changed only"),
+                [this, places](const std::string& q) {
+                    std::vector<QuickItem> items;
+                    for (const Place& p : places) {
+                        const std::string where = relative(p.location.path) + ":" + std::to_string(p.location.line + 1);
+                        if (!q.empty() && !fuzzyMatch(q, p.code).matched && !fuzzyMatch(q, where).matched)
+                            continue;
+                        QuickItem item;
+                        item.text = p.code;
+                        item.code = true;
+                        if (!q.empty())
+                            item.positions = fuzzyMatch(q, p.code).positions;
+                        item.detail = where + (p.location.changed ? "  ·  changed" : "");
+                        item.run = [this, path = p.location.path, line = p.location.line] { openAtLine(path, line, {}); };
+                        items.push_back(std::move(item));
+                    }
+                    return items;
+                });
 }
 
 // --- Layout ---
@@ -3399,6 +3793,7 @@ void Workbench::afterFrame()
     }
     updateLineChanges();
     updateBlames();
+    trackLocation();
     if (logStale_ && !logLoading_ && tools_->visible("git"))
         loadLog();
     commitView_->setBusy(vcs_->pending() > 0);

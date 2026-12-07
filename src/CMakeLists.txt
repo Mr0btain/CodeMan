@@ -31,6 +31,7 @@ add_library(codeman-core STATIC
     project/GitIgnore.cpp
     project/Session.cpp
     syntax/Syntax.cpp
+    syntax/SymbolIndex.cpp
     terminal/Links.cpp
     terminal/Pty.cpp
     terminal/TerminalScreen.cpp

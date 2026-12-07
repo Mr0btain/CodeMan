@@ -407,12 +407,13 @@ CodeMan and the kit in CodeMan.
 
 ### Phase 6: Terminal, VCS and search (3–4 weeks, can overlap Phases 3–5)
 
-Status: **in progress** ([PHASE6.md](PHASE6.md)). Part 1, the Terminal window, is done: libvterm and a pty, the
+Status: **done** ([PHASE6.md](PHASE6.md)). Part 1, the Terminal window, is done: libvterm and a pty, the
 user's shell in tabs, colors, scrollback, the clipboard, and links to `file:line`. Part 2, git status, is done:
 changed-line markers, file colors in the tree and tabs, and the branch in the status bar. Part 3, committing, is
 done: a Commit window (stage, unstage, commit, amend) and a side-by-side diff viewer. Part 4, branches and history,
 is done: the Git window's log with each commit's files and diffs, blame in the gutter, a branches popup (switch,
-new, remote), and fetch, pull and push.
+new, remote), and fetch, pull and push. Part 5, getting around, is done: Go to Class and Go to Symbol from an
+index of the project's outlines (and clangd's symbols when it runs), and Recent Locations.
 
 
 - Terminal tool window: libvterm plus a PTY, several tabs, the user's shell, links to `file:line` in output.

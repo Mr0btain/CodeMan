@@ -858,7 +858,7 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-gitlog-message { display: flex; flex-direction: column; gap: 2dp; padding-bottom: 6dp; }
 .cm-gitlog-body { white-space: pre-wrap; }
 .cm-gitlog-meta { display: flex; flex-direction: row; align-items: center; gap: 4dp; padding: 1dp 0; flex-wrap: wrap; }
-.cm-gitlog-hash { font-family: var(--tm-font-code); }
+.cm-gitlog-hash { font-family: var(--tm-font-mono); }
 .cm-gitlog-details .cm-commit-row { padding-left: 6dp; }
 .cm-gitlog-details:focus .cm-commit-row.cm-selected { background-color: var(--tm-accent-soft); }
 .cm-ref { padding: 0 5dp; border-radius: var(--tm-radius-chip); white-space: nowrap; flex: 0 0 auto; }
@@ -866,3 +866,7 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-ref-branch { background-color: var(--tm-success-soft); color: var(--tm-success); }
 .cm-ref-remote { background-color: var(--tm-neutral-soft); color: var(--tm-text-muted); }
 .cm-ref-tag { background-color: var(--tm-warning-soft); color: var(--tm-warning); }
+
+/* Recent Locations: each place's line of code */
+.cm-quick-text.cm-quick-code { font-family: var(--tm-font-mono); white-space: pre; flex: 1 1 0; min-width: 0; }
+.cm-quick-code + .cm-quick-detail { flex: 0 0 auto; }

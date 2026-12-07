@@ -24,6 +24,8 @@ struct QuickItem {
     std::string detail;   // faint text after it (a folder, a shortcut)
     std::vector<int> positions;
     bool enabled = true;
+    /** [text] is code: shown in the code font */
+    bool code = false;
     std::function<void()> run;
 };
 
@@ -37,6 +39,9 @@ public:
     void open(std::string title, std::string placeholder, Source source, std::string query = {});
     bool isOpen() const { return overlay_.isOpen(); }
     void close() { overlay_.close(); }
+    /** Asks the source again for what's typed, keeping the selection: when results arrive later (a language server) */
+    void refresh();
+    const std::string& query() const { return query_; }
     /** For tests: the items shown now */
     const std::vector<QuickItem>& items() const { return items_; }
     std::string title() const { return title_; }
@@ -54,6 +59,7 @@ private:
     std::vector<QuickItem> items_;
     int selected_ = 0;
     std::string title_;
+    std::string query_;
 };
 
 } // namespace cm

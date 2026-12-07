@@ -48,6 +48,8 @@ struct Session {
     std::vector<std::string> expandedFolders;
     // Files opened lately, newest first, relative (Recent Files)
     std::vector<std::string> recentFiles;
+    // Recent Locations, newest first: {"path" (relative), "line", "changed"}
+    nlohmann::json recentLocations = nlohmann::json::array();
     float projectWidth = 280; // dp
     float splitRatio = 0.5f;
     bool projectVisible = true;
