@@ -153,6 +153,9 @@ public:
     void setProjectJdk(const std::filesystem::path& home);
     /** The Project JDK popup */
     void chooseJdk();
+    /** Lets CodeMan run the project's builds: CMake, make, and Gradle or Maven imports in JDT LS */
+    void trustProject();
+    bool projectTrusted() const { return projectTrusted_; }
     Breakpoints& breakpoints() { return breakpoints_; }
     Annotations& annotations() { return *annotations_; }
     /** Notifications, newest first: (time, text) */
@@ -394,6 +397,7 @@ private:
     std::vector<std::string> excludePatterns_;
 
     std::vector<Jdk> jdks_;
+    bool projectTrusted_ = false;
     std::filesystem::path projectJdk_;
     // The project's symbols, found on a thread of their own after each scan
     SymbolIndex symbols_;

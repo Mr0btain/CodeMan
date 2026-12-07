@@ -30,6 +30,7 @@ add_library(codeman-core STATIC
     project/FindInFiles.cpp
     project/GitIgnore.cpp
     project/Jdks.cpp
+    project/JavaProject.cpp
     project/Session.cpp
     syntax/Syntax.cpp
     syntax/SymbolIndex.cpp

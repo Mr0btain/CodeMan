@@ -104,8 +104,9 @@ InstallResult installDownload(const std::string& name, const std::string& id, co
         result.error = error == "cancelled" ? error : "the archive couldn't be extracted: " + error;
         return result;
     }
+    // A program named with its extension (a .jar) is that file; a native one gets .exe on Windows
 #ifdef _WIN32
-    const std::string programName = d.program + ".exe";
+    const std::string programName = fs::path(d.program).has_extension() ? d.program : d.program + ".exe";
 #else
     const std::string programName = d.program;
 #endif

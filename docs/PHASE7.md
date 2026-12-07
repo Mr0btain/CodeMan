@@ -1,6 +1,6 @@
 # Phase 7: Java and Kotlin (M2)
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 The goal is M2: a Java or Kotlin developer with a Gradle or Maven project gets what a C++ developer got in M1. Code
 intelligence comes from the languages' own servers (JDT LS, kotlin-lsp), debugging from java-debug, and the build
@@ -51,9 +51,55 @@ from the project's own Gradle or Maven.
   runtime, "No JDK"). The popup lists each JDK with its vendor and version, JDK or runtime, where it was found and
   its folder, and Let CodeMan Pick goes back to choosing by itself.
 
-## Self-test (238 of 238 pass)
+## JDT LS (part 2)
 
-The Phase 6 checks pass. These are new in part 1:
+![JDT LS in a Java file](phase7/jdtls.png)
+
+- **The server** is Eclipse JDT LS, as the plan decided, at 1.59.0: the build inside Red Hat's VS Code Java extension
+  (EPL), fetched from Open VSX as one archive for every platform (`"any"` in a pack's download) and checked against
+  its SHA-256 like clangd. CodeMan downloads it only when asked (click JDT LS in the status bar), or
+  `lsp.jdtls.path` names an Eclipse JDT LS launcher jar the user already has.
+- **Servers that run on Java.** A pack can now say a server is a jar that runs on Java `N` or newer (`"java": 21`).
+  Its command's `{java}` is then the project's JDK if it's new enough, else the newest JDK that is (or the user's
+  `lsp.jdtls.java`); without one, the server says it needs Java 21 and File > Project JDK… shows what was found. The
+  command can also use `{program}` (the jar), `{data}` (the server's own folder in CodeMan's data folder, never the
+  project), `{root}`, and per-platform values the pack gives (`"vars"`: JDT LS's config folder is `config_linux_arm`
+  on Linux on ARM). A path with `..` in it is tidied (`{program}/../../config_linux` is the server folder's
+  `config_linux`).
+- **How it starts.** JDT LS reads its installed configuration as a shared, read-only area and keeps its own state in
+  `{data}/config` and `{data}/workspace`, per project, as VS Code does: the install folder is never written, and
+  two projects don't share a workspace. Its settings go both in `initializationOptions` and as answers to
+  `workspace/configuration`.
+- **The JDKs it compiles against.** `java.configuration.runtimes` lists every JDK found, by Java SE name
+  (`JavaSE-1.8`, `JavaSE-21`), with the project's JDK as the default, so a build that asks for Java 17 is compiled
+  against a 17 when there is one.
+- **Trust.** Importing a Gradle or Maven build runs the build's scripts (`build.gradle` is a program), so a pack can
+  give settings that hold until the project is trusted (`"untrustedSettings"`): JDT LS doesn't import Gradle or Maven
+  builds, doesn't use a Gradle wrapper, and doesn't build automatically (no annotation processors run). Java files
+  still get diagnostics, completion and navigation as plain source folders. Opening an untrusted Gradle or Maven
+  project says so, with Trust Project; File > Trust Project (or CMake's Trust) trusts it, and a server with untrusted
+  settings starts again with its own.
+- **Source folders without a build.** Without an imported build, JDT LS would take each file's own folder as a
+  source folder, and report every `package` line as wrong. CodeMan works the source folders out from the package
+  each `.java` file declares (`src/main/java` for `src/main/java/com/x/A.java` in `com.x`) and gives them as
+  `java.project.sourcePaths`; an imported build's own folders take over once it's trusted.
+- **Settings that say what runs** (`lsp.<id>.path`, `.java`, `.args`) start the server again when they change.
+
+## Self-test (242 of 242 pass)
+
+The Phase 6 checks pass. These are new in part 2:
+
+- The Java pack names JDT LS, to run on Java 21 or newer, with a pinned download for this platform.
+
+These run when there's a JDT LS to run (a download, or `CODEMAN_TEST_JDTLS` set to a launcher jar) and a Java 21:
+
+- JDT LS starts on a Java 21 or newer, with its workspace in CodeMan's data folder and its shared configuration
+  beside the jar.
+- A `String s = 42;` is reported as a type mismatch, and nothing else: the package is right, as its source folder
+  came from the package line.
+- Go to Declaration on `Greeter(` goes to `Greeter.java`.
+
+These are new in part 1:
 
 - A `.java` file opens as Java, and its package keyword, class name, constant, method name, string and annotation
   are highlighted as such, from the tree.
@@ -67,7 +113,9 @@ constants, fields, methods, parameters and numbers; the outline, nested; folds),
 and a method, auto-indent of if/else and switch), Java version strings (`1.8.0_402` is 8), reading a JDK (vendor,
 version, JDK or runtime, no release file), and finding them: newest first, a full JDK before a runtime of the same
 release, a link to one already found, a macOS bundle, and which is picked (JAVA_HOME's, unless too old; a chosen
-one; none new enough).
+one; none new enough). For part 2 they cover a Java file's package (past comments and annotations, spaced, unfinished) and a
+project's source folders (Maven's main and test, a file whose folder doesn't match its package, the default package,
+files that aren't Java), and what marks a Gradle or Maven build.
 
 ## Findings
 
@@ -76,3 +124,9 @@ one; none new enough).
    holds.
 2. **Later patterns win.** As in the C++ pack, a node captured by two patterns gets the later one's color, so the
    ALL_CAPS constant pattern has to come after the field one, or `static final int LIMIT` is colored as a field.
+3. **JDT LS guesses a lone file's source folder from where it is.** Without an imported build it took
+   `src/main/java/demo` as the source folder for a file in package `demo`, so every file had a package error; the
+   source folders have to be given.
+4. **JDT LS writes into its `-configuration` folder.** VS Code's Java extension gives it the installed one as a
+   read-only shared area and a configuration folder per workspace for that reason; CodeMan does the same, so the
+   install folder isn't written (not checked here by running it on the installed folder).

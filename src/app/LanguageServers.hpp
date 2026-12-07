@@ -71,6 +71,26 @@ public:
      */
     void setCompileCommandsDir(const std::filesystem::path& dir);
     const std::filesystem::path& compileCommandsDir() const { return compileCommandsDir_; }
+    /**
+     * The project's folder in CodeMan's data folder: a server's own state goes in it ("{data}" is
+     * <folder>/lsp-<id>), never in the project
+     */
+    void setStateFolder(const std::filesystem::path& folder) { stateFolder_ = folder; }
+    /**
+     * Whether the project is trusted. Until it is, servers get their pack's untrustedSettings (JDT LS doesn't import
+     * a Gradle or Maven build, which would run its scripts); running ones start again when it changes
+     */
+    void setTrusted(bool trusted);
+    /** The user's settings changed: a server whose lsp.<id>.path, .java or .args did starts again */
+    void settingsChanged();
+    bool trusted() const { return trusted_; }
+    /** The java to run a server that needs Java [minimum] or newer on; empty if there's none */
+    std::function<std::string(int minimum)> javaFor;
+    /**
+     * What a setting that's only "{name}" stands for, worked out when a server starts: "javaRuntimes" (the JDKs, as
+     * JDT LS's java.configuration.runtimes), "javaSourcePaths" (the project's Java source folders)
+     */
+    std::map<std::string, std::function<nlohmann::json()>> values;
 
     /** What [id]'s download is ("clangd 23.1.0 (118 MB)"), if it's missing and the pack has one for this platform */
     std::string downloadable(const std::string& id) const;
@@ -121,6 +141,8 @@ private:
         int crashes = 0;
         // Bumped on each start: handlers from an earlier process check it
         int generation = 0;
+        // lsp.<id>.path, .java and .args when it last started
+        std::string launchSettings;
     };
 
     Server* serverFor(const EditorTab& tab, bool create);
@@ -133,6 +155,8 @@ private:
     Settings& settings_;
     std::filesystem::path root_;
     std::filesystem::path compileCommandsDir_;
+    std::filesystem::path stateFolder_;
+    bool trusted_ = false;
     std::map<std::string, std::unique_ptr<Server>> servers_;
     std::map<std::filesystem::path, std::vector<Diagnostic>> diagnostics_;
     std::map<std::filesystem::path, std::string> diagnosticsServer_;

@@ -2372,6 +2372,70 @@ public:
                 bench_.setProjectJdk({});
             }
             bench_.quickOpen().close();
+
+            // Phase 7, part 2: JDT LS, when there's one to run (a download, or CODEMAN_TEST_JDTLS: its launcher jar)
+            const cm::LanguageServerDef* jdtls = cm::packRegistry().server("jdtls");
+            std::string jar = std::getenv("CODEMAN_TEST_JDTLS") ? std::getenv("CODEMAN_TEST_JDTLS") : "";
+            if (jar.empty() && jdtls && jdtls->download) {
+                const fs::path installed = userDataDir() / "servers" / "jdtls" / jdtls->download->version / jdtls->download->program;
+                if (fs::is_regular_file(installed))
+                    jar = installed.string();
+            }
+            const bool java21 = cm::pickJdk(bench_.jdks(), {}, 21) != nullptr;
+            check("The Java pack names JDT LS, run on Java 21 or newer, and a pinned download for every platform",
+                  jdtls && jdtls->java == 21 && jdtls->download && jdtls->vars.count("config") == 1 &&
+                      jdtls->download->program.rfind(".jar") == jdtls->download->program.size() - 4);
+            if (jar.empty() || !java21) {
+                std::printf("[skip] JDT LS or a Java 21 isn't here, so the JDT LS checks didn't run\n");
+            } else {
+                bench_.settings().set("lsp.jdtls.path", jar);
+                writeFile(javaFile.parent_path() / "Broken.java", "package demo;\n"
+                                                                  "\n"
+                                                                  "class Broken {\n"
+                                                                  "    int count() {\n"
+                                                                  "        String s = 42;\n"
+                                                                  "        return new Greeter(java.util.List.of()).toString().length();\n"
+                                                                  "    }\n"
+                                                                  "}\n");
+                const fs::path broken = fs::canonical(javaFile.parent_path() / "Broken.java");
+                bench_.openAt(broken, 0, 0);
+                frames(2);
+                auto& servers = bench_.languageServers();
+                // A first start imports the JDK's classes: give it time
+                const bool reported = waitFor([&] { return servers.diagnostics().count(broken) != 0; }, 180000);
+                // Exactly the one error: the package is right, as its source folder was worked out from it
+                std::string first;
+                std::size_t count = 0;
+                if (reported) {
+                    count = servers.diagnostics().at(broken).size();
+                    first = count ? servers.diagnostics().at(broken)[0].message : "";
+                }
+                std::vector<std::string> command;
+                for (const auto& st : servers.statuses())
+                    if (st.id == "jdtls")
+                        command = st.command;
+                const auto data = std::find(command.begin(), command.end(), "-data");
+                check("JDT LS starts on a Java 21+, with its workspace in CodeMan's data folder, not the project's",
+                      !command.empty() && data != command.end() && data + 1 != command.end() &&
+                          (data + 1)->find(project_.string()) == std::string::npos &&
+                          std::any_of(command.begin(), command.end(), [](const std::string& a) {
+                              return a.rfind("-Dosgi.sharedConfiguration.area=", 0) == 0 && a.find("/../") == std::string::npos;
+                          }));
+                check("JDT LS reports a type error in a Java file, and nothing about its package",
+                      reported && count == 1 && first.find("Type mismatch") != std::string::npos);
+                frames(3);
+                snap("jdtls.png");
+                // Go to Definition into the other file
+                cm::EditorTab* brokenTab = bench_.editors().find(broken);
+                const std::size_t at = brokenTab->editor->buffer().text().find("Greeter(") + 2;
+                brokenTab->editor->setCaret(at);
+                bench_.commands().run("navigate.declaration");
+                const bool went = waitFor([&] {
+                    return bench_.editors().active() && bench_.editors().active()->path.filename() == "Greeter.java";
+                }, 20000);
+                check("Go to Declaration goes to the class in its own file", went);
+                bench_.settings().set("lsp.jdtls.path", "");
+            }
             bench_.editors().closeAll();
         }
 

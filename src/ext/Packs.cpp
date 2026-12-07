@@ -336,6 +336,18 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         def.settings = entry.value("settings", Json::object());
         def.install = entry.value("install", std::string());
         def.compileCommandsArgument = entry.value("compileCommandsArgument", std::string());
+        def.java = entry.value("java", 0);
+        def.untrustedSettings = entry.value("untrustedSettings", Json());
+        if (const Json vars = entry.value("vars", Json::object()); vars.is_object())
+            for (const auto& [name, byPlatform] : vars.items()) {
+                if (!byPlatform.is_object())
+                    continue;
+                for (const std::string& key : platformKeys())
+                    if (const auto it = byPlatform.find(key); it != byPlatform.end() && it->is_string()) {
+                        def.vars[name] = it->get<std::string>();
+                        break;
+                    }
+            }
         def.download = parseDownload(entry.value("download", Json()), def.id, fail);
         auto existing = std::find_if(servers_.begin(), servers_.end(),
                                      [&](const std::unique_ptr<LanguageServerDef>& l) { return l->id == def.id; });
@@ -418,12 +430,13 @@ std::vector<std::string> platformKeys()
 #else
     const std::string os = "linux";
 #endif
+    // "any": one build for every platform (a jar)
 #if defined(__x86_64__) || defined(_M_X64)
-    return {os + "-x86_64", os};
+    return {os + "-x86_64", os, "any"};
 #elif defined(__aarch64__) || defined(_M_ARM64)
-    return {os + "-arm64", os};
+    return {os + "-arm64", os, "any"};
 #else
-    return {os};
+    return {os, "any"};
 #endif
 }
 
@@ -460,7 +473,9 @@ std::string installedProgram(const std::string& id, const std::optional<PackDown
     if (folder.empty())
         return {};
     std::error_code ec;
-    const fs::path program = folder / fs::path(download->program + programSuffix);
+    // A program named with its extension (a .jar) is that file; a native one gets .exe on Windows
+    const fs::path named(download->program);
+    const fs::path program = folder / (named.has_extension() ? named : fs::path(download->program + programSuffix));
     return fs::is_regular_file(program, ec) ? program.string() : std::string();
 }
 
@@ -478,6 +493,9 @@ std::string findServerProgram(const LanguageServerDef& def, const std::string& c
         return findOnPath(configured);
     }
     std::vector<std::string> names = def.find;
+    // A jar isn't on PATH: it's downloaded, or configured
+    if (def.java > 0 && names.empty())
+        return installedServerProgram(def);
     const std::string program = def.command.empty() ? std::string() : def.command[0];
     if (!program.empty() && fs::path(program).has_parent_path())
         return runnable(program) ? program : std::string();

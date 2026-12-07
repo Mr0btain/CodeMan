@@ -75,6 +75,8 @@ void LanguageServers::start(Server& server)
     server.client.reset();
     server.progress.clear();
     ++server.generation;
+    server.launchSettings = settings_.userValue("lsp." + def.id + ".path").dump() + settings_.userValue("lsp." + def.id + ".java").dump() +
+                            settings_.userValue("lsp." + def.id + ".args").dump();
     // The program and its arguments come from the user's settings only, not the project's (see Settings::userValue)
     const std::string program = findServerProgram(def, settings_.getFromUser("lsp." + def.id + ".path", std::string()));
     if (program.empty()) {
@@ -89,8 +91,47 @@ void LanguageServers::start(Server& server)
         status();
         return;
     }
-    std::vector<std::string> command = def.command;
-    command[0] = program;
+    // "{name}" in the command and settings: the pack's vars, the program, the server's data folder, and its java
+    std::map<std::string, std::string> vars = def.vars;
+    vars["program"] = program;
+    vars["root"] = root_.string();
+    if (!stateFolder_.empty()) {
+        const fs::path data = stateFolder_ / ("lsp-" + def.id);
+        std::error_code ec;
+        fs::create_directories(data, ec);
+        vars["data"] = data.string();
+    }
+    if (def.java > 0) {
+        const std::string chosen = settings_.getFromUser("lsp." + def.id + ".java", std::string());
+        const std::string java = !chosen.empty() ? chosen : javaFor ? javaFor(def.java) : std::string();
+        if (java.empty()) {
+            server.state = State::Missing;
+            server.detail = def.name + " needs Java " + std::to_string(def.java) + " or newer to run";
+            if (onMessage)
+                onMessage(server.detail + ", and no JDK that new was found. Install one (File > Project JDK… lists "
+                          "what's found), or set lsp." + def.id + ".java to its java.");
+            status();
+            return;
+        }
+        vars["java"] = java;
+    }
+    auto substitute = [&](std::string text) {
+        for (const auto& [name, value] : vars) {
+            const std::string key = "{" + name + "}";
+            for (std::size_t at = text.find(key); at != std::string::npos; at = text.find(key, at + value.size()))
+                text.replace(at, key.size(), value);
+        }
+        // "{program}/../../config": a folder beside the program's
+        if (text.find("/../") != std::string::npos && text.find('=') == std::string::npos)
+            text = fs::path(text).lexically_normal().string();
+        else if (const std::size_t eq = text.find('='); eq != std::string::npos && text.find("/../", eq) != std::string::npos)
+            text = text.substr(0, eq + 1) + fs::path(text.substr(eq + 1)).lexically_normal().string();
+        return text;
+    };
+    std::vector<std::string> command;
+    for (const std::string& arg : def.command)
+        command.push_back(substitute(arg));
+    command[0] = def.java > 0 ? vars["java"] : program;
     if (!def.compileCommandsArgument.empty() && !compileCommandsDir_.empty()) {
         std::string arg = def.compileCommandsArgument;
         if (const std::size_t at = arg.find("{dir}"); at != std::string::npos)
@@ -104,8 +145,30 @@ void LanguageServers::start(Server& server)
     LspClient::Options options;
     options.command = command;
     options.rootPath = root_.string();
-    options.initializationOptions = def.initializationOptions;
-    options.settings = def.settings;
+    // Settings: the pack's, with its untrusted ones over them until the project is trusted, and "{...}" filled in
+    std::function<void(nlohmann::json&)> resolve = [&](nlohmann::json& value) {
+        if (value.is_string()) {
+            const std::string text = value.get<std::string>();
+            if (text.size() > 2 && text.front() == '{' && text.back() == '}' && values.count(text.substr(1, text.size() - 2)))
+                value = values.at(text.substr(1, text.size() - 2))();
+            else if (text.find('{') != std::string::npos)
+                value = substitute(text);
+        } else if (value.is_object() || value.is_array()) {
+            for (auto& item : value)
+                resolve(item);
+        }
+    };
+    nlohmann::json settings = def.settings;
+    nlohmann::json initialization = def.initializationOptions;
+    if (!trusted_ && !def.untrustedSettings.is_null())
+        settings.merge_patch(def.untrustedSettings);
+    // A server that takes its settings at start (JDT LS) gets the same ones
+    if (initialization.is_object() && initialization.contains("settings"))
+        initialization["settings"] = settings;
+    resolve(settings);
+    resolve(initialization);
+    options.initializationOptions = initialization;
+    options.settings = settings;
     server.client = LspClient::start(options);
     server.detail = program;
     if (!server.client) {
@@ -329,6 +392,32 @@ void LanguageServers::restart(const std::string& id)
     clearDiagnostics(server);
     server.crashes = 0;
     start(server); // the documents open again once it's ready
+}
+
+void LanguageServers::settingsChanged()
+{
+    std::vector<std::string> again;
+    for (const auto& [id, server] : servers_) {
+        const std::string now = settings_.userValue("lsp." + id + ".path").dump() + settings_.userValue("lsp." + id + ".java").dump() +
+                                settings_.userValue("lsp." + id + ".args").dump();
+        if (now != server->launchSettings && server->state != State::Downloading)
+            again.push_back(id);
+    }
+    for (const std::string& id : again)
+        restart(id);
+}
+
+void LanguageServers::setTrusted(bool trusted)
+{
+    if (trusted == trusted_)
+        return;
+    trusted_ = trusted;
+    std::vector<std::string> again;
+    for (const auto& [id, server] : servers_)
+        if (!server->def->untrustedSettings.is_null() && (server->state == State::Starting || server->state == State::Ready))
+            again.push_back(id);
+    for (const std::string& id : again)
+        restart(id);
 }
 
 void LanguageServers::setCompileCommandsDir(const fs::path& dir)

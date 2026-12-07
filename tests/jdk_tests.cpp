@@ -1,5 +1,6 @@
 #include "TempDir.hpp"
 
+#include "project/JavaProject.hpp"
 #include "project/Jdks.hpp"
 
 #include <doctest/doctest.h>
@@ -111,4 +112,32 @@ TEST_CASE("finding JDKs")
     search.javaHome.clear();
     const auto again = findJdks(search);
     CHECK(pickJdk(again)->feature == 22);
+}
+
+TEST_CASE("a Java file's package, and the project's source folders")
+{
+    CHECK(javaPackageOf("package com.example.app;\nclass A {}") == "com.example.app");
+    CHECK(javaPackageOf("/* licence */\n// note\n@Deprecated\npackage  a . b ;") == "a.b");
+    CHECK(javaPackageOf("@Annotation(value = \"x\")\npackage p;") == "p");
+    CHECK(javaPackageOf("class A {}") == "");
+    CHECK(javaPackageOf("packaged x;") == "");
+    CHECK(javaPackageOf("package a.b") == ""); // unfinished
+
+    TempDir dir;
+    const fs::path root = dir.path;
+    write(root / "app/src/main/java/com/x/A.java", "package com.x;\n");
+    write(root / "app/src/main/java/com/x/y/B.java", "package com.x.y;\n");
+    write(root / "app/src/test/java/com/x/ATest.java", "package com.x;\n");
+    write(root / "scratch/Main.java", "class Main {}\n");
+    write(root / "odd/place/C.java", "package elsewhere;\n");
+    write(root / "Top.java", "class Top {}\n");
+    write(root / "notes.txt", "package nope;\n");
+    const std::vector<std::string> files = {"app/src/main/java/com/x/A.java", "app/src/main/java/com/x/y/B.java",
+                                            "app/src/test/java/com/x/ATest.java", "scratch/Main.java",
+                                            "odd/place/C.java", "Top.java", "notes.txt"};
+    CHECK(javaSourceFolders(root, files) ==
+          std::vector<std::string>{".", "app/src/main/java", "app/src/test/java", "odd/place", "scratch"});
+    CHECK(isJavaBuildProject(root) == false);
+    write(root / "build.gradle.kts", "");
+    CHECK(isJavaBuildProject(root));
 }

@@ -19,6 +19,7 @@
 
 #include "FileIcons.hpp"
 #include "ext/Packs.hpp"
+#include "project/JavaProject.hpp"
 #include "syntax/Syntax.hpp"
 #include "lsp/Positions.hpp"
 #include "core/Process.hpp"
@@ -42,7 +43,7 @@ namespace {
 /** Commands in each menu, in order; "-" starts a new group (shown as a gap for now) */
 const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"file", {"file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
-              "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "java.chooseJdk", "app.settings",
+              "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "project.trust", "java.chooseJdk", "app.settings",
               "app.openSettingsFile", "app.quit"}},
     {"edit", {"edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "find.find",
               "find.replace", "find.next", "find.previous", "find.inFiles", "find.replaceInFiles", "edit.duplicate",
@@ -156,6 +157,32 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 
     // Language servers follow the tabs
     servers_ = std::make_unique<LanguageServers>(app_, settings_);
+    // Servers that run on Java: the project's JDK if it's new enough, else the newest that is
+    servers_->javaFor = [this](int minimum) -> std::string {
+        if (const Jdk* jdk = projectJdk(); jdk && jdk->feature >= minimum)
+            return jdk->java().string();
+        const Jdk* jdk = pickJdk(jdks_, {}, minimum);
+        return jdk ? jdk->java().string() : std::string();
+    };
+    // JDT LS compiles each project against the JDK its build asks for, by these names
+    servers_->values["javaSourcePaths"] = [this] { return nlohmann::json(javaSourceFolders(root_, index_.files())); };
+    servers_->values["javaRuntimes"] = [this] {
+        nlohmann::json runtimes = nlohmann::json::array();
+        const Jdk* chosen = projectJdk();
+        std::set<std::string> named;
+        for (const Jdk& jdk : jdks_) {
+            if (jdk.feature < 1)
+                continue;
+            const std::string name = jdk.feature <= 8 ? "JavaSE-1." + std::to_string(jdk.feature) : "JavaSE-" + std::to_string(jdk.feature);
+            if (!named.insert(name).second)
+                continue; // the newest of each release
+            nlohmann::json runtime = {{"name", name}, {"path", jdk.home.string()}};
+            if (chosen && jdk.home == chosen->home)
+                runtime["default"] = true;
+            runtimes.push_back(runtime);
+        }
+        return runtimes;
+    };
     servers_->onMessage = [this](const std::string& text) { message(text); };
     servers_->onDiagnostics = [this](const fs::path& file) { diagnosticsChanged(file); };
     servers_->onStatus = [this] { serverStatusChanged_ = true; };
@@ -238,7 +265,11 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     cmake_->onOutput = [this](const std::string& text, bool start) { cmakeView_->output(text, start); };
     cmake_->onMessage = [this](const std::string& text) { message(text); };
     cmake_->onCompileCommands = [this](const fs::path& dir) { servers_->setCompileCommandsDir(dir); };
-    cmake_->onTrusted = [this] { saveSessionNow(); };
+    cmake_->onTrusted = [this] {
+        projectTrusted_ = true;
+        servers_->setTrusted(true);
+        saveSessionNow();
+    };
     builds_ = std::make_unique<Builds>(app_, *cmake_);
     buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
     runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
@@ -1072,6 +1103,8 @@ void Workbench::addCommands()
     commands_.add({"navigate.findAction", "Find Action…", "Navigate", [this] { findAction(); }});
     commands_.add({"navigate.recentFiles", "Recent Files…", "Navigate", [this] { recentFiles(); }, haveProject, "clock"});
     commands_.add({"java.chooseJdk", "Project JDK…", "Java", [this] { chooseJdk(); }, haveProject});
+    commands_.add({"project.trust", "Trust Project", "File", [this] { trustProject(); },
+                   [this] { return hasProject() && !projectTrusted_; }, "shield"});
     commands_.add({"navigate.gotoClass", "Go to Class…", "Navigate", [this] { gotoSymbol(true); }, haveProject});
     commands_.add({"navigate.gotoSymbol", "Go to Symbol…", "Navigate", [this] { gotoSymbol(false); }, haveProject});
     commands_.add({"navigate.recentLocations", "Recent Locations…", "Navigate",
@@ -1863,6 +1896,8 @@ void Workbench::applySettings()
 {
     if (cmake_)
         cmake_->settingsChanged();
+    if (servers_)
+        servers_->settingsChanged();
     tmui::ThemeSettings theme = app_.theme().settings();
     theme.palette = settings_.get("theme.palette", std::string("bench"));
     theme.dark = settings_.get("theme.dark", true);
@@ -2068,6 +2103,9 @@ bool Workbench::openProject(const fs::path& path)
     gitAllowedCommands_ = session.gitAllowedCommands;
     jdks_ = findJdks();
     projectJdk_ = session.jdk;
+    projectTrusted_ = session.trusted;
+    servers_->setStateFolder(sessionFile_.parent_path());
+    servers_->setTrusted(projectTrusted_);
     recentLocations_.clear();
     for (const nlohmann::json& l : session.recentLocations)
         if (l.is_object() && l.value("path", std::string()).size() > 0) {
@@ -2102,6 +2140,10 @@ bool Workbench::openProject(const fs::path& path)
                       "or Trust and Load in the Makefile window."
                     : "This is a CMake project. CodeMan won't run its CMake files until you trust it: Reload CMake "
                       "Project, or Trust and Configure in the CMake window.");
+    else if (!projectTrusted_ && isJavaBuildProject(root_))
+        message("This is a Gradle or Maven project. JDT LS won't import its build, which runs the build's scripts, until "
+                "you trust it. Until then Java files are read on their own.",
+                "Trust Project", [this] { trustProject(); });
 
     project_->setRoot(root_, excludes());
     project_->tree()->expandPaths(session.expandedFolders);
@@ -2236,7 +2278,7 @@ Session Workbench::captureSession()
     session.splitRatio = editors_->splitRatio();
     session.projectVisible = tools_->visible("project");
     session.toolWindows = tools_->save();
-    session.trusted = cmake_->trusted();
+    session.trusted = projectTrusted_ || cmake_->trusted();
     session.gitAllowedCommands = gitAllowedCommands_;
     session.jdk = projectJdk_.string();
     session.recentLocations = nlohmann::json::array();
@@ -3681,6 +3723,18 @@ void Workbench::recentLocations(bool changedOnly)
 }
 
 // --- Java ---
+
+void Workbench::trustProject()
+{
+    if (!hasProject() || projectTrusted_)
+        return;
+    projectTrusted_ = true;
+    servers_->setTrusted(true);
+    if (cmake_->active() && !cmake_->trusted())
+        cmake_->trust();
+    saveSessionNow();
+    status("Trusted: CodeMan runs this project's builds now");
+}
 
 const Jdk* Workbench::projectJdk() const { return pickJdk(jdks_, projectJdk_); }
 

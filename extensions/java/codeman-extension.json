@@ -1,24 +1,163 @@
 {
     "id": "java",
     "name": "Java",
-    "version": "0.1.0",
-    "description": "Java: highlighting, folding, indentation and structure through tree-sitter.",
+    "version": "0.2.0",
+    "description": "Java: highlighting, folding, indentation and structure through tree-sitter, and Eclipse JDT LS for diagnostics, completion and navigation.",
     "languages": [
         {
             "id": "java",
             "name": "Java",
-            "extensions": [".java"],
+            "extensions": [
+                ".java"
+            ],
             "grammar": "builtin:java",
             "queries": {
-                "highlights": ["queries/highlights.scm"],
-                "folds": ["queries/folds.scm"],
-                "outline": ["queries/outline.scm"],
-                "indents": ["queries/indents.scm"]
+                "highlights": [
+                    "queries/highlights.scm"
+                ],
+                "folds": [
+                    "queries/folds.scm"
+                ],
+                "outline": [
+                    "queries/outline.scm"
+                ],
+                "indents": [
+                    "queries/indents.scm"
+                ]
             },
             "lineComment": "//",
-            "blockComment": ["/*", "*/"],
+            "blockComment": [
+                "/*",
+                "*/"
+            ],
             "brackets": "()[]{}",
             "quotes": "\"'"
+        }
+    ],
+    "languageServers": [
+        {
+            "id": "jdtls",
+            "name": "JDT LS",
+            "languages": [
+                "java"
+            ],
+            "java": 21,
+            "command": [
+                "{java}",
+                "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+                "-Dosgi.bundles.defaultStartLevel=4",
+                "-Declipse.product=org.eclipse.jdt.ls.core.product",
+                "-Dosgi.checkConfiguration=true",
+                "-Dosgi.sharedConfiguration.area={program}/../../{config}",
+                "-Dosgi.sharedConfiguration.area.readOnly=true",
+                "-Dosgi.configuration.cascaded=true",
+                "-Dlog.level=ERROR",
+                "-Xms100m",
+                "-Xmx2G",
+                "-XX:+UseParallelGC",
+                "-Dsun.zip.disableMemoryMapping=true",
+                "--add-modules=ALL-SYSTEM",
+                "--add-opens",
+                "java.base/java.util=ALL-UNNAMED",
+                "--add-opens",
+                "java.base/java.lang=ALL-UNNAMED",
+                "-jar",
+                "{program}",
+                "-configuration",
+                "{data}/config",
+                "-data",
+                "{data}/workspace"
+            ],
+            "vars": {
+                "config": {
+                    "linux-arm64": "config_linux_arm",
+                    "linux": "config_linux",
+                    "macos-arm64": "config_mac_arm",
+                    "macos": "config_mac",
+                    "windows": "config_win"
+                }
+            },
+            "initializationOptions": {
+                "settings": {
+                    "java": {}
+                },
+                "extendedClientCapabilities": {
+                    "classFileContentsSupport": false,
+                    "resolveAdditionalTextEditsSupport": true
+                }
+            },
+            "settings": {
+                "java": {
+                    "import": {
+                        "gradle": {
+                            "enabled": true,
+                            "wrapper": {
+                                "enabled": true
+                            }
+                        },
+                        "maven": {
+                            "enabled": true
+                        }
+                    },
+                    "configuration": {
+                        "runtimes": "{javaRuntimes}",
+                        "updateBuildConfiguration": "automatic"
+                    },
+                    "autobuild": {
+                        "enabled": true
+                    },
+                    "format": {
+                        "enabled": true
+                    },
+                    "signatureHelp": {
+                        "enabled": true
+                    },
+                    "completion": {
+                        "enabled": true
+                    },
+                    "inlayHints": {
+                        "parameterNames": {
+                            "enabled": "literals"
+                        }
+                    },
+                    "server": {
+                        "launchMode": "Standard"
+                    },
+                    "project": {
+                        "sourcePaths": "{javaSourcePaths}"
+                    }
+                }
+            },
+            "untrustedSettings": {
+                "java": {
+                    "import": {
+                        "gradle": {
+                            "enabled": false,
+                            "wrapper": {
+                                "enabled": false
+                            }
+                        },
+                        "maven": {
+                            "enabled": false
+                        }
+                    },
+                    "autobuild": {
+                        "enabled": false
+                    }
+                }
+            },
+            "download": {
+                "version": "1.59.0",
+                "program": "extension/server/plugins/org.eclipse.equinox.launcher_1.8.0.v20260804-1928.jar",
+                "files": {
+                    "any": {
+                        "url": "https://open-vsx.org/api/redhat/java/1.59.0/file/redhat.java-1.59.0.vsix",
+                        "sha256": "70d97083eb4a2fe9fd17fa8b70fe242fd86b60a88d0da2a9b3501526d9c05271",
+                        "size": 53543222
+                    }
+                }
+            },
+            "install": "CodeMan downloads Eclipse JDT LS 1.59.0 (from the VS Code Java extension) when asked, or set lsp.jdtls.path to an Eclipse JDT LS launcher jar (plugins/org.eclipse.equinox.launcher_*.jar). It runs on Java 21 or newer."
         }
     ]
 }

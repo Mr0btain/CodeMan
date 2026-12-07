@@ -71,6 +71,21 @@ struct LanguageServerDef {
     std::string install;
     /** An argument pointing the server at a compile_commands.json folder, with "{dir}" for it, or empty */
     std::string compileCommandsArgument;
+    /**
+     * Runs on Java (a jar, like JDT LS): the lowest Java feature release it runs on. The command's "{java}" is a JDK's
+     * java of at least that, and the program found or downloaded is the jar ("{program}"). 0 for a native program
+     */
+    int java = 0;
+    /**
+     * Values for "{name}" in the command, by platform ("config": {"linux-arm64": "config_linux_arm", "linux":
+     * "config_linux"}), resolved here: a key with an architecture wins over one without, and "any" comes last
+     */
+    std::map<std::string, std::string> vars;
+    /**
+     * Settings put over [settings] (and initializationOptions.settings) while the project isn't trusted: what the
+     * server must not do in a folder from someone else (JDT LS importing a Gradle build runs its scripts)
+     */
+    nlohmann::json untrustedSettings;
     /** A pinned build CodeMan can download for this platform (the manifest's "download"), if there is one */
     using Download = PackDownload;
     std::optional<Download> download;
