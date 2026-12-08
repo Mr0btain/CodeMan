@@ -616,6 +616,31 @@ std::string LanguageServers::serverIdFor(const EditorTab& tab)
     return server ? server->def->id : std::string();
 }
 
+void LanguageServers::filesChanged(const std::vector<std::pair<fs::path, LspClient::FileChange>>& changes)
+{
+    if (changes.empty())
+        return;
+    std::vector<std::pair<std::string, LspClient::FileChange>> list;
+    for (const auto& [path, change] : changes)
+        list.emplace_back(path.string(), change);
+    for (auto& [id, server] : servers_)
+        if (server->state == State::Ready && server->client)
+            server->client->filesChanged(list);
+}
+
+bool LanguageServers::ensureFor(const std::string& languageId)
+{
+    const LanguageServerDef* def = packRegistry().serverFor(languageId);
+    if (root_.empty() || !def || !settings_.get("lsp." + def->id + ".enabled", true))
+        return false;
+    if (!servers_.count(def->id)) {
+        auto server = std::make_unique<Server>();
+        server->def = def;
+        start(*servers_.emplace(def->id, std::move(server)).first->second);
+    }
+    return true;
+}
+
 LspClient* LanguageServers::clientById(const std::string& id)
 {
     const auto it = servers_.find(id);

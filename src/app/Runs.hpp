@@ -10,9 +10,15 @@
 //   frameworks print, becomes a clickable problem, as in the Build window. The Run window sends typed lines to its
 //   input.
 // - The configurations and the chosen one are kept in the session.
+// - A JVM program runs one of two ways. Through JDT LS: compiled there, then `java` with the classpath it works out,
+//   as a process. Or, for Kotlin (and Java in a project with Kotlin, which JDT LS can't compile), through kotlin-lsp's
+//   debugger without debugging (DAP's noDebug): it builds with the project's Gradle and runs the class, and its
+//   output comes as the session's output events. Such a program has no input.
 
 #include "project/BuildOutput.hpp"
 #include "project/RunConfigs.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <chrono>
 #include <filesystem>
@@ -29,6 +35,7 @@ namespace cm {
 
 class Builds;
 class CMakeProjects;
+class DapClient;
 class ProcessRunner;
 
 class Runs {
@@ -68,6 +75,8 @@ public:
     State state() const { return state_; }
     bool busy() const { return state_ == State::Building || state_ == State::Running; }
     bool running() const { return state_ == State::Running; }
+    /** Typed lines can go to the program: it runs as a process of CodeMan's (not in kotlin-lsp) */
+    bool acceptsInput() const { return running() && !dap_; }
     /** The configuration that runs or ran */
     const std::string& current() const { return current_; }
     int exitCode() const { return exitCode_; }
@@ -83,8 +92,11 @@ public:
     /** The program ended by itself (not stopped) */
     std::function<void(int exitCode)> onExited;
 
-    /** The Java main classes changed: configurations for new ones, and generated ones for gone ones dropped */
-    void setJavaMains(const std::vector<JavaMainClass>& mains);
+    /**
+     * The Java (or, with [language] "kotlin", Kotlin) main classes changed: configurations for new ones, and generated
+     * ones for gone ones dropped
+     */
+    void setJavaMains(const std::vector<JavaMainClass>& mains, const std::string& language = {});
     /** What a prepared Java program runs: its command (java, classpath, class, arguments), or why it can't */
     using JavaPrepared = std::function<void(std::vector<std::string> command, std::string why)>;
     /**
@@ -93,9 +105,23 @@ public:
      */
     std::function<void(const RunConfiguration& config, JavaPrepared done)> prepareJava;
 
+    /** [config] (a JVM one) runs through kotlin-lsp rather than JDT LS. Set by the workbench */
+    std::function<bool(const RunConfiguration& config)> throughKotlin;
+    /** A debug adapter listening on [port], and the launch request's arguments for it; or why there's none */
+    using JvmSession = std::function<void(int port, nlohmann::json launch, std::string why)>;
+    /**
+     * Gets a kotlin-lsp session ready for [config]: its debugger's port, and the launch arguments ([debug] false:
+     * noDebug). [done] runs on the UI thread. Set by the workbench
+     */
+    std::function<void(const RunConfiguration& config, bool debug, JvmSession done)> prepareKotlin;
+
 private:
     void launch();
     void launchJava(const RunConfiguration& config);
+    void launchKotlin(const RunConfiguration& config);
+    void startSession(int port, nlohmann::json launch);
+    void sessionEvent(const std::string& name, const nlohmann::json& body);
+    void endSession();
     void startCommand(const std::vector<std::string>& command, const std::filesystem::path& dir,
                       const std::vector<std::pair<std::string, std::string>>& environment);
     void line(const std::string& text, bool parse = true);
@@ -120,6 +146,11 @@ private:
     // A Java configuration being got ready; bumped to drop an answer that's no longer wanted
     bool preparingJava_ = false;
     int javaGeneration_ = 0;
+    // A kotlin-lsp session (noDebug) running the program; its exit code once it's said
+    std::unique_ptr<DapClient> dap_;
+    int exitSeen_ = -1;
+    // For handlers posted from the session's reader thread
+    std::shared_ptr<char> alive_ = std::make_shared<char>();
 };
 
 } // namespace cm

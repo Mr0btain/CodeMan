@@ -54,6 +54,31 @@ TEST_CASE("a configuration for each executable, kept in step with the targets")
     CHECK(back == configs[0]);
 }
 
+TEST_CASE("Java and Kotlin main classes, kept apart")
+{
+    std::vector<cm::RunConfiguration> configs;
+    cm::syncJavaConfigurations(configs, {{"demo.Greeter", "app", {}}});
+    cm::syncJavaConfigurations(configs, {{"demo.MainKt", {}, "src/main/kotlin/demo/Main.kt"}}, "kotlin");
+    REQUIRE(configs.size() == 2);
+    CHECK(configs[0].name == "Greeter");
+    CHECK_FALSE(configs[0].kotlin());
+    CHECK(configs[1].name == "MainKt");
+    CHECK(configs[1].kotlin());
+    CHECK(configs[1].java()); // a JVM program
+    // JDT LS's list says nothing of Kotlin's, and Kotlin's nothing of Java's
+    cm::syncJavaConfigurations(configs, {});
+    REQUIRE(configs.size() == 1);
+    CHECK(configs[0].mainClass == "demo.MainKt");
+    cm::syncJavaConfigurations(configs, {}, "kotlin");
+    CHECK(configs.empty());
+    // The language is kept with the session
+    cm::RunConfiguration k;
+    k.name = "MainKt";
+    k.mainClass = "demo.MainKt";
+    k.language = "kotlin";
+    CHECK(cm::RunConfiguration::fromJson(k.toJson()) == k);
+}
+
 TEST_CASE("the working folder")
 {
     cm::RunConfiguration c;

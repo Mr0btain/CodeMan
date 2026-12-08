@@ -4,6 +4,7 @@
 #include <cctype>
 #include <fstream>
 #include <map>
+#include <regex>
 #include <set>
 
 namespace cm {
@@ -438,6 +439,91 @@ std::vector<std::string> javaBuildCommand(const JavaBuild& build, const std::str
             command.insert(command.end(), {"-pl", module, "-am"});
     }
     return command;
+}
+
+std::string kotlinMainClass(std::string_view text, const fs::path& file)
+{
+    static const std::regex packageLine(R"(^\s*package\s+([A-Za-z_][\w.`]*)\s*;?\s*$)");
+    static const std::regex jvmName(R"re(^\s*@file\s*:\s*JvmName\s*\(\s*"([^"]+)"\s*\))re");
+    // At the start of a line (top-level), after modifiers; the parameter list is checked below
+    static const std::regex mainLine(R"(^(?:(?:public|internal|suspend|inline)\s+)*fun\s+main\s*\(([^)]*)\))");
+    std::string package, name;
+    bool found = false, comment = false;
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        std::size_t end = text.find('\n', pos);
+        if (end == std::string_view::npos)
+            end = text.size();
+        std::string line(text.substr(pos, end - pos));
+        pos = end + 1;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        // Block comments, roughly: a line that opens one without closing it starts one
+        if (comment) {
+            if (line.find("*/") != std::string::npos)
+                comment = false;
+            continue;
+        }
+        const std::size_t open = line.find("/*");
+        if (open != std::string::npos && line.find("*/", open) == std::string::npos) {
+            comment = true;
+            line.erase(open);
+        }
+        std::smatch m;
+        if (package.empty() && std::regex_search(line, m, packageLine)) {
+            package = m[1].str();
+            std::erase(package, '`');
+        } else if (name.empty() && std::regex_search(line, m, jvmName)) {
+            name = m[1].str();
+        } else if (!found && std::regex_search(line, m, mainLine)) {
+            std::string params = m[1].str();
+            params.erase(std::remove_if(params.begin(), params.end(), [](unsigned char c) { return std::isspace(c); }), params.end());
+            found = params.empty() || params.ends_with(":Array<String>") || params.ends_with(":Array<outString>") ||
+                    (params.starts_with("vararg") && params.ends_with(":String"));
+        }
+    }
+    if (!found)
+        return {};
+    if (name.empty()) {
+        // The file facade: the file's name, capitalized, with Kt after it; characters a name can't have become _
+        name = file.stem().string();
+        for (char& c : name)
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '$')
+                c = '_';
+        if (name.empty())
+            return {};
+        name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+        name += "Kt";
+    }
+    return package.empty() ? name : package + "." + name;
+}
+
+bool hasKotlinSources(const std::vector<std::string>& files)
+{
+    return std::any_of(files.begin(), files.end(), [](const std::string& f) {
+        return f.ends_with(".kt") && !f.starts_with("build/") && f.find("/build/") == std::string::npos;
+    });
+}
+
+std::string_view gradleKotlinClassesScript()
+{
+    return R"(// Written by CodeMan for JDT LS: the classes the Kotlin compiler writes go on the Eclipse classpath that JDT LS
+// imports, so Java code that uses Kotlin classes resolves once they're compiled. It changes nothing else.
+allprojects { p ->
+    p.plugins.withId("org.jetbrains.kotlin.jvm") {
+        p.apply plugin: "eclipse"
+        p.eclipse.classpath.file.whenMerged { cp ->
+            p.sourceSets.each { set ->
+                def dir = p.layout.buildDirectory.dir("classes/kotlin/" + set.name).get().asFile
+                def lib = new org.gradle.plugins.ide.eclipse.model.Library(cp.fileReference(dir))
+                if (set.name.toLowerCase().contains("test"))
+                    lib.entryAttributes.put("test", "true")
+                cp.entries.add(lib)
+            }
+        }
+    }
+}
+)";
 }
 
 } // namespace cm

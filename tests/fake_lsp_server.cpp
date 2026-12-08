@@ -111,6 +111,7 @@ int main()
     std::map<std::string, int> versions; // each document's changes, as its result id
     Json message;
     Json commandId; // the executeCommand waiting for the client's applyEdit reply
+    Json watched = Json::array(); // the file changes the client has sent
     while (readMessage(message)) {
         const std::string method = message.value("method", "");
         if (method.empty() && message.value("id", Json()) == Json("apply-1")) {
@@ -163,6 +164,24 @@ int main()
             publish(uri, text);
         } else if (method == "textDocument/didClose") {
             documents.erase(params["textDocument"]["uri"].get<std::string>());
+        } else if (method == "codeman/watch") {
+            // For tests: the server asks to watch Kotlin files (every change) and pom.xml (created only)
+            send({{"jsonrpc", "2.0"},
+                  {"id", "register-1"},
+                  {"method", "client/registerCapability"},
+                  {"params",
+                   {{"registrations",
+                     Json::array({{{"id", "watch-1"},
+                                   {"method", "workspace/didChangeWatchedFiles"},
+                                   {"registerOptions",
+                                    {{"watchers", Json::array({{{"globPattern", "**/*.{kt,kts}"}},
+                                                               {{"globPattern", "**/pom.xml"}, {"kind", 1}}})}}}}})}}}});
+            send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", nullptr}});
+        } else if (method == "workspace/didChangeWatchedFiles") {
+            for (const Json& change : params.value("changes", Json::array()))
+                watched.push_back(change);
+        } else if (method == "codeman/watched") {
+            send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", watched}});
         } else if (method == "codeman/text") {
             // For tests: the server's copy of a document
             send({{"jsonrpc", "2.0"}, {"id", message["id"]}, {"result", documents[params.value("uri", "")]}});

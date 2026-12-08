@@ -11,7 +11,7 @@ Json RunConfiguration::toJson() const
 {
     return {{"name", name},           {"target", target},           {"arguments", arguments},
             {"workingDir", workingDir}, {"environment", environment}, {"buildFirst", buildFirst},
-            {"generated", generated}, {"mainClass", mainClass}, {"javaProject", javaProject}};
+            {"generated", generated}, {"mainClass", mainClass}, {"javaProject", javaProject}, {"language", language}};
 }
 
 RunConfiguration RunConfiguration::fromJson(const Json& json)
@@ -28,6 +28,7 @@ RunConfiguration RunConfiguration::fromJson(const Json& json)
     c.generated = json.value("generated", true);
     c.mainClass = json.value("mainClass", std::string());
     c.javaProject = json.value("javaProject", std::string());
+    c.language = json.value("language", std::string());
     return c;
 }
 
@@ -120,12 +121,15 @@ void syncRunConfigurations(std::vector<RunConfiguration>& configs, const CMakeMo
     }
 }
 
-void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains)
+void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains,
+                            const std::string& language)
 {
     auto has = [&](const std::string& mainClass) {
         return std::any_of(mains.begin(), mains.end(), [&](const JavaMainClass& m) { return m.mainClass == mainClass; });
     };
-    std::erase_if(configs, [&](const RunConfiguration& c) { return c.generated && c.java() && !has(c.mainClass); });
+    std::erase_if(configs, [&](const RunConfiguration& c) {
+        return c.generated && c.java() && c.language == language && !has(c.mainClass);
+    });
     for (const JavaMainClass& m : mains) {
         if (std::any_of(configs.begin(), configs.end(), [&](const RunConfiguration& c) { return c.mainClass == m.mainClass; }))
             continue;
@@ -137,6 +141,7 @@ void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::v
             c.name = simple + " (" + std::to_string(n) + ")";
         c.mainClass = m.mainClass;
         c.javaProject = m.projectName;
+        c.language = language;
         configs.push_back(std::move(c));
     }
 }

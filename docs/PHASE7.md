@@ -1,6 +1,6 @@
 # Phase 7: Java and Kotlin (M2)
 
-Status: **in progress**. Parts 1 to 5 are done.
+Status: **done**. Parts 1 to 6 are done.
 
 The goal is M2: a Java or Kotlin developer with a Gradle or Maven project gets what a C++ developer got in M1. Code
 intelligence comes from the languages' own servers (JDT LS, kotlin-lsp), debugging from java-debug, and the build
@@ -188,10 +188,64 @@ from the project's own Gradle or Maven.
 
 ![kotlin-lsp's diagnostics](phase7/kotlin-lsp.png)
 
-## Self-test (262 of 262 pass)
+## Mixed projects, and running Kotlin (part 6)
 
-The Phase 6 checks pass. With everything present (JDT LS, java-debug, a real Gradle and kotlin-lsp) all 262 run;
-without them, the checks that need them are skipped and say so. These are new in part 5:
+![Debugging Kotlin called from Java](phase7/kotlin-debug.png)
+
+- **Kotlin main functions are run configurations.** A top-level `fun main()` (or `main(args: Array<String>)`,
+  `vararg`, `suspend`) in a `.kt` file gets one named for the class it compiles into: `demo.MainKt` for
+  `demo/Main.kt` ("MainKt"), or its `@file:JvmName`. They're found from the symbol index (a top-level function named
+  `main`), then the file's text, so they're there before any server starts, and again after a `.kt` file is saved. A
+  `main` inside an `object` (`@JvmStatic`) isn't found yet.
+- **kotlin-lsp runs and debugs them.** kotlin-lsp has a JVM debugger of its own, IntelliJ's (`dap-jvm`), the one
+  its VS Code extension uses: `start_debug_server` gives a port, and a DAP `launch` with the main class builds its
+  module with the project's Gradle, runs it and debugs it, with breakpoints in Kotlin and Java files alike. The debug
+  client connects to it as it does to java-debug (adapter `intellij_jvm`). Run is the same session with `noDebug`:
+  the build's and the program's output stream into the Run window, compiler errors in it are clickable, and the exit
+  code is the program's. Such a program has no input (its output comes through the debugger).
+- **java-debug can't do Kotlin.** Tried first: attached to a JVM running Kotlin, java-debug stops in Java code and
+  shows Kotlin frames, but every breakpoint in a `.kt` file is unverified and never hit, as it finds a breakpoint's
+  class through JDT's Java model.
+- **Java in a project with Kotlin runs through kotlin-lsp too.** JDT LS compiles Java on its own and can't compile
+  Java that uses Kotlin classes, so once a project has `.kt` sources every JVM configuration (JDT LS's Java mains
+  too) runs and debugs through kotlin-lsp, which builds with Gradle.
+- **kotlin-lsp starts when it's needed.** Running a Kotlin program starts kotlin-lsp if no Kotlin file is open,
+  and waits for it to finish reading the build; if it's missing, untrusted or turned off, Run says so.
+- **JDT LS sees Kotlin's classes.** kotlin-lsp has nothing for Java files (no diagnostics, completion or
+  navigation, tried), so Java files stay with JDT LS, which imports a Gradle build through Buildship's Eclipse model,
+  where Kotlin's output isn't: every use of a Kotlin class in Java was "cannot be resolved". CodeMan now gives JDT
+  LS's import an init script (`--init-script`, through `java.import.gradle.arguments`) that adds each source set's
+  `build/classes/kotlin/<set>` to the Eclipse classpath of projects with the Kotlin JVM plugin. Java code then
+  resolves Kotlin classes, with completion, once they've been compiled (a build, or a Run). Go to Declaration on one
+  finds nothing yet: JDT LS sees only the class file.
+- **Servers hear of files changed on disk.** CodeMan never sent `workspace/didChangeWatchedFiles`, so a file made
+  outside the editor (by a build, git, a terminal, or the self-test) was unknown to every server until it restarted:
+  kotlin-lsp couldn't place a breakpoint in a new `.kt` file. Servers' watchers (`client/registerCapability`, LSP
+  globs, relative patterns too, and which kinds of change) are now kept, files created or deleted are found by
+  comparing the project's file list before and after each rescan the file watcher starts, and a saved file counts as
+  changed (so JDT LS hears of a saved `build.gradle`, which it never opens). Each server is told only of what it
+  watches. A file changed outside the editor, but not created or deleted, isn't reported yet.
+- **The Gradle JDT LS imports with.** A build without a wrapper imports with the Gradle in `gradle.path`, when set
+  (`java.import.gradle.home`), the same one the Gradle window runs, rather than one Buildship downloads.
+
+## Self-test (268 of 268 pass)
+
+The Phase 6 checks pass. With everything present (JDT LS, java-debug, a real Gradle and kotlin-lsp) all 268 run;
+without them, the checks that need them are skipped and say so.
+
+These are new in part 6, with kotlin-lsp and a real Gradle, on a Gradle build with Kotlin in `kotlin/src/main/kotlin`
+and Java in `kotlin/src/main/java` (Kotlin's `main` calls Java's `Hello`, which calls Kotlin's `Shout`):
+
+- `Main.kt`'s `fun main(args: Array<String>)` is the run configuration "MainKt" (`demo.MainKt`).
+- Run builds it with Gradle through kotlin-lsp and runs it with two arguments: it prints `Hello, Kotlin! A, B`, exit
+  code 0.
+- Debug stops at a breakpoint in `Main.kt`; resumed, at one in `Shout.kt`, whose caller's frame is in `Hello.java`
+  and its caller's in `Main.kt`, with variables; with both breakpoints taken away while paused, Resume runs it to
+  its end.
+- With JDT LS too, it imports the build (with `gradle.path`'s Gradle and the init script) and reports only the error
+  put in `Hello.java`, not `Shout` (a Kotlin class) as unresolved.
+
+These are new in part 5:
 
 - A `.kt` file is Kotlin: its package keyword, class name, function name, string and built-in type are highlighted
   from the tree, and Structure lists its class, property, method and function.
@@ -276,7 +330,10 @@ port (initialize, an event, disconnect, nothing listening). For part 5 they cove
 keywords, comments, annotations, types, built-in types, functions after modifiers, enum entries, strings, numbers
 and parameters; the outline, nested; folds), Kotlin indentation, and pull diagnostics against the stand-in server
 in pull mode (switched on by an environment variable given through the client, so that's checked too): a first
-pull, an unchanged one that sends nothing, a changed one, and the server's refresh request.
+pull, an unchanged one that sends nothing, a changed one, and the server's refresh request. For part 6 they cover
+finding a Kotlin file's main class (the file facade, `@file:JvmName`, the forms of `main`, and what isn't one), which
+files are Kotlin sources, Java and Kotlin run configurations kept apart (and the language kept in the session), LSP
+globs, and file changes sent to the stand-in server only as its registered watchers ask.
 
 ## Findings
 
@@ -306,3 +363,21 @@ pull, an unchanged one that sends nothing, a changed one, and the server's refre
    in an options string that's split on spaces (macOS's Application Support has one).
 10. **A long status message pushed the status bar apart.** Everything else in it now keeps its size, and only the
     message is cut.
+11. **java-debug can't place breakpoints in Kotlin.** Attached to a JVM running Kotlin, it stops in Java and shows
+    Kotlin frames, but breakpoints in `.kt` files stay unverified and are never hit. kotlin-lsp's own debugger
+    (IntelliJ's) does both languages, so Kotlin and mixed projects debug through it.
+12. **kotlin-lsp has nothing for Java files.** In a mixed project it gave no diagnostics, completion, hover or
+    navigation in a `.java` file, so Java stays with JDT LS, which needed the Kotlin classes on its classpath (the init
+    script). JDT LS splits `java.import.gradle.arguments` at spaces, quotes or not, so the script's path can't have one. It's
+    kept only in CodeMan's data folder (never the shared temporary folder, as Gradle runs it) and rewritten unless it's
+    exactly CodeMan's; where that folder's path has a space (macOS's Application Support), it isn't given.
+13. **kotlin-lsp's debugger differs from java-debug in small ways.** Frame sources are `file://` URIs though paths
+    were asked for, frame names start with "at ", thread ids change at every stop, and `terminated` can come before
+    `exited`, so Run waits for the reply to a disconnect before deciding how the program ended.
+14. **kotlin-lsp runs through Gradle unless told otherwise.** A launch without `"tool": "java"` (which the VS Code
+    extension always adds to an `intellij_jvm` launch) ran the program as Gradle's `ideRun` task, whose output comes
+    after the session has said it's terminated, so the Debug console missed it. With it, kotlin-lsp builds with
+    Gradle, then runs `java` itself and the output comes first. Found with `CODEMAN_DAP_LOG`: set to a file, every
+    DAP message is written there, both ways.
+15. **New files were invisible to the servers.** Nothing told a server of a file created outside the editor (see
+    part 6); kotlin-lsp couldn't place a breakpoint in a `.kt` file written while it ran.

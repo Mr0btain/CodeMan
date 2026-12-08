@@ -2793,6 +2793,158 @@ public:
                             std::printf("       state %d: %s %s\n", int(st.state), st.detail.c_str(), st.progress.c_str());
                 frames(3);
                 snap("kotlin-lsp.png");
+
+                // Phase 7, part 6: a mixed project. Kotlin calls Java, which calls Kotlin, in one Gradle build, run and
+                // debugged through kotlin-lsp's debugger. Both compile for Java 21, which Kotlin 2.2 can target
+                bench_.editors().closeAll();
+                writeFile(project_ / "build.gradle.kts",
+                          "plugins { kotlin(\"jvm\") version \"2.2.21\" }\n"
+                          "repositories { mavenCentral() }\n"
+                          "sourceSets { main { kotlin.srcDir(\"kotlin/src/main/kotlin\"); java.srcDir(\"kotlin/src/main/java\") } }\n"
+                          "java { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }\n"
+                          "kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21) } }\n");
+                writeFile(ktFile, "package demo\n"
+                                  "\n"
+                                  "fun main(args: Array<String>) {\n"
+                                  "    val text = Hello(\"Kotlin\").greet()\n"
+                                  "    println(text + \" \" + Shout.loud(args.joinToString()))\n"
+                                  "}\n");
+                const fs::path shoutFile = ktFile.parent_path() / "Shout.kt";
+                writeFile(shoutFile, "package demo\n"
+                                     "\n"
+                                     "object Shout {\n"
+                                     "    @JvmStatic\n"
+                                     "    fun loud(s: String): String {\n"
+                                     "        return s.uppercase()\n"
+                                     "    }\n"
+                                     "}\n");
+                const fs::path helloFile = project_ / "kotlin/src/main/java/demo/Hello.java";
+                const std::string hello = "package demo;\n"
+                                          "\n"
+                                          "public class Hello {\n"
+                                          "    private final String name;\n"
+                                          "\n"
+                                          "    public Hello(String name) {\n"
+                                          "        this.name = name;\n"
+                                          "    }\n"
+                                          "\n"
+                                          "    public String greet() {\n"
+                                          "        return \"Hello, \" + name + Shout.loud(\"!\");\n"
+                                          "    }\n"
+                                          "}\n";
+                writeFile(helloFile, hello);
+                cm::Runs& runs = bench_.runs();
+                const bool kotlinMain = waitFor([&] {
+                    const cm::RunConfiguration* c = runs.find("MainKt");
+                    return c && c->mainClass == "demo.MainKt" && c->kotlin() && bench_.hasKotlin();
+                }, 30000);
+                check("A Kotlin file's main function is a run configuration (demo.MainKt)", kotlinMain);
+                if (kotlinMain) {
+                    std::vector<cm::RunConfiguration> configs = runs.configurations();
+                    for (cm::RunConfiguration& c : configs)
+                        if (c.name == "MainKt")
+                            c.arguments = "a b";
+                    runs.setConfigurations(configs);
+                    runs.select("MainKt");
+                    const int before = runs.runs();
+                    bench_.commands().run("run.run");
+                    const bool ran = waitFor([&] { return runs.runs() > before; }, 400000);
+                    check("Run builds it with Gradle through kotlin-lsp and runs it: Kotlin calls Java calls Kotlin",
+                          ran && runs.exitCode() == 0 && runs.output().find("Hello, Kotlin! A, B") != std::string::npos);
+                    if (runs.output().find("Hello, Kotlin! A, B") == std::string::npos)
+                        std::printf("       %s\n", runs.output().c_str());
+
+                    // Debug: a breakpoint in each Kotlin file; the second stop's caller is Java
+                    cm::Debugs& debugs = bench_.debugs();
+                    const fs::path mainPath = fs::canonical(ktFile), shoutPath = fs::canonical(shoutFile);
+                    auto toggle = [&](const fs::path& path, std::size_t line) {
+                        cm::EditorTab* tab = bench_.editors().open(path);
+                        tab->editor->setCaret(tab->editor->buffer().lineStart(line));
+                        bench_.commands().run("debug.toggleBreakpoint");
+                    };
+                    toggle(shoutPath, 5);
+                    toggle(mainPath, 3);
+                    bench_.commands().run("debug.debug");
+                    const bool first = waitFor([&] { return debugs.paused() && debugs.frame() >= 0; }, 400000);
+                    const auto [file1, line1] = debugs.location();
+                    check("Debug stops at a breakpoint in a Kotlin file", first && file1 == mainPath && line1 == 4 &&
+                                                                              debugs.frames()[0].name.find("MainKt.main") != std::string::npos);
+                    if (!first) {
+                        std::printf("       state %d\n%s\n", int(debugs.state()), debugs.console().c_str());
+                        for (const auto& st : servers.statuses())
+                            std::printf("       %s: state %d, progress '%s', %s\n", st.id.c_str(), int(st.state), st.progress.c_str(), st.detail.c_str());
+                        for (std::size_t i = 0; i < bench_.notifications().size() && i < 5; ++i)
+                            std::printf("       note: %s\n", bench_.notifications()[i].second.c_str());
+                    }
+                    bench_.commands().run("debug.resume");
+                    const bool second = waitFor([&] {
+                        return debugs.paused() && debugs.location().first == shoutPath && !debugs.rows().empty();
+                    }, 60000);
+                    const auto [file2, line2] = debugs.location();
+                    check("Resumed, it stops in Kotlin called from Java, with each frame's own file",
+                          second && line2 == 6 && debugs.frames().size() >= 3 &&
+                              debugs.frames()[1].file == fs::canonical(helloFile) && debugs.frames()[2].file == mainPath &&
+                              !debugs.rows().empty());
+                    auto explain = [&] {
+                        const auto [file, line] = debugs.location();
+                        std::printf("       state %d at %s:%d\n", int(debugs.state()), file.string().c_str(), line);
+                        for (const auto& f : debugs.frames())
+                            std::printf("       frame %s %s:%d\n", f.name.c_str(), f.file.string().c_str(), f.line);
+                        std::printf("%s\n", debugs.console().c_str());
+                    };
+                    if (!(second && line2 == 6 && debugs.frames().size() >= 3 &&
+                          debugs.frames()[1].file == fs::canonical(helloFile) && debugs.frames()[2].file == mainPath))
+                        explain();
+                    waitFor([&] { return !debugs.rows().empty() && debugs.rows().size() > 1; }, 10000);
+                    frames(3);
+                    snap("kotlin-debug.png");
+                    // Both taken away while paused
+                    toggle(shoutPath, 5);
+                    toggle(mainPath, 3);
+                    const int sessions = debugs.sessions();
+                    bench_.commands().run("debug.resume");
+                    waitFor([&] { return debugs.sessions() > sessions; }, 60000);
+                    check("With the breakpoints taken away, Resume runs the Kotlin program to its end, its output in the console",
+                          debugs.state() == cm::Debugs::State::Exited && debugs.console().find("Hello, Kotlin! A, B") != std::string::npos);
+                    if (debugs.state() != cm::Debugs::State::Exited || debugs.console().find("Hello, Kotlin! A, B") == std::string::npos)
+                        explain();
+                }
+
+                // JDT LS in the mixed project: Java code that uses Kotlin resolves it once it's compiled (the run did)
+                const char* gradle = std::getenv("CODEMAN_TEST_GRADLE");
+                std::string jdtlsJar = std::getenv("CODEMAN_TEST_JDTLS") ? std::getenv("CODEMAN_TEST_JDTLS") : "";
+                if (const cm::LanguageServerDef* jdtls = cm::packRegistry().server("jdtls"); jdtlsJar.empty() && jdtls && jdtls->download) {
+                    const fs::path installed = userDataDir() / "servers" / "jdtls" / jdtls->download->version / jdtls->download->program;
+                    if (fs::is_regular_file(installed))
+                        jdtlsJar = installed.string();
+                }
+                if (!gradle || jdtlsJar.empty() || !cm::pickJdk(bench_.jdks(), {}, 21)) {
+                    std::printf("[skip] JDT LS, a Java 21 or CODEMAN_TEST_GRADLE isn't here, so JDT LS in a mixed project didn't run\n");
+                } else {
+                    // An error of its own, so there are diagnostics to wait for
+                    writeFile(helloFile, std::string(hello).insert(hello.find("        return"), "        int bad = \"s\";\n"));
+                    bench_.settings().set("gradle.path", gradle);
+                    bench_.settings().set("lsp.jdtls.path", jdtlsJar);
+                    const fs::path helloPath = fs::canonical(helloFile);
+                    bench_.openAt(helloPath, 0, 0);
+                    std::vector<std::string> messages;
+                    const bool diagnosed = waitFor([&] {
+                        messages.clear();
+                        if (servers.diagnostics().count(helloPath))
+                            for (const cm::Diagnostic& d : servers.diagnostics().at(helloPath))
+                                messages.push_back(d.message);
+                        return !messages.empty();
+                    }, 300000);
+                    check("JDT LS imports the mixed Gradle build and resolves the Kotlin class Java uses",
+                          diagnosed && messages.size() == 1 && messages[0].find("String to int") != std::string::npos);
+                    for (const std::string& m : messages)
+                        std::printf("       %s\n", m.c_str());
+                    bench_.settings().set("lsp.jdtls.path", "");
+                    bench_.settings().set("gradle.path", "");
+                }
+                bench_.editors().closeAll();
+                fs::remove(shoutFile);
+                fs::remove_all(project_ / "kotlin/src/main/java");
                 bench_.settings().set("lsp.kotlin-lsp.path", "");
                 bench_.editors().closeAll();
                 for (const char* f : {"settings.gradle.kts", "build.gradle.kts"})

@@ -105,6 +105,13 @@ public:
     LspClient* clientFor(const EditorTab& tab);
     /** The id of the server for [tab]'s language ("clangd"), or empty */
     std::string serverIdFor(const EditorTab& tab);
+    /**
+     * Starts [languageId]'s server if it isn't running, without a file of it open (to run a Kotlin program); false if
+     * there's no project or no server for it, or it's turned off
+     */
+    bool ensureFor(const std::string& languageId);
+    /** Files changed on disk (created, changed, deleted): each ready server hears of those it watches */
+    void filesChanged(const std::vector<std::pair<std::filesystem::path, LspClient::FileChange>>& changes);
     /** The server's client by id if it's ready, or null: for requests that aren't about one open tab */
     LspClient* clientById(const std::string& id);
     /** The tab's document URI as its server knows it */

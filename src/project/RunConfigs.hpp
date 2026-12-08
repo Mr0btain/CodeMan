@@ -36,8 +36,15 @@ struct RunConfiguration {
      */
     std::string mainClass;
     std::string javaProject;
+    /**
+     * A JVM program's language: "kotlin" for a Kotlin main class (found by CodeMan, run through kotlin-lsp), empty for
+     * a Java one (found by JDT LS)
+     */
+    std::string language;
 
+    /** A JVM program (Java or Kotlin), not a CMake target */
     bool java() const { return !mainClass.empty(); }
+    bool kotlin() const { return language == "kotlin"; }
 
     bool operator==(const RunConfiguration&) const = default;
     nlohmann::json toJson() const;
@@ -56,7 +63,7 @@ std::vector<std::pair<std::string, std::string>> parseEnvironment(std::string_vi
  */
 void syncRunConfigurations(std::vector<RunConfiguration>& configs, const CMakeModel& model);
 
-/** A class with a main method, as JDT LS (java-debug) lists them */
+/** A class with a main method, as JDT LS (java-debug) lists them, or as found in a Kotlin file */
 struct JavaMainClass {
     std::string mainClass;
     std::string projectName;
@@ -65,9 +72,11 @@ struct JavaMainClass {
 
 /**
  * Brings [configs] up to date with the Java main classes: a generated configuration for each that has none (named
- * by its simple name, "App"), and generated ones whose class is gone dropped. The user's own are kept
+ * by its simple name, "App"), and generated ones whose class is gone dropped. The user's own are kept. Only
+ * configurations of [language] ("" for Java, "kotlin") are touched, and new ones are of it
  */
-void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains);
+void syncJavaConfigurations(std::vector<RunConfiguration>& configs, const std::vector<JavaMainClass>& mains,
+                            const std::string& language = {});
 
 /** The folder [config] runs in: its working folder, or [executable]'s */
 std::filesystem::path runWorkingDir(const RunConfiguration& config, const std::filesystem::path& projectRoot,

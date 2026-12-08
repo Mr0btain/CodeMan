@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -113,6 +114,20 @@ public:
     /** Changes in order, each against the text the ones before it left; when syncKind() is 2 */
     void didChange(const std::string& uri, const std::vector<LspTextChange>& changes);
     void didSave(const std::string& uri, const std::string& text);
+
+    /** A file's change on disk, for workspace/didChangeWatchedFiles: LSP's FileChangeType */
+    enum class FileChange { Created = 1, Changed = 2, Deleted = 3 };
+    /**
+     * Tells the server of files changed on disk, those it asked to watch (client/registerCapability for
+     * workspace/didChangeWatchedFiles, by glob pattern and kind); nothing if it watches none of them. Returns how many
+     * were sent
+     */
+    std::size_t filesChanged(const std::vector<std::pair<std::string, FileChange>>& changes);
+    /**
+     * An LSP glob ("**\/*.{kt,kts}"): * and ? within a path segment, ** across segments, {a,b} alternatives, [a-z]
+     * and [!a] classes. [path] is relative to the pattern's base, with forward slashes
+     */
+    static bool globMatch(std::string_view pattern, std::string_view path);
     void didClose(const std::string& uri);
 
     /**
@@ -163,6 +178,13 @@ private:
     std::thread reader_;
     std::mutex writeMutex_;
     mutable std::mutex handlersMutex_;
+    /** The server's file watchers, by registration id: a base folder (empty: anywhere), a glob, and kinds (1|2|4) */
+    struct Watcher {
+        std::string base;
+        std::string glob;
+        int kinds = 7;
+    };
+    std::map<std::string, std::vector<Watcher>> watchers_; // under handlersMutex_
     int nextId_ = 1;
     struct Pending {
         ResultHandler result;

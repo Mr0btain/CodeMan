@@ -28,6 +28,23 @@ std::string javaPackageOf(std::string_view text);
 std::vector<std::string> javaSourceFolders(const std::filesystem::path& root, const std::vector<std::string>& files,
                                            std::size_t limit = 5000);
 
+/**
+ * The class a Kotlin file's top-level main function compiles into ("demo.MainKt" for demo/Main.kt; its
+ * @file:JvmName if it gives one), or empty when [text] has none. A main takes no parameters or an Array<String>
+ * (vararg too); one inside a class or object isn't top-level, so isn't found
+ */
+std::string kotlinMainClass(std::string_view text, const std::filesystem::path& file);
+
+/** [files] (relative, forward slashes) have Kotlin sources: a .kt file outside build output (not .kts) */
+bool hasKotlinSources(const std::vector<std::string>& files);
+
+/**
+ * A Gradle init script that puts the Kotlin compiler's class folders (build/classes/kotlin/<set>) on the Eclipse
+ * classpath of each project with the Kotlin JVM plugin, so that JDT LS, which imports Gradle builds through that
+ * model and can't read Kotlin, resolves Java code's uses of Kotlin classes once they're compiled
+ */
+std::string_view gradleKotlinClassesScript();
+
 enum class JavaBuildKind { None, Gradle, Maven };
 
 struct JavaModule {

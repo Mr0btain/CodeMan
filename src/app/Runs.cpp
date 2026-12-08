@@ -3,6 +3,9 @@
 #include "Builds.hpp"
 #include "CMakeProjects.hpp"
 #include "ProcessRunner.hpp"
+#include "dap/DapClient.hpp"
+
+#include <tmui/App.hpp>
 
 #include <algorithm>
 #include <cstdio>
@@ -28,7 +31,7 @@ Runs::Runs(tmui::App& app, CMakeProjects& cmake, Builds& builds)
     runner_->onExit = [this](int code) { finish(code); };
 }
 
-Runs::~Runs() = default;
+Runs::~Runs() { endSession(); }
 
 void Runs::changed()
 {
@@ -94,6 +97,7 @@ bool Runs::run(const std::string& name)
         return false;
     }
     runner_->stop();
+    endSession();
     current_ = config->name;
     output_.clear();
     partial_.clear();
@@ -123,7 +127,7 @@ bool Runs::run(const std::string& name)
 
 void Runs::buildFinished(bool ok)
 {
-    if (state_ != State::Building || preparingJava_)
+    if (state_ != State::Building || preparingJava_ || dap_)
         return;
     if (!ok) {
         line("The build failed, so " + current_ + " didn't run. Its errors are in the Build window.", false);
@@ -176,6 +180,8 @@ void Runs::startCommand(const std::vector<std::string>& command, const fs::path&
 
 void Runs::launchJava(const RunConfiguration& config)
 {
+    if (throughKotlin && throughKotlin(config))
+        return launchKotlin(config);
     if (!prepareJava) {
         line("Java programs run through JDT LS, which isn't set up.", false);
         ++runs_;
@@ -211,10 +217,163 @@ void Runs::launchJava(const RunConfiguration& config)
     });
 }
 
-void Runs::setJavaMains(const std::vector<JavaMainClass>& mains)
+void Runs::launchKotlin(const RunConfiguration& config)
+{
+    if (!prepareKotlin) {
+        line("Kotlin programs run through kotlin-lsp, which isn't set up.", false);
+        ++runs_;
+        state_ = State::Failed;
+        changed();
+        return;
+    }
+    line("Building and running " + config.mainClass + " through kotlin-lsp…", false);
+    state_ = State::Building;
+    preparingJava_ = true;
+    changed();
+    const int generation = ++javaGeneration_;
+    prepareKotlin(config, false, [this, generation](int port, nlohmann::json launch, std::string why) {
+        if (generation != javaGeneration_ || state_ != State::Building)
+            return;
+        preparingJava_ = false;
+        if (!why.empty()) {
+            line(why, false);
+            ++runs_;
+            state_ = State::Failed;
+            changed();
+            return;
+        }
+        startSession(port, std::move(launch));
+    });
+}
+
+void Runs::startSession(int port, nlohmann::json launch)
+{
+    fs::path dir = launch.value("cwd", cmake_.root().string());
+    parser_ = std::make_unique<BuildOutputParser>(dir);
+    started_ = std::chrono::steady_clock::now();
+    exitSeen_ = -1;
+    const int generation = javaGeneration_;
+    const std::weak_ptr<char> alive = alive_;
+    DapClient::Options options;
+    options.port = port;
+    options.onEvent = [this, alive, generation](const std::string& name, const nlohmann::json& body) {
+        app_.post([this, alive, generation, name, body] {
+            if (!alive.expired() && generation == javaGeneration_ && dap_)
+                sessionEvent(name, body);
+        });
+    };
+    options.onExit = [this, alive, generation](bool expected) {
+        app_.post([this, alive, generation, expected] {
+            if (alive.expired() || generation != javaGeneration_ || expected || !dap_)
+                return;
+            // The adapter's connection closed without a word: what it said last stands
+            sessionEvent("terminated", {{"final", true}});
+        });
+    };
+    dap_ = DapClient::start(std::move(options));
+    if (!dap_) {
+        line("Couldn't connect to kotlin-lsp's debugger on port " + std::to_string(port) + ".", false);
+        ++runs_;
+        state_ = State::Failed;
+        changed();
+        return;
+    }
+    auto failed = [this, alive, generation](const std::string& why) {
+        app_.post([this, alive, generation, why] {
+            if (alive.expired() || generation != javaGeneration_ || !dap_)
+                return;
+            line("kotlin-lsp couldn't run it: " + why, false);
+            endSession();
+            ++runs_;
+            state_ = State::Failed;
+            changed();
+        });
+    };
+    const std::string adapter = launch.value("type", std::string("intellij_jvm"));
+    // Replies come on the session's reader thread: the launch is sent from the UI thread
+    dap_->request("initialize", DapClient::initializeArguments(adapter),
+                  [this, alive, generation, launch, failed](const nlohmann::json&) {
+                      app_.post([this, alive, generation, launch, failed] {
+                          if (!alive.expired() && generation == javaGeneration_ && dap_)
+                              dap_->request("launch", launch, {}, failed);
+                      });
+                  },
+                  failed);
+}
+
+void Runs::sessionEvent(const std::string& name, const nlohmann::json& body)
+{
+    if (name == "initialized") {
+        // No breakpoints: it isn't debugging
+        dap_->request("configurationDone", nlohmann::json::object());
+    } else if (name == "output") {
+        const std::string category = body.value("category", std::string("console"));
+        if (category == "telemetry")
+            return;
+        partial_ += body.value("output", std::string());
+        std::size_t newline;
+        while ((newline = partial_.find('\n')) != std::string::npos) {
+            std::string text = partial_.substr(0, newline);
+            partial_.erase(0, newline + 1);
+            if (!text.empty() && text.back() == '\r')
+                text.pop_back();
+            // The build's done and the program's starting: kotlin-lsp says "[Run] <module>.main"
+            if (state_ == State::Building && text.starts_with("[Run] ")) {
+                state_ = State::Running;
+                changed();
+            }
+            // Its own words for what Runs says itself
+            if (text.starts_with("Process finished with exit code "))
+                continue;
+            line(text);
+        }
+    } else if (name == "exited") {
+        exitSeen_ = body.value("exitCode", 0);
+    } else if (name == "terminated" && exitSeen_ < 0 && !body.value("final", false)) {
+        // kotlin-lsp may say terminated before exited: the reply to a disconnect comes after anything it sent first
+        const int generation = javaGeneration_;
+        const std::weak_ptr<char> alive = alive_;
+        auto done = [this, alive, generation](auto&&...) {
+            app_.post([this, alive, generation] {
+                if (!alive.expired() && generation == javaGeneration_ && dap_)
+                    sessionEvent("terminated", {{"final", true}});
+            });
+        };
+        dap_->request("disconnect", {{"terminateDebuggee", true}}, done, done);
+    } else if (name == "terminated") {
+        const int code = exitSeen_;
+        endSession();
+        if (code >= 0) {
+            finish(code);
+        } else {
+            // Ended before the program did: the build failed, or the program couldn't start
+            if (!partial_.empty()) {
+                std::string rest;
+                rest.swap(partial_);
+                line(rest);
+            }
+            line("It didn't run: kotlin-lsp's build or launch failed (its output is above).", false);
+            ++runs_;
+            state_ = State::Failed;
+            changed();
+        }
+    }
+}
+
+void Runs::endSession()
+{
+    if (!dap_)
+        return;
+    std::unique_ptr<DapClient> dap = std::move(dap_);
+    // Ends the program as well as the session; the connection closes after
+    dap->request("disconnect", {{"terminateDebuggee", true}});
+    dap->stop();
+}
+
+void Runs::setJavaMains(const std::vector<JavaMainClass>& mains, const std::string& language)
 {
     const std::vector<RunConfiguration> before = configs_;
-    syncJavaConfigurations(configs_, mains);
+    syncJavaConfigurations(configs_, mains, language);
     if (configs_ == before)
         return;
     if (selected_.empty() && !configs_.empty())
@@ -258,7 +417,7 @@ void Runs::line(const std::string& text, bool parse)
     output_ += text;
     output_ += '\n';
     int index = -1;
-    if (parse && parser_ && state_ == State::Running)
+    if (parse && parser_ && (state_ == State::Running || (dap_ && state_ == State::Building)))
         if (std::optional<BuildProblem> problem = parser_->line(text); (problem && !problem->file.empty()) ||
                                                                        (problem = parseFileReference(text, parser_->folder()))) {
             std::error_code ec;
@@ -291,7 +450,7 @@ void Runs::finish(int exitCode)
 
 bool Runs::input(const std::string& text)
 {
-    if (state_ != State::Running)
+    if (!acceptsInput())
         return false;
     output_ += text + "\n";
     if (onLine)
@@ -301,7 +460,12 @@ bool Runs::input(const std::string& text)
 
 void Runs::stop()
 {
-    if (state_ == State::Building && preparingJava_) {
+    if (dap_) {
+        ++javaGeneration_;
+        endSession();
+        line("", false);
+        line("Stopped.", false);
+    } else if (state_ == State::Building && preparingJava_) {
         ++javaGeneration_;
         preparingJava_ = false;
         line("Stopped.", false);
@@ -323,6 +487,7 @@ void Runs::stop()
 void Runs::reset()
 {
     runner_->stop();
+    endSession();
     ++javaGeneration_;
     preparingJava_ = false;
     state_ = State::Idle;

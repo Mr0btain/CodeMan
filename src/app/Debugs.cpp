@@ -7,6 +7,7 @@
 #include "core/Settings.hpp"
 #include "ext/Packs.hpp"
 #include "ext/ServerInstall.hpp"
+#include "lsp/LspClient.hpp"
 
 #include <tmui/App.hpp>
 
@@ -23,6 +24,16 @@ std::string text(const Json& json, const char* key)
 {
     const auto it = json.find(key);
     return it != json.end() && it->is_string() ? it->get<std::string>() : std::string();
+}
+
+/** A frame's source path: a path, or a file: URI (kotlin-lsp's, though paths were asked for); empty for none */
+fs::path framePath(const std::string& path)
+{
+    if (path.empty())
+        return {};
+    if (path.starts_with("file:"))
+        return fs::path(LspClient::uriPath(path)).lexically_normal();
+    return fs::path(path).lexically_normal();
 }
 
 int number(const Json& json, const char* key, int fallback = 0)
@@ -266,11 +277,13 @@ void Debugs::buildFinished(bool ok)
     launch();
 }
 
-bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRoot, int port, Json launch)
+bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRoot, int port, Json launch,
+                       const std::string& adapterId, const std::string& adapterName)
 {
     if (busy())
         stop();
-    adapter_ = DebugAdapter{DebugAdapter::Kind::Java, "java", {}, port};
+    adapter_ = DebugAdapter{DebugAdapter::Kind::Java, adapterId, {}, port};
+    adapterName_ = adapterName;
     config_ = config;
     current_ = config.name;
     root_ = projectRoot;
@@ -292,10 +305,10 @@ bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRo
                                  changed();
                              }
                          }),
-                         orElse([this](const std::string& why) { ended("java-debug couldn't start the program: " + why); }));
+                         orElse([this](const std::string& why) { ended(adapterName_ + " couldn't start the program: " + why); }));
     });
     if (!started) {
-        line("Couldn't connect to java-debug on port " + std::to_string(port), "error");
+        line("Couldn't connect to " + adapterName + " on port " + std::to_string(port), "error");
         ++sessions_;
         state_ = State::Failed;
         changed();
@@ -326,7 +339,7 @@ bool Debugs::startAdapter(const fs::path& dir, std::function<void()> next)
     std::string shown = "$";
     for (const std::string& arg : adapter_.command)
         shown += " " + arg;
-    line(adapter_.port ? "java-debug, on port " + std::to_string(adapter_.port) : shown, "note");
+    line(adapter_.port ? adapterName_ + ", on port " + std::to_string(adapter_.port) : shown, "note");
     // The handlers run on the reader thread: they post, and drop what an earlier session sends
     DapClient::Options options;
     options.command = adapter_.command;
@@ -740,9 +753,11 @@ void Debugs::readFrames()
                              Frame frame;
                              frame.id = number(f, "id");
                              frame.name = text(f, "name");
+                             // kotlin-lsp's: "at demo.MainKt.main(Main.kt:5)"
+                             if (frame.name.starts_with("at "))
+                                 frame.name.erase(0, 3);
                              const Json source = f.value("source", Json::object());
-                             if (!text(source, "path").empty())
-                                 frame.file = fs::path(text(source, "path")).lexically_normal();
+                             frame.file = framePath(text(source, "path"));
                              frame.line = number(f, "line");
                              frame.column = number(f, "column");
                              frames_.push_back(std::move(frame));

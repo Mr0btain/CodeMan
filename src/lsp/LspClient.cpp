@@ -134,6 +134,7 @@ std::unique_ptr<LspClient> LspClient::start(const Options& options)
                {"applyEdit", true},
                {"workspaceEdit", {{"documentChanges", true}}},
                {"executeCommand", Json::object()},
+               {"didChangeWatchedFiles", {{"dynamicRegistration", true}, {"relativePatternSupport", true}}},
                {"diagnostics", {{"refreshSupport", true}}}}},
          }},
     };
@@ -479,9 +480,192 @@ void LspClient::answer(const Json& id, const std::string& method, const Json& pa
             return;
         }
         result = {{"applied", false}, {"failureReason", "nothing in CodeMan applies edits"}};
+    } else if (method == "client/registerCapability" || method == "client/unregisterCapability") {
+        // File watchers: kept to filter what filesChanged sends. Other registrations are taken and ignored
+        const bool add = method == "client/registerCapability";
+        // LSP's own spelling for the unregister list
+        const Json list = params.value(add ? "registrations" : "unregisterations", Json::array());
+        std::lock_guard lock(handlersMutex_);
+        for (const Json& r : list) {
+            if (!r.is_object() || r.value("method", "") != "workspace/didChangeWatchedFiles")
+                continue;
+            const std::string regId = r.value("id", "");
+            if (!add) {
+                watchers_.erase(regId);
+                continue;
+            }
+            std::vector<Watcher>& watchers = watchers_[regId];
+            const Json options = r.value("registerOptions", Json::object());
+            for (const Json& w : options.value("watchers", Json::array())) {
+                if (!w.is_object() || !w.contains("globPattern"))
+                    continue;
+                Watcher watcher;
+                watcher.kinds = w.value("kind", 7);
+                const Json& glob = w["globPattern"];
+                if (glob.is_string()) {
+                    watcher.glob = glob.get<std::string>();
+                } else if (glob.is_object()) {
+                    // A RelativePattern: a base (a folder's URI, or a WorkspaceFolder) and a pattern under it
+                    watcher.glob = glob.value("pattern", "");
+                    const Json base = glob.value("baseUri", Json());
+                    const std::string baseUri = base.is_string() ? base.get<std::string>() : base.is_object() ? base.value("uri", "") : "";
+                    watcher.base = uriPath(baseUri);
+                }
+                if (!watcher.glob.empty())
+                    watchers.push_back(std::move(watcher));
+            }
+        }
     }
     // window/workDoneProgress/create, client/registerCapability and the rest: null says OK
     send({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
+}
+
+namespace {
+
+/** [pattern] with its first {a,b} group expanded, recursively: every pattern it stands for */
+void expandBraces(const std::string& pattern, std::vector<std::string>& out)
+{
+    const std::size_t open = pattern.find('{');
+    if (open == std::string::npos) {
+        out.push_back(pattern);
+        return;
+    }
+    int depth = 0;
+    std::size_t close = std::string::npos;
+    std::vector<std::size_t> commas;
+    for (std::size_t i = open; i < pattern.size(); ++i) {
+        if (pattern[i] == '{')
+            ++depth;
+        else if (pattern[i] == '}' && --depth == 0) {
+            close = i;
+            break;
+        } else if (pattern[i] == ',' && depth == 1)
+            commas.push_back(i);
+    }
+    if (close == std::string::npos) {
+        out.push_back(pattern); // unbalanced: literal
+        return;
+    }
+    std::size_t start = open + 1;
+    commas.push_back(close);
+    for (std::size_t comma : commas) {
+        expandBraces(pattern.substr(0, open) + pattern.substr(start, comma - start) + pattern.substr(close + 1), out);
+        start = comma + 1;
+    }
+}
+
+bool matchGlob(std::string_view p, std::string_view s)
+{
+    while (!p.empty()) {
+        if (p.starts_with("**")) {
+            p.remove_prefix(2);
+            const bool slash = p.starts_with("/");
+            if (slash)
+                p.remove_prefix(1);
+            if (p.empty())
+                return true;
+            // "**/": nothing, or any number of whole segments. A "**" not followed by "/" matches anything at all
+            for (std::size_t i = 0; i <= s.size(); ++i)
+                if ((i == 0 || !slash || s[i - 1] == '/') && matchGlob(p, s.substr(i)))
+                    return true;
+            return false;
+        }
+        const char c = p.front();
+        if (c == '*') {
+            p.remove_prefix(1);
+            for (std::size_t i = 0;; ++i) {
+                if (matchGlob(p, s.substr(i)))
+                    return true;
+                if (i >= s.size() || s[i] == '/')
+                    return false;
+            }
+        }
+        if (s.empty())
+            return false;
+        if (c == '?') {
+            if (s.front() == '/')
+                return false;
+        } else if (c == '[') {
+            const std::size_t end = p.find(']', 1);
+            if (end == std::string_view::npos) {
+                if (s.front() != '[')
+                    return false;
+            } else {
+                std::string_view set = p.substr(1, end - 1);
+                const bool negate = !set.empty() && (set.front() == '!' || set.front() == '^');
+                if (negate)
+                    set.remove_prefix(1);
+                bool in = false;
+                for (std::size_t i = 0; i < set.size(); ++i) {
+                    if (i + 2 < set.size() && set[i + 1] == '-') {
+                        in = in || (set[i] <= s.front() && s.front() <= set[i + 2]);
+                        i += 2;
+                    } else {
+                        in = in || set[i] == s.front();
+                    }
+                }
+                if (in == negate || s.front() == '/')
+                    return false;
+                p.remove_prefix(end);
+            }
+        } else if (c != s.front()) {
+            return false;
+        }
+        p.remove_prefix(1);
+        s.remove_prefix(1);
+    }
+    return s.empty();
+}
+
+} // namespace
+
+bool LspClient::globMatch(std::string_view pattern, std::string_view path)
+{
+    std::vector<std::string> patterns;
+    expandBraces(std::string(pattern), patterns);
+    for (const std::string& p : patterns)
+        if (matchGlob(p, path))
+            return true;
+    return false;
+}
+
+std::size_t LspClient::filesChanged(const std::vector<std::pair<std::string, FileChange>>& changes)
+{
+    Json list = Json::array();
+    {
+        std::lock_guard lock(handlersMutex_);
+        if (watchers_.empty())
+            return 0;
+        const std::string root = fs::path(options_.rootPath).generic_string();
+        for (const auto& [path, change] : changes) {
+            const std::string file = fs::path(path).generic_string();
+            const int kind = change == FileChange::Created ? 1 : change == FileChange::Changed ? 2 : 4;
+            bool watched = false;
+            for (const auto& [regId, watchers] : watchers_) {
+                for (const Watcher& w : watchers) {
+                    if (!(w.kinds & kind))
+                        continue;
+                    // A relative pattern is under its base; a plain one is matched against the path under the root,
+                    // and the whole path (an absolute glob)
+                    const std::string base = w.base.empty() ? root : fs::path(w.base).generic_string();
+                    std::string_view relative;
+                    if (!base.empty() && file.size() > base.size() && file.starts_with(base) && file[base.size()] == '/')
+                        relative = std::string_view(file).substr(base.size() + 1);
+                    if ((!relative.empty() && globMatch(w.glob, relative)) || (w.base.empty() && globMatch(w.glob, file))) {
+                        watched = true;
+                        break;
+                    }
+                }
+                if (watched)
+                    break;
+            }
+            if (watched)
+                list.push_back({{"uri", fileUri(path)}, {"type", int(change)}});
+        }
+    }
+    if (!list.empty())
+        notify("workspace/didChangeWatchedFiles", {{"changes", list}});
+    return list.size();
 }
 
 void LspClient::dispatch(const Json& message)

@@ -1,7 +1,7 @@
 {
     "id": "java",
     "name": "Java",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Java: highlighting, folding, indentation and structure through tree-sitter, and Eclipse JDT LS for diagnostics, completion and navigation.",
     "languages": [
         {
@@ -111,7 +111,9 @@
                             "enabled": true,
                             "wrapper": {
                                 "enabled": true
-                            }
+                            },
+                            "arguments": "{gradleArguments}",
+                            "home": "{gradleHome}"
                         },
                         "maven": {
                             "enabled": true

@@ -122,10 +122,12 @@ public:
     /** A build finished: starts the session that waited for it */
     void buildFinished(bool ok);
     /**
-     * Debugs a Java configuration through java-debug, listening on [port] in JDT LS, with [launch] as the launch
-     * request's arguments (the main class, its classpath, java): the workbench gets those from JDT LS
+     * Debugs a JVM configuration through an adapter listening on [port]: java-debug in JDT LS, or kotlin-lsp's
+     * ([adapterId] "intellij_jvm", [adapterName] "kotlin-lsp"), with [launch] as the launch request's arguments (the
+     * main class, its classpath, java): the workbench gets those from the server
      */
-    bool debugJava(const RunConfiguration& config, const std::filesystem::path& projectRoot, int port, nlohmann::json launch);
+    bool debugJava(const RunConfiguration& config, const std::filesystem::path& projectRoot, int port, nlohmann::json launch,
+                   const std::string& adapterId = "java", const std::string& adapterName = "java-debug");
 
     void resume();
     void pause();
@@ -255,6 +257,8 @@ private:
     Breakpoints& breakpoints_;
     State state_ = State::Idle;
     std::string current_;
+    /** What the adapter is called in the console ("java-debug", "kotlin-lsp") when it's one listening on a port */
+    std::string adapterName_ = "java-debug";
     std::filesystem::path root_;
     DebugToolchain toolchain_ = DebugToolchain::Gcc;
     /** No adapter: tells onMissing (or onMessage) why, and what to do */

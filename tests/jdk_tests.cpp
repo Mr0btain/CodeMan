@@ -143,6 +143,33 @@ TEST_CASE("a Java file's package, and the project's source folders")
     CHECK(isJavaBuildProject(root));
 }
 
+TEST_CASE("a Kotlin file's main class")
+{
+    const fs::path main = "src/main/kotlin/demo/Main.kt";
+    CHECK(kotlinMainClass("package demo\n\nfun main() {\n}\n", main) == "demo.MainKt");
+    CHECK(kotlinMainClass("package demo;\nfun main(args: Array<String>) = println(args)\n", main) == "demo.MainKt");
+    CHECK(kotlinMainClass("fun main(vararg args: String) {}\n", "tools/app-cli.kt") == "App_cliKt");
+    CHECK(kotlinMainClass("suspend fun main() {}\n", "x.kt") == "XKt");
+    CHECK(kotlinMainClass("public fun main(args : Array<out String>) {}\n", "x.kt") == "XKt");
+    // @file:JvmName names the class
+    CHECK(kotlinMainClass("@file:JvmName(\"Launcher\")\npackage a.b\n\nfun main() {}\n", main) == "a.b.Launcher");
+    // Not a main: inside a class or object (indented), other parameters, commented out, another name
+    CHECK(kotlinMainClass("package demo\nobject App {\n    fun main() {}\n}\n", main) == "");
+    CHECK(kotlinMainClass("fun main(x: Int) {}\n", main) == "");
+    CHECK(kotlinMainClass("/*\nfun main() {}\n*/\n", main) == "");
+    CHECK(kotlinMainClass("fun mainly() {}\nfun main2() {}\n", main) == "");
+    CHECK(kotlinMainClass("", main) == "");
+
+    CHECK(hasKotlinSources({"src/main/kotlin/demo/Main.kt", "build.gradle.kts"}));
+    CHECK_FALSE(hasKotlinSources({"build.gradle.kts", "settings.gradle.kts", "src/main/java/A.java"}));
+    CHECK_FALSE(hasKotlinSources({"build/generated/X.kt", "app/build/tmp/Y.kt"}));
+
+    // The init script for JDT LS: Kotlin's class folders, for projects with the Kotlin JVM plugin
+    const std::string_view script = gradleKotlinClassesScript();
+    CHECK(script.find("org.jetbrains.kotlin.jvm") != std::string_view::npos);
+    CHECK(script.find("classes/kotlin/") != std::string_view::npos);
+}
+
 TEST_CASE("Gradle and Maven builds, read from their files")
 {
     const fs::path root = "/work/app";

@@ -171,6 +171,16 @@ public:
     void runJavaTests(const std::vector<std::string>& names);
     /** Asks JDT LS (java-debug) for the project's main classes again, for run configurations */
     void refreshJavaMains();
+    /** Finds the Kotlin files' main functions again (from the symbol index), for run configurations */
+    void refreshKotlinMains();
+    /** The project has Kotlin sources: JVM programs run and debug through kotlin-lsp */
+    bool hasKotlin() const { return hasKotlin_; }
+    /**
+     * Runs a command in kotlin-lsp (workspace/executeCommand), starting it first if it isn't running; [done] on the UI
+     * thread with its result, or why it failed
+     */
+    void kotlinCommand(const std::string& command, nlohmann::json arguments,
+                       std::function<void(const nlohmann::json& result, const std::string& why)> done);
     /**
      * Runs a java-debug command in JDT LS (workspace/executeCommand); [done] on the UI thread with its result, or why
      * it failed
@@ -444,6 +454,23 @@ private:
         std::vector<std::string> classPaths, modulePaths;
     };
     void prepareJavaLaunch(const RunConfiguration& config, std::function<void(JavaLaunch, std::string why)> done);
+    /** [config] runs through kotlin-lsp: it's Kotlin, or Java in a project with Kotlin (which JDT LS can't compile) */
+    bool throughKotlin(const RunConfiguration& config) const { return config.kotlin() || (config.java() && hasKotlin_); }
+    /** kotlin-lsp's debugger's port and the launch arguments for [config] ([debug] false: noDebug) */
+    void prepareKotlinLaunch(const RunConfiguration& config, bool debug, std::function<void(int port, nlohmann::json launch, std::string why)> done);
+    /**
+     * The init script JDT LS's Gradle import is given (see gradleKotlinClassesScript), in CodeMan's data folder and
+     * rewritten unless it's exactly CodeMan's; empty if it can't be (written, or a path without spaces)
+     */
+    std::filesystem::path kotlinClassesScript();
+    bool hasKotlin_ = false;
+    /** Commands waiting for kotlin-lsp to be ready: to send them, or to say why they can't be */
+    struct KotlinWaiting {
+        std::function<void()> retry;
+        std::function<void(const std::string&)> fail;
+    };
+    std::vector<KotlinWaiting> kotlinWaiting_;
+    void kotlinStatusChanged();
     void startJavaDebug(const RunConfiguration& config);
     /** A Gradle or Maven test run waits to be read: the reports written since it started */
     bool javaTestsPending_ = false;

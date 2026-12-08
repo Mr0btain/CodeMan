@@ -11,6 +11,8 @@
 #include <thread>
 #include <vector>
 
+namespace fs = std::filesystem;
+
 namespace {
 
 /** Waits for [done] for up to 10 s */
@@ -248,6 +250,60 @@ TEST_CASE("a server's workspace/applyEdit is answered when the app has applied i
     later.join();
     CHECK(reply.value("applied", false) == true);
     CHECK(seen.contains("changes"));
+}
+
+TEST_CASE("LSP globs")
+{
+    using cm::LspClient;
+    CHECK(LspClient::globMatch("**/*.kt", "src/main/kotlin/A.kt"));
+    CHECK(LspClient::globMatch("**/*.kt", "A.kt"));
+    CHECK_FALSE(LspClient::globMatch("**/*.kt", "A.kts"));
+    CHECK(LspClient::globMatch("**/*.{kt,kts}", "build.gradle.kts"));
+    CHECK(LspClient::globMatch("*.java", "A.java"));
+    CHECK_FALSE(LspClient::globMatch("*.java", "src/A.java")); // * stays in its segment
+    CHECK(LspClient::globMatch("src/**/test/*.java", "src/test/X.java"));
+    CHECK(LspClient::globMatch("src/**/test/*.java", "src/a/b/test/X.java"));
+    CHECK_FALSE(LspClient::globMatch("src/**/test/*.java", "src/a/btest/X.java"));
+    CHECK(LspClient::globMatch("**/build.gradle", "/home/x/app/build.gradle"));
+    CHECK(LspClient::globMatch("**", "anything/at/all"));
+    CHECK(LspClient::globMatch("file?.[a-c]", "file1.b"));
+    CHECK_FALSE(LspClient::globMatch("file?.[!a-c]", "file1.b"));
+    CHECK(LspClient::globMatch("**/{pom.xml,*.gradle{,.kts}}", "m/build.gradle.kts"));
+}
+
+TEST_CASE("files changed on disk reach a server that watches them")
+{
+    FakeServer server;
+    using Change = cm::LspClient::FileChange;
+    const std::string kt = fs::absolute("src/A.kt").string(), pom = fs::absolute("pom.xml").string();
+    // Watching nothing yet: nothing's sent
+    CHECK(server.client->filesChanged({{kt, Change::Created}}) == 0);
+    std::mutex mutex;
+    std::condition_variable done;
+    bool registered = false;
+    server.client->request("codeman/watch", nlohmann::json::object(), [&](const nlohmann::json&) {
+        std::lock_guard lock(mutex);
+        registered = true;
+        done.notify_all();
+    });
+    REQUIRE(waitFor(mutex, done, [&] { return registered; }));
+    // Kotlin files every way; pom.xml only when made; other files not at all
+    CHECK(server.client->filesChanged({{kt, Change::Created}, {fs::absolute("B.java").string(), Change::Created},
+                                       {pom, Change::Changed}, {pom, Change::Created}, {kt, Change::Deleted}}) == 3);
+    nlohmann::json seen;
+    bool answered = false;
+    server.client->request("codeman/watched", nlohmann::json::object(), [&](const nlohmann::json& result) {
+        std::lock_guard lock(mutex);
+        seen = result;
+        answered = true;
+        done.notify_all();
+    });
+    REQUIRE(waitFor(mutex, done, [&] { return answered; }));
+    REQUIRE(seen.size() == 3);
+    CHECK(seen[0]["uri"] == cm::LspClient::fileUri(kt));
+    CHECK(seen[0]["type"] == 1);
+    CHECK(seen[1]["uri"] == cm::LspClient::fileUri(pom));
+    CHECK(seen[2]["type"] == 3);
 }
 
 TEST_CASE("pull diagnostics, for a server that doesn't publish them")

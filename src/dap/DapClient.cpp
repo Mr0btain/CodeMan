@@ -4,6 +4,8 @@
 #include "core/Socket.hpp"
 
 #include <cstdio>
+#include <cstdlib>
+#include <mutex>
 
 namespace cm {
 
@@ -50,9 +52,28 @@ DapClient::Json DapClient::initializeArguments(const std::string& adapterId)
             {"supportsInvalidatedEvent", true}};
 }
 
+namespace {
+
+/** CODEMAN_DAP_LOG=<file>: every message, both ways, appended there (for working out what an adapter does) */
+void logMessage(const char* direction, const std::string& body)
+{
+    static const char* path = std::getenv("CODEMAN_DAP_LOG");
+    if (!path || !*path)
+        return;
+    static std::mutex mutex;
+    std::lock_guard lock(mutex);
+    if (FILE* f = std::fopen(path, "ab")) {
+        std::fprintf(f, "%s %s\n", direction, body.c_str());
+        std::fclose(f);
+    }
+}
+
+} // namespace
+
 void DapClient::send(Json message)
 {
     const std::string body = message.dump(-1, ' ', false, Json::error_handler_t::replace);
+    logMessage(">>", body);
     const std::string frame = "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
     std::lock_guard lock(writeMutex_);
     if (socket_)
@@ -152,6 +173,7 @@ void DapClient::readLoop()
 
 void DapClient::dispatch(const Json& message)
 {
+    logMessage("<<", message.dump(-1, ' ', false, Json::error_handler_t::replace));
     const std::string type = message.value("type", std::string());
     if (type == "response") {
         Pending pending;

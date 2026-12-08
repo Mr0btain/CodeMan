@@ -161,9 +161,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         vcsChanged();
         if (EditorTab* tab = editors_->find(path))
             servers_->saved(*tab);
+        // As a file watcher would see it: a build file saved reaches JDT LS too, which doesn't open it
+        servers_->filesChanged({{path, LspClient::FileChange::Changed}});
         // A main method added or taken away
         if (path.extension() == ".java")
             refreshJavaMains();
+        else if (path.extension() == ".kt")
+            buildSymbols(); // then refreshKotlinMains
         // Saving a settings file applies it
         if (path == settings_.userFile() || (hasProject() && path == root_ / ".codeman" / "settings.json"))
             settings_.reload();
@@ -183,6 +187,18 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         return jdk ? jdk->home.string() : std::string();
     };
     // JDT LS compiles each project against the JDK its build asks for, by these names
+    // JDT LS's Gradle import: the Kotlin compiler's classes on its classpath, for Java code that uses them
+    servers_->values["gradleArguments"] = [this] {
+        const fs::path script = kotlinClassesScript();
+        return script.empty() ? nlohmann::json() : nlohmann::json("--init-script " + script.string());
+    };
+    // A build without a wrapper imports with the Gradle the user chose (gradle.path: its bin/gradle); else JDT LS's own
+    servers_->values["gradleHome"] = [this] {
+        const fs::path program = settings_.getFromUser("gradle.path", std::string());
+        if (program.empty() || program.parent_path().filename() != "bin")
+            return nlohmann::json();
+        return nlohmann::json(program.parent_path().parent_path().string());
+    };
     servers_->values["javaSourcePaths"] = [this] { return nlohmann::json(javaSourceFolders(root_, index_.files())); };
     servers_->values["javaRuntimes"] = [this] {
         nlohmann::json runtimes = nlohmann::json::array();
@@ -216,6 +232,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             refreshJavaMains();
         jdtlsReady_ = ready;
         jdtlsBusy_ = busy;
+        kotlinStatusChanged();
     };
     editors_->onTabOpened = [this](EditorTab& tab) {
         servers_->opened(tab);
@@ -304,6 +321,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     builds_ = std::make_unique<Builds>(app_, *cmake_);
     buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
     runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
+    runs_->throughKotlin = [this](const RunConfiguration& config) { return throughKotlin(config); };
+    runs_->prepareKotlin = [this](const RunConfiguration& config, bool debug, Runs::JvmSession done) {
+        prepareKotlinLaunch(config, debug, std::move(done));
+    };
     runs_->prepareJava = [this](const RunConfiguration& config, Runs::JavaPrepared done) {
         prepareJavaLaunch(config, [done, mainClass = config.mainClass](JavaLaunch launch, std::string why) {
             if (!why.empty())
@@ -576,7 +597,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     runs_->onMessage = [this](const std::string& text) { message(text); };
     runs_->onChange = [this] {
-        runView_->setInputEnabled(runs_->running());
+        runView_->setInputEnabled(runs_->acceptsInput());
         showBuildTarget();
     };
     runs_->onExited = [this](int code) {
@@ -3376,6 +3397,23 @@ void Workbench::startScan()
                 return;
             scanning_ = false;
             if (generation == generation_) {
+                // Files made or removed outside the editor (a build, git, a terminal): servers that watch them hear
+                const std::vector<std::string>& before = index_.files();
+                if (!before.empty()) {
+                    std::vector<std::string> now = files, old = before;
+                    std::sort(now.begin(), now.end());
+                    std::sort(old.begin(), old.end());
+                    std::vector<std::pair<fs::path, LspClient::FileChange>> changes;
+                    std::vector<std::string> diff;
+                    std::set_difference(now.begin(), now.end(), old.begin(), old.end(), std::back_inserter(diff));
+                    for (const std::string& f : diff)
+                        changes.emplace_back(root_ / fs::path(f), LspClient::FileChange::Created);
+                    diff.clear();
+                    std::set_difference(old.begin(), old.end(), now.begin(), now.end(), std::back_inserter(diff));
+                    for (const std::string& f : diff)
+                        changes.emplace_back(root_ / fs::path(f), LspClient::FileChange::Deleted);
+                    servers_->filesChanged(changes);
+                }
                 index_.setFiles(std::move(files));
                 buildSymbols();
             }
@@ -3549,6 +3587,7 @@ void Workbench::buildSymbols()
             symbolsBuilding_ = false;
             if (generation == generation_ && !cancel->load()) {
                 symbols_.set(std::move(built));
+                refreshKotlinMains();
                 if (quick_.isOpen() && (quick_.title() == "Go to Class" || quick_.title() == "Go to Symbol" ||
                                         quick_.title() == "Search Everywhere"))
                     quick_.refresh();
@@ -3951,6 +3990,153 @@ void Workbench::refreshJavaMains()
     });
 }
 
+void Workbench::refreshKotlinMains()
+{
+    hasKotlin_ = hasProject() && hasKotlinSources(index_.files());
+    std::vector<JavaMainClass> mains;
+    std::set<std::string> seen;
+    for (const auto& [file, entry] : symbols_.files()) {
+        if (!file.ends_with(".kt"))
+            continue;
+        // A top-level function named main; the file says which class it's in, and whether it's a real main
+        const bool candidate = std::any_of(entry.symbols.begin(), entry.symbols.end(), [](const Symbol& s) {
+            return s.name == "main" && s.kind == "function" && s.container.empty();
+        });
+        if (!candidate)
+            continue;
+        std::ifstream in(root_ / fs::path(file), std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char>(in), {});
+        const std::string mainClass = kotlinMainClass(text, fs::path(file));
+        if (!mainClass.empty() && seen.insert(mainClass).second)
+            mains.push_back({mainClass, {}, root_ / fs::path(file)});
+    }
+    runs_->setJavaMains(mains, "kotlin");
+}
+
+void Workbench::kotlinCommand(const std::string& command, nlohmann::json arguments,
+                              std::function<void(const nlohmann::json&, const std::string&)> done)
+{
+    if (!projectTrusted_) {
+        done({}, "Kotlin programs run through kotlin-lsp, which reads the project with its Gradle build: trust it first "
+                 "(File > Trust Project)");
+        return;
+    }
+    LspClient* client = servers_->clientById("kotlin-lsp");
+    bool busy = false;
+    for (const LanguageServers::Status& s : servers_->statuses())
+        if (s.id == "kotlin-lsp")
+            busy = !s.progress.empty();
+    if (!client || busy) {
+        // Started without a Kotlin file open, or still reading the build: this waits for it
+        if (!client && !servers_->ensureFor("kotlin")) {
+            done({}, "kotlin-lsp is turned off (lsp.kotlin-lsp.enabled)");
+            return;
+        }
+        kotlinWaiting_.push_back({[this, command, arguments, done] { kotlinCommand(command, arguments, done); },
+                                  [done](const std::string& why) { done({}, why); }});
+        kotlinStatusChanged();
+        return;
+    }
+    const std::weak_ptr<char> alive = alive_;
+    auto post = [this, alive, done](nlohmann::json result, std::string why) {
+        app_.post([alive, done, result = std::move(result), why = std::move(why)] {
+            if (!alive.expired())
+                done(result, why);
+        });
+    };
+    client->request(
+        "workspace/executeCommand", {{"command", command}, {"arguments", std::move(arguments)}},
+        [post](const nlohmann::json& result) { post(result, {}); },
+        [post](const nlohmann::json& error) {
+            post({}, error.is_object() ? error.value("message", std::string("no answer")) : std::string("no answer"));
+        });
+}
+
+void Workbench::kotlinStatusChanged()
+{
+    if (kotlinWaiting_.empty())
+        return;
+    const LanguageServers::Status* status = nullptr;
+    const std::vector<LanguageServers::Status> statuses = servers_->statuses();
+    for (const LanguageServers::Status& s : statuses)
+        if (s.id == "kotlin-lsp")
+            status = &s;
+    std::string why;
+    if (!status)
+        why = "kotlin-lsp isn't running";
+    else if (status->state == LanguageServers::State::Missing)
+        why = "kotlin-lsp isn't installed: click it in the status bar to download it, or set lsp.kotlin-lsp.path";
+    else if (status->state == LanguageServers::State::Crashed || status->state == LanguageServers::State::Stopped)
+        why = "kotlin-lsp stopped" + (status->detail.empty() ? std::string() : ": " + status->detail);
+    else if (status->state != LanguageServers::State::Ready || !status->progress.empty())
+        return; // starting, downloading, or reading the build: wait
+    std::vector<KotlinWaiting> waiting;
+    waiting.swap(kotlinWaiting_);
+    for (KotlinWaiting& w : waiting)
+        why.empty() ? w.retry() : w.fail(why);
+}
+
+void Workbench::prepareKotlinLaunch(const RunConfiguration& config, bool debug,
+                                    std::function<void(int, nlohmann::json, std::string)> done)
+{
+    const RunConfiguration copy = config;
+    // A debug server for the project's folder: kotlin-lsp builds the main class's module, runs it and debugs it
+    kotlinCommand("start_debug_server", {LspClient::fileUri(root_.string())},
+                  [this, copy, debug, done](const nlohmann::json& result, const std::string& why) {
+        int port = 0;
+        if (result.is_number_integer())
+            port = result.get<int>();
+        else if (result.is_object() && result.value("port", 0) > 0)
+            port = result.value("port", 0);
+        if (!why.empty() || port <= 0)
+            return done(0, {}, why.empty() ? "kotlin-lsp gave no debugger port" : why);
+        fs::path dir = copy.workingDir.empty() ? root_ : fs::path(copy.workingDir);
+        if (dir.is_relative())
+            dir = root_ / dir;
+        nlohmann::json env = nlohmann::json::object();
+        for (const auto& [name, value] : parseEnvironment(copy.environment))
+            env[name] = value;
+        // tool "java": built with the project's build, run as java (as the VS Code extension's intellij_jvm launches
+        // are); without it, kotlin-lsp may run it through Gradle, whose program output comes after the session ends
+        nlohmann::json launch = {{"type", "intellij_jvm"},
+                                 {"tool", "java"},
+                                 {"name", copy.name},
+                                 {"request", "launch"},
+                                 {"mainClass", copy.mainClass},
+                                 {"args", splitArguments(copy.arguments)},
+                                 {"cwd", dir.lexically_normal().string()},
+                                 {"env", env},
+                                 {"console", "internalConsole"},
+                                 {"noDebug", !debug}};
+        done(port, std::move(launch), {});
+    });
+}
+
+fs::path Workbench::kotlinClassesScript()
+{
+    // Only in CodeMan's own data folder: Gradle runs it, so it can't be anywhere another user could write first (not
+    // the shared temporary folder). JDT LS splits the Gradle arguments at spaces, so a path with one can't be given
+    const fs::path script = dataDir_ / "gradle" / "codeman-kotlin-classes.gradle";
+    if (script.string().find(' ') != std::string::npos)
+        return {};
+    const std::string_view text = gradleKotlinClassesScript();
+    std::string have;
+    {
+        std::ifstream in(script, std::ios::binary);
+        have.assign(std::istreambuf_iterator<char>(in), {});
+    }
+    // Written again unless it's exactly what CodeMan would write
+    if (have != text) {
+        std::error_code ec;
+        fs::create_directories(script.parent_path(), ec);
+        std::ofstream out(script, std::ios::binary | std::ios::trunc);
+        out.write(text.data(), std::streamsize(text.size()));
+        if (!out)
+            return {};
+    }
+    return script;
+}
+
 void Workbench::prepareJavaLaunch(const RunConfiguration& config, std::function<void(JavaLaunch, std::string)> done)
 {
     const std::string mainClass = config.mainClass, project = config.javaProject;
@@ -3998,6 +4184,18 @@ void Workbench::startJavaDebug(const RunConfiguration& config)
 {
     const RunConfiguration copy = config;
     tools_->show("debug", false);
+    if (throughKotlin(copy)) {
+        message("Building " + copy.mainClass + " through kotlin-lsp to debug it…");
+        prepareKotlinLaunch(copy, true, [this, copy](int port, nlohmann::json launch, std::string why) {
+            if (!why.empty()) {
+                message("Couldn't debug " + copy.name + ": " + why);
+                return;
+            }
+            if (debugs_->debugJava(copy, root_, port, std::move(launch), "intellij_jvm", "kotlin-lsp"))
+                tools_->show("debug", false);
+        });
+        return;
+    }
     prepareJavaLaunch(copy, [this, copy](JavaLaunch launch, std::string why) {
         if (!why.empty()) {
             message("Couldn't debug " + copy.name + ": " + why);

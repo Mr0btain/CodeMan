@@ -423,12 +423,15 @@ index of the project's outlines (and clangd's symbols when it runs), and Recent 
 
 ### Phase 7: Java and Kotlin, M2 (5–7 weeks)
 
-Status: **in progress** ([PHASE7.md](PHASE7.md)). Part 1, Java editing and JDKs, is done: tree-sitter-java and a
+Status: **done** ([PHASE7.md](PHASE7.md)). Part 1, Java editing and JDKs, is done: tree-sitter-java and a
 `java` pack, the JDKs on the machine, and the project's JDK. Part 2, JDT LS, is done: downloaded at a pinned
 version, run on a Java 21+, with its state in CodeMan's data folder, and builds imported only once trusted. Part 3, Gradle and Maven, is done: the build read from its files, a window of its tasks or lifecycle by module, and
 runs in the Build window with clickable compiler errors. Part 4 is done: main classes as run configurations, Run and Debug through java-debug in JDT LS (DAP over
 TCP), and JUnit results from the build's reports in the Tests window. Part 5, Kotlin, is done: tree-sitter-kotlin and a `kotlin` pack, and kotlin-lsp with pull diagnostics, its
-folders in CodeMan's data folder, started only once the project is trusted.
+folders in CodeMan's data folder, started only once the project is trusted. Part 6, mixed projects, is done: Kotlin main functions as run
+configurations, run and debugged through kotlin-lsp's own JVM debugger (java-debug can't place breakpoints in Kotlin),
+breakpoints in Kotlin and Java alike; JDT LS given Kotlin's compiled classes so Java code that uses them resolves; and
+servers told of files created, deleted or saved (`workspace/didChangeWatchedFiles`).
 
 - JDK detection and management (find installed JDKs, `JAVA_HOME`, the project's toolchain).
 - `java` pack: JDT LS, tree-sitter-java, Maven and Gradle import through JDT LS, java-debug, JUnit test running.
