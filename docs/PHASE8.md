@@ -350,3 +350,7 @@ the latest text while clicks don't merge.
     forgotten unless it comes from the same place.
 17. **A project's settings could turn on an extension the user had turned off.** `enabled` is read from the user's
     settings only.
+18. **A git URL with a password or token in it was written to `.codeman-origin.json` and shown.** Now an https URL
+    with anything before an `@` in its host, or an ssh one with a password, is refused: git's credential helper gives
+    git what it needs. And a clone's size was only checked after git finished, so a huge repository could fill the
+    disk first; now a watchdog looks at the folder four times a second and stops git once it passes the limits.

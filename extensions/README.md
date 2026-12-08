@@ -147,7 +147,8 @@ what's wrong with each. **Install** takes a pack from:
 - **a folder**, which is copied (not its `.git`);
 - **a `.cmx` archive**: a zip with the pack at its top, or in the one folder in it
   (`cd my-pack/.. && zip -r my-pack.cmx my-pack`);
-- **a git URL**: `https://`, `ssh://` or `user@host:path`, cloned with git (depth 1, no submodules, no prompts).
+- **a git URL**: `https://`, `ssh://` or `user@host:path`, cloned with git (depth 1, no submodules, no prompts). Leave
+  passwords and tokens out of the URL: git asks your credential helper.
 
 CodeMan copies it in beside the others and checks its manifest without loading anything, then says what it is, what
 it'll ask to do, and what it brings that runs outside the sandbox (grammar libraries, language servers, debug

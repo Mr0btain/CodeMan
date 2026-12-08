@@ -183,11 +183,36 @@ bool cloneRepo(const std::string& url, const fs::path& to, const InstallLimits& 
     std::condition_variable done;
     bool finished = false;
     bool timedOut = false;
+    bool tooBig = false;
+    // A watchdog for the time limit and the size: git is stopped as soon as the clone passes the limits, not after.
+    // The pack in .git and the files checked out from it are both on disk, so twice the bytes; .git's files don't count
     std::thread watchdog([&] {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(limits.seconds);
         std::unique_lock lock(mutex);
-        if (!done.wait_for(lock, std::chrono::seconds(limits.seconds), [&] { return finished; })) {
-            timedOut = true;
-            process->terminate();
+        while (!done.wait_for(lock, std::chrono::milliseconds(250), [&] { return finished; })) {
+            if (std::chrono::steady_clock::now() >= deadline) {
+                timedOut = true;
+                process->terminate();
+                return;
+            }
+            std::uintmax_t bytes = 0;
+            std::size_t files = 0;
+            std::error_code ec;
+            fs::recursive_directory_iterator it(to, fs::directory_options::none, ec);
+            for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+                const fs::file_status status = it->symlink_status(ec);
+                if (!fs::is_regular_file(status))
+                    continue;
+                bytes += it->file_size(ec);
+                const fs::path relative = it->path().lexically_relative(to);
+                if (relative.empty() || *relative.begin() != ".git")
+                    ++files;
+            }
+            if (bytes > 2 * limits.bytes || files > limits.files) {
+                tooBig = true;
+                process->terminate();
+                return;
+            }
         }
     });
     std::string output;
@@ -210,6 +235,11 @@ bool cloneRepo(const std::string& url, const fs::path& to, const InstallLimits& 
     }
     if (timedOut) {
         error = "git took more than " + std::to_string(limits.seconds) + " seconds";
+        return false;
+    }
+    if (tooBig) {
+        error = "it's more than " + std::to_string(limits.bytes / (1024 * 1024)) + " MB, or more than " +
+                std::to_string(limits.files) + " files";
         return false;
     }
     if (code != 0) {
@@ -362,6 +392,15 @@ std::optional<InstallOrigin> originOf(const std::string& source, std::string& er
         if (!hostOk(rest) || text.find(' ') != std::string::npos) {
             error = "that isn't a URL git can clone";
             return std::nullopt;
+        }
+        // No passwords or tokens: the origin is written to disk and shown. An ssh user name is fine
+        const std::string authority = rest.substr(0, rest.find_first_of("/?#"));
+        if (const std::size_t at = authority.rfind('@'); at != std::string::npos) {
+            const bool https = text.rfind("https://", 0) == 0;
+            if (https || authority.substr(0, at).find(':') != std::string::npos) {
+                error = "leave the password or token out of the URL: git asks your credential helper for it";
+                return std::nullopt;
+            }
         }
         return InstallOrigin{"git", text};
     }

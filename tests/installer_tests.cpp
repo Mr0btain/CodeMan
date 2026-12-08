@@ -44,11 +44,14 @@ TEST_CASE("where to install from: a folder, a .cmx archive, or an https or ssh g
     CHECK(cm::originOf("  " + (dir.path / "pack.cmx").string() + "\n", error)->kind == "archive");
     CHECK(cm::originOf("https://example.com/me/pack.git", error)->kind == "git");
     CHECK(cm::originOf("ssh://git@example.com/me/pack.git", error)->kind == "git");
+    CHECK(cm::originOf("https://example.com/me/pack@v2.git", error)->kind == "git");
     CHECK(cm::originOf("git@example.com:me/pack.git", error)->kind == "git");
     // Not git's other transports, or ones that aren't encrypted, or what git would read as an option
     for (const std::string bad : {"file:///tmp/x", "http://example.com/x.git", "ext::sh -c touch% /tmp/pwned",
                                   "https://-oProxyCommand=x/y", "ssh://-oProxyCommand=x/y", "-u@host:x", "relative/path",
-                                  "", "https://example.com/a\nb"}) {
+                                  "", "https://example.com/a\nb",
+                                  "https://user:secret@example.com/a.git", "https://token@example.com/a.git",
+                                  "ssh://git:secret@example.com/a.git"}) {
         INFO(bad);
         CHECK_FALSE(cm::originOf(bad, error));
     }
