@@ -78,6 +78,7 @@ void LanguageServers::start(Server& server)
     server.launchSettings = settings_.userValue("lsp." + def.id + ".path").dump() + settings_.userValue("lsp." + def.id + ".java").dump() +
                             settings_.userValue("lsp." + def.id + ".args").dump() + settings_.userValue("lsp." + def.id + ".bundles").dump();
     server.bundles = 0;
+    server.withoutJdk = false;
     // One that imports the build itself waits for trust
     if (def.requiresTrust && !trusted_) {
         server.state = State::Stopped;
@@ -117,6 +118,13 @@ void LanguageServers::start(Server& server)
     vars["program"] = program;
     vars["root"] = root_.string();
     vars["jdk"] = jdkHome ? jdkHome() : std::string();
+    // One that reads the project's JDK (kotlin-lsp's JAVA_HOME) starts without it, but asks for one
+    server.withoutJdk = vars["jdk"].empty() &&
+                        std::any_of(def.environment.begin(), def.environment.end(), [](const auto& variable) {
+                            return variable.second.find("{jdk}") != std::string::npos;
+                        });
+    if (server.withoutJdk && onNeedJava)
+        onNeedJava(0);
     if (!stateFolder_.empty()) {
         const fs::path data = stateFolder_ / ("lsp-" + def.id);
         std::error_code ec;
@@ -130,9 +138,11 @@ void LanguageServers::start(Server& server)
             server.state = State::Missing;
             server.detail = def.name + " needs Java " + std::to_string(def.java) + " or newer to run";
             if (onMessage)
-                onMessage(server.detail + ", and no JDK that new was found. Install one (File > Project JDK… lists "
-                          "what's found), or set lsp." + def.id + ".java to its java.");
+                onMessage(server.detail + ", and no JDK that new was found. Project JDK… downloads one, or set lsp." +
+                          def.id + ".java to a java.");
             status();
+            if (onNeedJava)
+                onNeedJava(def.java);
             return;
         }
         vars["java"] = java;
@@ -447,6 +457,16 @@ void LanguageServers::restart(const std::string& id)
     clearDiagnostics(server);
     server.crashes = 0;
     start(server); // the documents open again once it's ready
+}
+
+void LanguageServers::restartMissing()
+{
+    std::vector<std::string> missing;
+    for (const auto& [id, server] : servers_)
+        if (server->state == State::Missing || server->withoutJdk)
+            missing.push_back(id);
+    for (const std::string& id : missing)
+        restart(id);
 }
 
 void LanguageServers::settingsChanged()

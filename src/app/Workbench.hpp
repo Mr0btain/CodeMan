@@ -45,6 +45,7 @@
 #include "ext/WasmHost.hpp"
 #include "project/FileTree.hpp"
 #include "project/JavaProject.hpp"
+#include "project/JdkDownload.hpp"
 #include "project/Jdks.hpp"
 #include "project/Session.hpp"
 #include "syntax/SymbolIndex.hpp"
@@ -183,6 +184,19 @@ public:
     void setProjectJdk(const std::filesystem::path& home);
     /** The Project JDK popup */
     void chooseJdk();
+    /**
+     * Downloads [distribution]'s newest build of Java [major] into the data folder (jdks/); with [forProject], makes
+     * it the project's JDK once it's there. [automatic]: started because something needed it
+     */
+    void downloadJdk(const std::string& distribution, int major, bool forProject, bool automatic = false);
+    bool downloadingJdk() const { return jdkCancel_ != nullptr; }
+    void cancelJdkDownload();
+    /** Where the JDK list comes from (the Disco API); [allowFile] lets a file:// stand-in serve it, for the self-test */
+    void setJdkSource(const std::string& base, bool allowFile);
+    /** As when a project or a server needs Java [minimum] and there's none; for the self-test */
+    void needJdkForTest(int minimum) { needJdk(minimum); }
+    /** Where downloaded JDKs go */
+    std::filesystem::path jdkDownloadFolder() const { return dataDir_ / "jdks"; }
     /** Lets CodeMan run the project's builds: CMake, make, and Gradle or Maven imports in JDT LS */
     void trustProject();
     bool projectTrusted() const { return projectTrusted_; }
@@ -573,6 +587,26 @@ private:
     std::vector<std::string> excludePatterns_;
 
     std::vector<Jdk> jdks_;
+    // JDKs CodeMan downloads (JdkManager.cpp)
+    /** Every JDK: findJdks's, the downloaded ones and the app's own */
+    std::vector<Jdk> findAllJdks() const;
+    /** Something needs Java [minimum] or newer (0: any JDK) and there's none: tools.download says what happens */
+    void needJdk(int minimum);
+    void chooseJdkDistribution();
+    void chooseJdkVersion(const JdkDistribution& distribution, std::vector<JdkPackage> packages);
+    /** Runs [work] on jdkListThread_ (a list from the Disco API), then [done] with its text or error on this thread */
+    void fetchJdkList(const std::string& url, std::function<void(const std::optional<std::string>&, const std::string&)> done);
+    void finishJdkDownload(const JdkInstallResult& result, const std::string& label, bool forProject, bool automatic);
+    std::thread jdkThread_;
+    std::thread jdkListThread_;
+    std::shared_ptr<std::atomic<bool>> jdkCancel_;
+    std::shared_ptr<std::atomic<bool>> jdkListCancel_;
+    /** "Downloading Temurin 21: 40%" while it is */
+    std::string jdkProgress_;
+    /** An automatic download failed or was cancelled: not tried again on its own */
+    bool jdkDownloadFailed_ = false;
+    std::string discoBase_ = disco::defaultBase();
+    bool discoAllowFile_ = false;
     bool projectTrusted_ = false;
     // Gradle and Maven
     std::unique_ptr<JavaBuildView> javaBuildView_;

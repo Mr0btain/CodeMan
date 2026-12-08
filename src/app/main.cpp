@@ -11,6 +11,7 @@
 #include "core/Processes.hpp"
 #include "dap/Debugger.hpp"
 #include "core/Sha256.hpp"
+#include "project/JdkDownload.hpp"
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
@@ -2843,8 +2844,10 @@ public:
             const auto& choices = bench_.quickOpen().items();
             check("Project JDK lists the JDKs found, the project's marked",
                   bench_.quickOpen().title() == "Project JDK" &&
-                      (bench_.jdks().empty() ? choices.size() == 1 && !choices[0].enabled
-                                             : choices.size() == bench_.jdks().size() &&
+                      (bench_.jdks().empty() ? !choices.empty() && !choices[0].enabled
+                                             : std::count_if(choices.begin(), choices.end(), [](const cm::QuickItem& i) {
+                                                   return i.section == "JDKs";
+                                               }) == std::ptrdiff_t(bench_.jdks().size()) &&
                                                    std::any_of(choices.begin(), choices.end(), [](const cm::QuickItem& i) {
                                                        return i.detail.rfind("picked", 0) == 0;
                                                    })));
@@ -2860,6 +2863,100 @@ public:
                 bench_.setProjectJdk({});
             }
             bench_.quickOpen().close();
+
+#ifndef _WIN32
+            // Tools included, part 2: JDKs downloaded from the Disco API; here a folder standing in for it, and a fake JDK
+            if (!cm::findOnPath("tar").empty()) {
+                const fs::path disco = project_.parent_path() / "disco";
+                const fs::path jdkSrc = project_.parent_path() / "fake-jdk";
+                writeFile(jdkSrc / "jdk-21.0.99+1/release", "JAVA_VERSION=\"21.0.99\"\nIMPLEMENTOR=\"Eclipse Adoptium\"\n");
+                writeFile(jdkSrc / "jdk-21.0.99+1/bin/java", "#!/bin/sh\n");
+                writeFile(jdkSrc / "jdk-21.0.99+1/bin/javac", "#!/bin/sh\n");
+                const fs::path archive = disco / "jdk.tar.gz";
+                fs::create_directories(disco / "ids");
+                auto tar = cm::Process::start({"tar", "-czf", archive.string(), "-C", jdkSrc.string(), "jdk-21.0.99+1"});
+                const bool packed = tar && tar->wait() == 0;
+                const cm::JdkPlatform platform = cm::JdkPlatform::current();
+                writeFile(disco / "distributions",
+                          R"({"result":[{"name":"Zulu","api_parameter":"zulu","maintained":true,"build_of_openjdk":true},)"
+                          R"({"name":"Temurin","api_parameter":"temurin","maintained":true,"build_of_openjdk":true}]})");
+                auto pkg = [&](const std::string& id, int major, const std::string& version, const char* support) {
+                    return R"({"id":")" + id + R"(","archive_type":")" + platform.archives[0] +
+                           R"(","distribution":"temurin","major_version":)" + std::to_string(major) + R"(,"java_version":")" +
+                           version + R"(","term_of_support":")" + support + R"(","operating_system":")" + platform.os +
+                           R"(","lib_c_type":")" + (platform.libc.empty() ? "c_std_lib" : platform.libc) +
+                           R"(","architecture":")" + platform.arch +
+                           R"(","package_type":"jdk","javafx_bundled":false,"directly_downloadable":true,"filename":"jdk","size":)" +
+                           std::to_string(packed ? fs::file_size(archive) : 0) + "}";
+                };
+                writeFile(disco / "packages", R"({"result":[)" + pkg("p25", 25, "25.0.1+8", "sts") + "," +
+                                                  pkg("p21", 21, "21.0.99+1", "lts") + "]}");
+                writeFile(disco / "ids/p21", R"({"result":[{"direct_download_uri":")" +
+                                                 cm::LspClient::fileUri(archive.string()) + R"(","checksum":")" +
+                                                 cm::sha256File(archive).value_or("") +
+                                                 R"(","checksum_type":"sha256","checksum_uri":""}]})");
+                bench_.setJdkSource(cm::LspClient::fileUri(disco.string()), true);
+
+                bench_.commands().run("java.chooseJdk");
+                frames(2);
+                auto findItem = [&](const std::string& text) -> const cm::QuickItem* {
+                    for (const cm::QuickItem& i : bench_.quickOpen().items())
+                        if (i.text == text)
+                            return &i;
+                    return nullptr;
+                };
+                const cm::QuickItem* download = findItem("Download a JDK…");
+                check("Project JDK offers to download one", packed && download && download->enabled);
+                if (download)
+                    download->run();
+                waitFor([&] { return bench_.quickOpen().title() == "Download a JDK"; }, 5000);
+                frames(2);
+                const auto& distributions = bench_.quickOpen().items();
+                check("Download a JDK lists the distributions, Temurin first",
+                      distributions.size() == 2 && distributions[0].text == "Temurin" && distributions[1].text == "Zulu");
+                if (!distributions.empty())
+                    distributions[0].run();
+                waitFor([&] { return bench_.quickOpen().title() == "Download Temurin"; }, 5000);
+                frames(2);
+                const auto& versions = bench_.quickOpen().items();
+                check("Then its versions, long-term support first",
+                      versions.size() == 2 && versions[0].text == "Temurin 21" && versions[0].section == "Long-term support" &&
+                          versions[1].text == "Temurin 25");
+                if (!versions.empty())
+                    versions[0].run();
+                bench_.quickOpen().close();
+                const bool started = bench_.downloadingJdk();
+                frames(1);
+                waitFor([&] { return !bench_.downloadingJdk(); }, 15000);
+                const fs::path home = bench_.jdkDownloadFolder() / "temurin-21.0.99+1";
+                const cm::Jdk* now = bench_.projectJdk();
+                std::error_code ec;
+                const bool there = fs::is_directory(home, ec);
+                check("It downloads, checks and unpacks it, and it's the project's JDK",
+                      started && there && now && now->home == fs::canonical(home, ec) && now->source == "CodeMan" && now->compiler);
+                if (!there && !bench_.notifications().empty())
+                    std::printf("       %s\n", bench_.notifications()[0].second.c_str());
+                snap("jdk-download.png");
+
+                // Something needs a JDK that isn't there: with tools.download "automatic", Temurin downloads by itself
+                bench_.settings().set("tools.download", "automatic");
+                bench_.needJdkForTest(99);
+                const bool automatic = bench_.downloadingJdk();
+                waitFor([&] { return !bench_.downloadingJdk(); }, 15000);
+                const auto& notes = bench_.notifications();
+                check("A JDK that's needed downloads by itself (here there's no Java 99, which it says)",
+                      automatic && !notes.empty() &&
+                          notes[0].second.find("Couldn't download Temurin 99: there's no temurin 99") != std::string::npos);
+                bench_.settings().set("tools.download", "ask");
+
+                // Leave the machine's JDKs as they were for what follows
+                bench_.setProjectJdk({});
+                fs::remove_all(bench_.jdkDownloadFolder());
+                bench_.commands().run("java.chooseJdk");
+                bench_.quickOpen().close();
+                bench_.setJdkSource(cm::disco::defaultBase(), false);
+            }
+#endif
 
             // Phase 7, part 2: JDT LS, when there's one to run (a download, or CODEMAN_TEST_JDTLS: its launcher jar)
             const cm::LanguageServerDef* jdtls = cm::packRegistry().server("jdtls");

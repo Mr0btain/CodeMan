@@ -97,6 +97,13 @@ public:
     /** The project's JDK's folder, for "{jdk}"; empty if there's none */
     std::function<std::string()> jdkHome;
     /**
+     * A server needs a JDK and there's none: Java [minimum] or newer to run on (JDT LS), or 0 for any, as the
+     * project's (kotlin-lsp's JAVA_HOME). CodeMan can download one, then restartMissing()
+     */
+    std::function<void(int minimum)> onNeedJava;
+    /** Starts again the servers that couldn't start for want of a program or a JDK, or started without the JDK */
+    void restartMissing();
+    /**
      * What a setting that's only "{name}" stands for, worked out when a server starts: "javaRuntimes" (the JDKs, as
      * JDT LS's java.configuration.runtimes), "javaSourcePaths" (the project's Java source folders)
      */
@@ -147,6 +154,8 @@ private:
         std::vector<LspTextChange> pending;
     };
     struct Server {
+        /** It started without the project's JDK it reads ("{jdk}"), there being none */
+        bool withoutJdk = false;
         const LanguageServerDef* def = nullptr;
         std::unique_ptr<LspClient> client;
         State state = State::Stopped;

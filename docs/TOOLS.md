@@ -1,6 +1,6 @@
 # Tools included (between Phase 8's parts 5 and 6)
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 A user who opens a Java, Kotlin or C++ project shouldn't have to install anything first: not the language server,
 not a JDK, not Gradle or Maven. CodeMan gets what it needs: from inside itself in the full installer, or by
@@ -59,3 +59,32 @@ What wasn't done: the full installer itself (Phase 9). Only the java-debug downl
 against the real server; the others go through the same code. The script's checksum and unpacking were tried by
 hand with a local archive (a mismatch leaves nothing behind); the self-test checks the app's side: a server
 downloaded on its own, and one used from the app's tools folder without a download.
+
+## JDKs (part 2)
+
+- **Where JDKs come from.** Besides what Phase 7 finds (JAVA_HOME, PATH, the system's folders, SDKMAN!, IntelliJ,
+  Gradle, asdf, mise), CodeMan's own: `<data>/jdks`, where it downloads them, and `<app>/tools/jdks`, the full
+  installer's. Both show as "CodeMan" in Project JDK….
+- **Project JDK… → Download a JDK…** lists the distributions the foojay Disco API knows and still maintains
+  (Temurin first: it's the default; then Corretto, GraalVM, Liberica, Microsoft, Oracle OpenJDK, SapMachine, Semeru,
+  Zulu, …), then that distribution's versions for this machine, long-term support first, each with its full
+  version and size. The one picked downloads (progress in the status bar's JDK item; Project JDK… cancels it) and
+  becomes the project's JDK.
+- **When there's none.** A Gradle or Maven project with no full JDK new enough for what its build asks, JDT LS
+  with no Java 21, or kotlin-lsp with no project JDK (it starts anyway, and restarts once there is one) asks for
+  one. `tools.download` decides: `"automatic"` downloads Temurin (21, or newer if more is needed), `"ask"` offers
+  it, `"never"` says nothing more. A failed automatic download isn't tried again until CodeMan restarts. Once
+  it's there, the servers that waited start.
+- **Checking it.** Downloads are https only. The SHA-256 comes from the API, or from the checksum file the API
+  points at (Microsoft, SapMachine, GraalVM, Oracle). A build with neither (Corretto's) or only a SHA-1 (Liberica's)
+  is refused, and the message says why. tar.gz archives are unpacked with the system's tar (never as their owner),
+  zips with miniz; a link that points out of the JDK's folder, or anything that isn't a file, folder or link, fails
+  it. It's unpacked in a hidden folder beside the others and only moved in once it holds a bin/java, so a JDK
+  half-downloaded is never found.
+- **The full installer**: `cmake/BundleTools.cmake` puts Temurin 21 (`-DJDK=<version>`, `OFF` for none) in
+  `<OUT>/jdks` the same way.
+
+Tried for real (December 2026, linux-arm64): Temurin 21.0.13.1 and SapMachine 21.0.13.1 (checksum file)
+downloaded, unpacked and ran; Liberica was refused for its SHA-1; BundleTools fetched Temurin. The self-test runs
+the whole picker against a folder standing in for the API, with a fake JDK, and an automatic download that can't
+find what it needs. Not tried: macOS and Windows (the zip path and Contents/Home are unit-tested only).

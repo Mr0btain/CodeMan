@@ -301,6 +301,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         const Jdk* jdk = pickJdk(jdks_, {}, minimum);
         return jdk ? jdk->java().string() : std::string();
     };
+    servers_->onNeedJava = [this](int minimum) {
+        // Not from inside the server's start: the download may finish (or fail) and restart it
+        app_.post([this, minimum, alive = std::weak_ptr<char>(alive_)] {
+            if (!alive.expired())
+                needJdk(minimum);
+        });
+    };
     servers_->jdkHome = [this] {
         const Jdk* jdk = projectJdk();
         return jdk ? jdk->home.string() : std::string();
@@ -1182,6 +1189,13 @@ Workbench::~Workbench()
         installJob_->cancel();
     if (installThread_.joinable())
         installThread_.join();
+    for (auto* cancel : {&jdkCancel_, &jdkListCancel_})
+        if (*cancel)
+            **cancel = true;
+    if (jdkThread_.joinable())
+        jdkThread_.join();
+    if (jdkListThread_.joinable())
+        jdkListThread_.join();
     // Extensions stop first: what they ask for reaches into everything else
     extensions_.reset();
     // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
@@ -3202,7 +3216,7 @@ bool Workbench::openProject(const fs::path& path)
     cmake_->setStateFolder(sessionFile_.parent_path());
     cmake_->setRoot(root_, session.cmakeProfile, session.trusted);
     gitAllowedCommands_ = session.gitAllowedCommands;
-    jdks_ = findJdks();
+    jdks_ = findAllJdks();
     projectJdk_ = session.jdk;
     projectTrusted_ = session.trusted;
     servers_->setStateFolder(sessionFile_.parent_path());
@@ -4900,7 +4914,7 @@ void Workbench::setProjectJdk(const fs::path& home)
 
 void Workbench::chooseJdk()
 {
-    jdks_ = findJdks(); // one installed since shows up
+    jdks_ = findAllJdks(); // one installed since shows up
     const Jdk* current = projectJdk();
     quick_.open("Project JDK", "JDK name or version", [this, current](const std::string& q) {
         std::vector<QuickItem> items;
@@ -4926,7 +4940,17 @@ void Workbench::chooseJdk()
             items.push_back(std::move(automatic));
         }
         if (jdks_.empty())
-            items.push_back({.section = "JDKs", .text = "No JDKs found", .detail = "Install one, or set JAVA_HOME", .enabled = false});
+            items.push_back({.section = "JDKs", .text = "No JDKs found", .detail = "Download one, or install one", .enabled = false});
+        if (downloadingJdk()) {
+            QuickItem cancel{.section = "Download", .text = "Cancel the Download", .detail = jdkProgress_};
+            cancel.run = [this] { cancelJdkDownload(); };
+            items.push_back(std::move(cancel));
+        } else if (fuzzyMatch(q, "Download a JDK").matched) {
+            QuickItem download{.section = "Download", .text = "Download a JDK…",
+                               .detail = "Temurin, Zulu, SapMachine, GraalVM, …: any version, for this project"};
+            download.run = [this] { chooseJdkDistribution(); };
+            items.push_back(std::move(download));
+        }
         return items;
     });
 }
@@ -5331,6 +5355,9 @@ void Workbench::reloadJavaBuild()
     if (javaBuild_.kind == JavaBuildKind::Gradle && projectTrusted_)
         loadGradleTasks();
     renderJavaBuild();
+    // A Gradle or Maven build needs a JDK to run: the one it asks for, or any
+    if (javaBuild_.kind != JavaBuildKind::None)
+        needJdk(javaBuild_.javaRelease);
 }
 
 void Workbench::loadGradleTasks()
@@ -5516,9 +5543,11 @@ void Workbench::afterFrame()
         // A Java file: the JDK it's for
         const LanguageDef* def = packRegistry().forFile(tab->path);
         std::string jdk;
-        if (def && def->id == "java") {
+        if (def && (def->id == "java" || def->id == "kotlin")) {
             const Jdk* j = projectJdk();
-            jdk = !j ? "No JDK" : (j->compiler ? "JDK " : "JRE ") + (j->feature ? std::to_string(j->feature) : j->name());
+            jdk = !jdkProgress_.empty() ? jdkProgress_
+                  : !j                  ? "No JDK"
+                                        : (j->compiler ? "JDK " : "JRE ") + (j->feature ? std::to_string(j->feature) : j->name());
         }
         show("status-jdk", jdk);
     } else {
