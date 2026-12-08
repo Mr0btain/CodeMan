@@ -195,6 +195,9 @@ public:
     void setJdkSource(const std::string& base, bool allowFile);
     /** As when a project or a server needs Java [minimum] and there's none; for the self-test */
     void needJdkForTest(int minimum) { needJdk(minimum); }
+    /** Downloads the Gradle or Maven the project's build needs (the java pack's pinned one) */
+    void downloadBuildTool(bool automatic = false);
+    bool downloadingBuildTool() const { return buildToolCancel_ != nullptr; }
     /** Where downloaded JDKs go */
     std::filesystem::path jdkDownloadFolder() const { return dataDir_ / "jdks"; }
     /** Lets CodeMan run the project's builds: CMake, make, and Gradle or Maven imports in JDT LS */
@@ -605,6 +608,16 @@ private:
     std::string jdkProgress_;
     /** An automatic download failed or was cancelled: not tried again on its own */
     bool jdkDownloadFailed_ = false;
+    // Gradle and Maven CodeMan downloads, for a build with no wrapper (JdkManager.cpp)
+    /** "Gradle 9.9.3 (135 MB)" for the project's build, if it needs one and one can be downloaded; else empty */
+    std::string buildToolOffer() const;
+    /** The build has no wrapper and there's no Gradle or Maven: tools.download says what happens */
+    void needBuildTool();
+    std::thread buildToolThread_;
+    std::shared_ptr<std::atomic<bool>> buildToolCancel_;
+    /** "Downloading Gradle 9.9.3: 40%" while it is */
+    std::string buildToolProgress_;
+    bool buildToolDownloadFailed_ = false;
     std::string discoBase_ = disco::defaultBase();
     bool discoAllowFile_ = false;
     bool projectTrusted_ = false;

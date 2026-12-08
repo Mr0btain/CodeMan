@@ -320,7 +320,11 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     // A build without a wrapper imports with the Gradle the user chose (gradle.path: its bin/gradle); else JDT LS's own
     servers_->values["gradleHome"] = [this] {
-        const fs::path program = settings_.getFromUser("gradle.path", std::string());
+        fs::path program = settings_.getFromUser("gradle.path", std::string());
+        // Else the Gradle CodeMan downloaded, when there's none on PATH (JDT LS would download one of its own)
+        if (program.empty() && findOnPath("gradle").empty())
+            if (const BuildToolDef* tool = packRegistry().buildTool("gradle"))
+                program = installedProgram(tool->id, tool->download);
         if (program.empty() || program.parent_path().filename() != "bin")
             return nlohmann::json();
         return nlohmann::json(program.parent_path().parent_path().string());
@@ -528,6 +532,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     javaBuildView_->onAction = [this] {
         if (!projectTrusted_)
             trustProject();
+        else if (buildToolCancel_)
+            *buildToolCancel_ = true;
+        else if (javaBuildProgram().empty() && !buildToolOffer().empty())
+            downloadBuildTool();
         else
             reloadJavaBuild();
     };
@@ -1196,6 +1204,10 @@ Workbench::~Workbench()
         jdkThread_.join();
     if (jdkListThread_.joinable())
         jdkListThread_.join();
+    if (buildToolCancel_)
+        *buildToolCancel_ = true;
+    if (buildToolThread_.joinable())
+        buildToolThread_.join();
     // Extensions stop first: what they ask for reaches into everything else
     extensions_.reset();
     // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
@@ -5319,7 +5331,13 @@ std::string Workbench::javaBuildProgram() const
     // Only the user's own settings say what runs
     const bool gradle = javaBuild_.kind == JavaBuildKind::Gradle;
     const std::string chosen = settings_.getFromUser(gradle ? "gradle.path" : "maven.path", std::string());
-    return findOnPath(chosen.empty() ? (gradle ? "gradle" : "mvn") : chosen);
+    if (!chosen.empty())
+        return findOnPath(chosen);
+    if (std::string found = findOnPath(gradle ? "gradle" : "mvn"); !found.empty())
+        return found;
+    // Then the one CodeMan downloaded, or the full installer's
+    const BuildToolDef* tool = packRegistry().buildTool(gradle ? "gradle" : "maven");
+    return tool ? installedProgram(tool->id, tool->download) : std::string();
 }
 
 std::vector<std::pair<std::string, std::string>> Workbench::javaBuildEnvironment() const
@@ -5355,9 +5373,11 @@ void Workbench::reloadJavaBuild()
     if (javaBuild_.kind == JavaBuildKind::Gradle && projectTrusted_)
         loadGradleTasks();
     renderJavaBuild();
-    // A Gradle or Maven build needs a JDK to run: the one it asks for, or any
-    if (javaBuild_.kind != JavaBuildKind::None)
+    // A Gradle or Maven build needs a JDK to run (the one it asks for, or any), and Gradle or Maven if it has no wrapper
+    if (javaBuild_.kind != JavaBuildKind::None) {
         needJdk(javaBuild_.javaRelease);
+        needBuildTool();
+    }
 }
 
 void Workbench::loadGradleTasks()
@@ -5411,9 +5431,16 @@ void Workbench::renderJavaBuild()
         note = "Running " + javaBuild_.name() + " runs this project's build scripts. Trust the project to " +
                (gradle ? "list its tasks and run them." : "run them.");
         action = "Trust Project";
+    } else if (!buildToolProgress_.empty()) {
+        note = buildToolProgress_ + "…";
+        action = "Cancel";
     } else if (javaBuildProgram().empty()) {
-        note = gradle ? "Gradle wasn't found: the project has no gradlew, and there's no gradle on PATH. Set gradle.path in your settings."
-                      : "Maven wasn't found: the project has no mvnw, and there's no mvn on PATH. Set maven.path in your settings.";
+        note = gradle ? "Gradle wasn't found: the project has no gradlew, and there's no gradle on PATH. Download it, or set gradle.path in your settings."
+                      : "Maven wasn't found: the project has no mvnw, and there's no mvn on PATH. Download it, or set maven.path in your settings.";
+        if (buildToolOffer().empty())
+            note = note.substr(0, note.find(" Download it")) + " Set " + (gradle ? "gradle.path" : "maven.path") + " in your settings.";
+        else
+            action = "Download";
     } else if (tasksLoading_) {
         note = "Loading the tasks…";
     } else if (!tasksError_.empty()) {
@@ -5434,8 +5461,18 @@ bool Workbench::runJavaGoals(const std::vector<std::string>& goals)
     }
     const std::string program = javaBuildProgram();
     if (program.empty()) {
-        message(javaBuild_.name() + " wasn't found. Set " + (javaBuild_.kind == JavaBuildKind::Gradle ? "gradle.path" : "maven.path") +
-                " in your settings.");
+        if (!buildToolProgress_.empty()) {
+            message(buildToolProgress_ + ": the build runs once it's there.");
+            return false;
+        }
+        const std::string offer = buildToolOffer();
+        const std::string text = javaBuild_.name() + " wasn't found. Set " +
+                                 (javaBuild_.kind == JavaBuildKind::Gradle ? "gradle.path" : "maven.path") + " in your settings" +
+                                 (offer.empty() ? "." : ", or download " + offer + ".");
+        if (offer.empty())
+            message(text);
+        else
+            message(text, "Download", [this] { downloadBuildTool(); });
         return false;
     }
     saveQuietly(); // the build reads the files on disk

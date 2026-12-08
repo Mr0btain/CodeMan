@@ -1,5 +1,5 @@
 # Fills a folder with the tools the full installer ships: each pinned download the first-party packs name (language
-# servers and debug adapters) for one platform, checked against its SHA-256 and unpacked as CodeMan would unpack it,
+# servers, debug adapters, and build tools: Gradle and Maven) for one platform, checked against its SHA-256 and unpacked as CodeMan would unpack it,
 # into <OUT>/<id>/<version>. The app looks there before it downloads anything (see setBundledToolsRoot).
 #
 #   cmake -DOUT=build/tools [-DPLATFORM=linux-x86_64] [-DDOWNLOADS=~/.cache/codeman-bundle] -P cmake/BundleTools.cmake
@@ -59,6 +59,12 @@ function(bundle id json)
     string(JSON url GET "${file}" url)
     string(JSON sha256 GET "${file}" sha256)
     set(target "${OUT}/${id}/${version}")
+    if(PLATFORM MATCHES "^windows")
+        string(JSON windows ERROR_VARIABLE none GET "${json}" windowsProgram)
+        if(NOT none)
+            set(program "${windows}")
+        endif()
+    endif()
     if(PLATFORM MATCHES "^windows" AND NOT program MATCHES "\\.[A-Za-z0-9]+$")
         string(APPEND program ".exe")
     endif()
@@ -105,7 +111,7 @@ endfunction()
 file(GLOB manifests "${PACKS}/*/codeman-extension.json")
 foreach(manifest IN LISTS manifests)
     file(READ "${manifest}" text)
-    foreach(kind languageServers debugAdapters)
+    foreach(kind languageServers debugAdapters buildTools)
         string(JSON count ERROR_VARIABLE none LENGTH "${text}" ${kind})
         if(none OR count EQUAL 0)
             continue()

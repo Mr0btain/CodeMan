@@ -1,6 +1,6 @@
 # Tools included (between Phase 8's parts 5 and 6)
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1 to 3 are done.
 
 A user who opens a Java, Kotlin or C++ project shouldn't have to install anything first: not the language server,
 not a JDK, not Gradle or Maven. CodeMan gets what it needs: from inside itself in the full installer, or by
@@ -88,3 +88,23 @@ Tried for real (December 2026, linux-arm64): Temurin 21.0.13.1 and SapMachine 21
 downloaded, unpacked and ran; Liberica was refused for its SHA-1; BundleTools fetched Temurin. The self-test runs
 the whole picker against a folder standing in for the API, with a fake JDK, and an automatic download that can't
 find what it needs. Not tried: macOS and Windows (the zip path and Contents/Home are unit-tested only).
+
+## Gradle and Maven (part 3)
+
+- **A new kind of pack download, `"buildTools"`**: `{ "id", "name", "download" }`, the download as a server's, with
+  an optional `"windowsProgram"` for a launcher that's a script there (`gradle.bat`, `mvn.cmd`). The java pack
+  (0.5.0) offers Gradle 9.9.3 and Maven 3.9.16 from their own sites; the SHA-256s pinned were checked against the
+  ones Gradle (SHA-256) and Apache (SHA-512) publish. Installed beside the servers (`<data>/servers/gradle/9.9.3`),
+  or found in the full installer's tools folder. A pack with build tools takes a restart and is listed with them
+  when it's installed, like servers.
+- **What runs a build**, in order: the project's wrapper (gradlew, mvnw), then `gradle.path` or `maven.path` from
+  the user's settings, then gradle or mvn on the PATH, then the one CodeMan downloaded. JDT LS imports a Gradle build
+  with no wrapper with that same Gradle, when there's none on the PATH (it would fetch one of its own otherwise).
+- **When there's none**: a trusted project's build with no wrapper and nothing to run it asks, per
+  `tools.download`, as servers and JDKs do. The Gradle or Maven window says so, with Download (or Cancel while it
+  downloads), and so does running a task. Once it's there, the tasks are listed and JDT LS imports again.
+
+Tried for real: BundleTools put Gradle and Maven in a tools folder, and both ran (`gradle --version`,
+`mvn -v` on the Temurin from part 2). The self-test runs a Maven build with no mvnw against a stand-in Maven
+download, offered (`"ask"`) and then fetched by itself (`"automatic"`). Not tried: a real Gradle or Maven
+download through the app (the same code as servers), or Windows' scripts.

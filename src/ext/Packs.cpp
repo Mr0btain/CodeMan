@@ -123,6 +123,14 @@ std::optional<PackDownload> parseDownload(const Json& entry, const std::string& 
         return broken("needs a \"version\" of letters, digits, dots and dashes");
     if (!safeZipName(d.program) || d.program.back() == '/')
         return broken("needs a \"program\" inside the archive");
+    if (entry.contains("windowsProgram")) {
+        const std::string windows = entry.value("windowsProgram", std::string());
+        if (!safeZipName(windows) || windows.back() == '/')
+            return broken("needs a \"windowsProgram\" inside the archive");
+#ifdef _WIN32
+        d.program = windows;
+#endif
+    }
     const Json files = entry.value("files", Json::object());
     if (!files.is_object())
         return broken("needs \"files\" by platform");
@@ -502,6 +510,28 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     } catch (const Json::exception& e) {
         fail(std::string("a debug adapter's manifest entry: ") + e.what());
     }
+    const Json tools = manifest.value("buildTools", Json::array());
+    if (tools.is_array() && !tools.empty())
+        info.needsRestart = true;
+    for (const Json& entry : tools.is_array() ? tools : Json::array()) try {
+        if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
+            fail("a build tool needs an \"id\"");
+            continue;
+        }
+        BuildToolDef def;
+        def.id = entry["id"].get<std::string>();
+        def.name = entry.value("name", def.id);
+        def.pack = info.id;
+        def.download = parseDownload(entry.value("download", Json()), def.id, fail, "build tool");
+        auto existing = std::find_if(buildTools_.begin(), buildTools_.end(),
+                                     [&](const std::unique_ptr<BuildToolDef>& t) { return t->id == def.id; });
+        if (existing != buildTools_.end())
+            **existing = std::move(def);
+        else
+            buildTools_.push_back(std::make_unique<BuildToolDef>(std::move(def)));
+    } catch (const Json::exception& e) {
+        fail(std::string("a build tool's manifest entry: ") + e.what());
+    }
     info.needsRestart = info.needsRestart || !info.languages.empty() ||
                         (manifest.value("languages", Json::array()).is_array() && !manifest.value("languages", Json::array()).empty());
     packs_.push_back(std::move(info));
@@ -553,7 +583,8 @@ bool PackRegistry::addPackFolder(const fs::path& folder)
         const auto old = std::find_if(packs_.begin(), packs_.end(), [&](const PackInfo& p) { return p.id == id; });
         const bool declares = !parsed.value("languages", Json::array()).empty() ||
                               !parsed.value("languageServers", Json::array()).empty() ||
-                              !parsed.value("debugAdapters", Json::array()).empty();
+                              !parsed.value("debugAdapters", Json::array()).empty() ||
+                              !parsed.value("buildTools", Json::array()).empty();
         if (declares || (old != packs_.end() && old->needsRestart)) {
             error(folder.string(), id + " (" + folder.string() + "): it has languages, servers or adapters, which take a restart");
             return false;
@@ -631,6 +662,22 @@ const DebugAdapterDef* PackRegistry::debugAdapter(const std::string& id) const
     for (const auto& a : debugAdapters_)
         if (a->id == id)
             return a.get();
+    return nullptr;
+}
+
+std::vector<const BuildToolDef*> PackRegistry::buildTools() const
+{
+    std::vector<const BuildToolDef*> out;
+    for (const auto& t : buildTools_)
+        out.push_back(t.get());
+    return out;
+}
+
+const BuildToolDef* PackRegistry::buildTool(const std::string& id) const
+{
+    for (const auto& t : buildTools_)
+        if (t->id == id)
+            return t.get();
     return nullptr;
 }
 

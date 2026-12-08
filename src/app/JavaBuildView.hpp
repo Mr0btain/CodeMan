@@ -30,6 +30,7 @@ public:
     void show(std::vector<Item> items, const std::string& note = {}, const std::string& action = {});
     const std::vector<Item>& items() const { return items_; }
     const std::string& note() const { return note_; }
+    const std::string& action() const { return action_; }
     void focus();
 
     /** An item is run */

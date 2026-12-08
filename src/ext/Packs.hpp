@@ -46,7 +46,10 @@ struct LanguageDef {
 /** A pinned build CodeMan can download for this platform (a manifest's "download"), for a server or a debugger */
 struct PackDownload {
     std::string version;
-    /** The program inside the archive, without .exe ("clangd_23.1.0/bin/clangd") */
+    /**
+     * The program inside the archive, without .exe ("clangd_23.1.0/bin/clangd"); on Windows, "windowsProgram" when
+     * the pack gives one (a script: "gradle-9.9.3/bin/gradle.bat")
+     */
     std::string program;
     std::string url;
     /** The archive's SHA-256, lower-case hex */
@@ -119,6 +122,17 @@ struct DebugAdapterDef {
     std::string id;
     std::string name;
     std::vector<std::string> languages;
+    std::optional<PackDownload> download;
+    std::string pack;
+};
+
+/**
+ * A build tool a pack offers to download, for a build with no wrapper when the system has none (the manifest's
+ * "buildTools"): the java pack's Gradle and Maven
+ */
+struct BuildToolDef {
+    std::string id;
+    std::string name;
     std::optional<PackDownload> download;
     std::string pack;
 };
@@ -204,6 +218,9 @@ public:
     /** The debug adapters packs offer to download, and one by id */
     std::vector<const DebugAdapterDef*> debugAdapters() const;
     const DebugAdapterDef* debugAdapter(const std::string& id) const;
+    /** The build tools packs offer to download, and one by id */
+    std::vector<const BuildToolDef*> buildTools() const;
+    const BuildToolDef* buildTool(const std::string& id) const;
 
     const std::vector<PackInfo>& packs() const { return packs_; }
     /** What went wrong loading packs, one line each */
@@ -226,6 +243,7 @@ private:
     std::vector<std::unique_ptr<LanguageDef>> languages_;
     std::vector<std::unique_ptr<LanguageServerDef>> servers_;
     std::vector<std::unique_ptr<DebugAdapterDef>> debugAdapters_;
+    std::vector<std::unique_ptr<BuildToolDef>> buildTools_;
     std::vector<PackInfo> packs_;
     std::vector<std::string> errors_;
     /** errors_'s sources, one each */

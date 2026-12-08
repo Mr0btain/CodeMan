@@ -1,9 +1,11 @@
 // JDKs CodeMan downloads: found with the others, picked from the Disco API's list in Project JDK…, and fetched on
-// their own when a project or a language server needs one and there's none (tools.download)
+// their own when a project or a language server needs one and there's none (tools.download). And Gradle and Maven,
+// for a build with no wrapper on a machine with neither
 
 #include "Workbench.hpp"
 
 #include "ext/Packs.hpp"
+#include "ext/ServerInstall.hpp"
 
 #include <tmui/App.hpp>
 
@@ -222,6 +224,101 @@ void Workbench::finishJdkDownload(const JdkInstallResult& result, const std::str
     // What waited for a JDK can start now
     servers_->restartMissing();
     reloadJavaBuild();
+}
+
+// --- Gradle and Maven ---
+
+std::string Workbench::buildToolOffer() const
+{
+    if (javaBuild_.kind == JavaBuildKind::None || !javaBuild_.wrapper.empty() || serverInstallRoot().empty())
+        return {};
+    const BuildToolDef* tool = packRegistry().buildTool(javaBuild_.kind == JavaBuildKind::Gradle ? "gradle" : "maven");
+    if (!tool || !tool->download || !installedProgram(tool->id, tool->download).empty())
+        return {};
+    std::string text = tool->name + " " + tool->download->version;
+    if (tool->download->size > 0)
+        text += " (" + std::to_string((tool->download->size + 500'000) / 1'000'000) + " MB)";
+    return text;
+}
+
+void Workbench::needBuildTool()
+{
+    // Only for a build CodeMan may run, with no wrapper, and nothing on the machine to run it
+    if (!projectTrusted_ || downloadingBuildTool() || buildToolDownloadFailed_ || !javaBuildProgram().empty())
+        return;
+    const std::string offer = buildToolOffer();
+    const std::string mode = settings_.getFromUser("tools.download", std::string("automatic"));
+    if (offer.empty() || mode == "never")
+        return;
+    if (mode == "ask") {
+        message("This " + javaBuild_.name() + " build has no wrapper, and " + javaBuild_.name() + " wasn't found. Download " +
+                    offer + "?",
+                "Download", [this] { downloadBuildTool(); });
+        return;
+    }
+    message("This " + javaBuild_.name() + " build has no wrapper, and " + javaBuild_.name() +
+            " wasn't found, so CodeMan is downloading " + offer + ".");
+    downloadBuildTool(true);
+}
+
+void Workbench::downloadBuildTool(bool automatic)
+{
+    if (downloadingBuildTool() || javaBuild_.kind == JavaBuildKind::None)
+        return;
+    const BuildToolDef* tool = packRegistry().buildTool(javaBuild_.kind == JavaBuildKind::Gradle ? "gradle" : "maven");
+    if (!tool || !tool->download)
+        return;
+    if (buildToolThread_.joinable())
+        buildToolThread_.join();
+    buildToolCancel_ = std::make_shared<std::atomic<bool>>(false);
+    const std::string label = tool->name + " " + tool->download->version;
+    buildToolProgress_ = "Downloading " + label;
+    renderJavaBuild();
+    const std::weak_ptr<char> alive = alive_;
+    auto post = [this, alive](std::function<void()> work) {
+        app_.post([alive, work = std::move(work)] {
+            if (!alive.expired())
+                work();
+        });
+    };
+    // The definition outlives the thread: the registry keeps it
+    buildToolThread_ = std::thread([this, post, tool, label, automatic, cancel = buildToolCancel_] {
+        int shown = -1;
+        const InstallResult result = installDownload(
+            tool->name, tool->id, tool->download,
+            [&](const InstallProgress& p) {
+                const int percent = p.extracting ? 101 : p.total ? int(std::min<std::uint64_t>(100, p.bytes * 100 / p.total)) : 0;
+                if (percent == shown)
+                    return;
+                shown = percent;
+                post([this, label, percent] {
+                    if (!downloadingBuildTool())
+                        return;
+                    buildToolProgress_ = percent > 100 ? "Unpacking " + label : "Downloading " + label + ": " + std::to_string(percent) + "%";
+                    renderJavaBuild();
+                });
+            },
+            *cancel);
+        post([this, result, label, automatic, cancelled = cancel->load()] {
+            if (buildToolThread_.joinable())
+                buildToolThread_.join(); // this was its last word
+            buildToolCancel_.reset();
+            buildToolProgress_.clear();
+            if (!result.ok) {
+                if (automatic)
+                    buildToolDownloadFailed_ = true;
+                if (!cancelled)
+                    message("Couldn't download " + label + ": " + result.error);
+                renderJavaBuild();
+                return;
+            }
+            message("Downloaded " + label + " to " + fs::path(result.program).parent_path().parent_path().string());
+            // Its tasks can be listed now, and JDT LS imports with it
+            reloadJavaBuild();
+            if (servers_->clientById("jdtls"))
+                servers_->restart("jdtls");
+        });
+    });
 }
 
 } // namespace cm

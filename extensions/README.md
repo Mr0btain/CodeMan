@@ -93,6 +93,21 @@ The outline and indents queries, and the C++ folds, are CodeMan's own.
   language servers, in `<data folder>/servers/<id>/<version>`.
 - For now the debugger only knows how to start CodeLLDB (`codelldb`) this way; gdb and lldb-dap are found on the system.
 
+## Build tools
+
+```json
+"buildTools": [{
+    "id": "gradle", "name": "Gradle",
+    "download": { "version": "9.9.3", "program": "gradle-9.9.3/bin/gradle",
+                  "windowsProgram": "gradle-9.9.3/bin/gradle.bat", "files": { "any": { … } } }
+}]
+```
+
+- A build tool CodeMan downloads when a project's build has no wrapper and the system has none, in the `download`
+  form above; `windowsProgram`, if given, is the launcher on Windows (a script, not an `.exe`). It goes beside the
+  language servers.
+- For now CodeMan runs `gradle` and `maven` this way, for Gradle and Maven builds. The java pack offers both.
+
 ## Code extensions
 
 A pack can also carry code: a WebAssembly component that targets the `extension` world in

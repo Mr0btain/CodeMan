@@ -13,6 +13,7 @@
 
 #include <fstream>
 #include <sstream>
+#include <tuple>
 
 namespace fs = std::filesystem;
 
@@ -274,4 +275,55 @@ TEST_CASE("the cpp pack offers CodeLLDB")
         CHECK(def->download->url.rfind("https://github.com/vadimcn/codelldb/releases/download/v1.12.3/", 0) == 0);
         CHECK(def->download->size > 40'000'000);
     }
+}
+
+TEST_CASE("the java pack offers Gradle and Maven, for builds with no wrapper")
+{
+    for (const auto& [id, version, program] : {std::tuple{"gradle", "9.9.3", "gradle-9.9.3/bin/gradle"},
+                                               std::tuple{"maven", "3.9.16", "apache-maven-3.9.16/bin/mvn"}}) {
+        const cm::BuildToolDef* tool = cm::packRegistry().buildTool(id);
+        REQUIRE(tool);
+        CHECK(tool->pack == "java");
+        REQUIRE(tool->download);
+        CHECK(tool->download->version == version);
+        CHECK(tool->download->url.rfind("https://", 0) == 0);
+        CHECK(tool->download->sha256.size() == 64);
+#ifdef _WIN32
+        CHECK(tool->download->program == std::string(program) + (std::string(id) == "gradle" ? ".bat" : ".cmd"));
+#else
+        CHECK(tool->download->program == program);
+#endif
+    }
+    CHECK(cm::packRegistry().buildTools().size() >= 2);
+}
+
+TEST_CASE("a pack's build tools: a download each, with a Windows script of their own")
+{
+    const nlohmann::json manifest = {
+        {"id", "tools"},
+        {"buildTools",
+         {{{"id", "make2"},
+           {"name", "Make 2"},
+           {"download",
+            {{"version", "2.0"},
+             {"program", "make-2/bin/make"},
+             {"windowsProgram", "make-2/bin/make.cmd"},
+             {"files", {{"any", {{"url", "https://example.com/make.zip"}, {"sha256", std::string(64, 'a')}}}}}}}},
+          {{"id", "bad"}, {"download", {{"version", "1"}, {"program", "x"}, {"windowsProgram", "../x"}, {"files", nlohmann::json::object()}}}},
+          {{"name", "no id"}}}}};
+    cm::PackRegistry registry;
+    REQUIRE(registry.addPack(manifest.dump(), [](const std::string&) { return std::nullopt; }, "test"));
+    const cm::BuildToolDef* tool = registry.buildTool("make2");
+    REQUIRE(tool);
+    CHECK(tool->name == "Make 2");
+    REQUIRE(tool->download);
+#ifdef _WIN32
+    CHECK(tool->download->program == "make-2/bin/make.cmd");
+#else
+    CHECK(tool->download->program == "make-2/bin/make");
+#endif
+    REQUIRE(registry.buildTool("bad"));
+    CHECK_FALSE(registry.buildTool("bad")->download);
+    CHECK(registry.errors().size() == 2);
+    CHECK(registry.packs().back().needsRestart);
 }

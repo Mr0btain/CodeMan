@@ -3213,8 +3213,37 @@ public:
                 check("A Maven phase runs in batch mode, and its compiler errors are problems",
                       bench_.builds().output().find("args: -B -ntp package") != std::string::npos &&
                           bench_.builds().problems().size() == 1 && bench_.builds().problems()[0].column == 20);
-                fs::remove(project_ / "pom.xml");
+                // Tools included, part 3: with no mvnw and no mvn, Maven downloads (a stand-in for the java pack's)
                 fs::remove(project_ / "mvnw");
+                {
+                    const fs::path zip = project_.parent_path() / "fake-maven.zip";
+                    cm::writeZip(zip, {{"apache-maven-0.1/bin/mvn", "#!/bin/sh\necho \"fake mvn: $*\"\n"}});
+                    const std::string sum = cm::sha256File(zip).value_or("");
+                    cm::packRegistry().addPack(
+                        R"({ "id": "selftest-maven", "buildTools": [{ "id": "maven", "name": "Maven", "download": {
+                            "version": "0.1", "program": "apache-maven-0.1/bin/mvn", "files": { "any": { "url": ")" +
+                            cm::LspClient::fileUri(zip.string()) + R"(", "sha256": ")" + sum + R"(" }}}}]})",
+                        [](const std::string&) { return std::nullopt; }, "self-test");
+                }
+                const bool noMaven = cm::findOnPath("mvn").empty();
+                bench_.settings().set("tools.download", "ask");
+                bench_.reloadJavaBuild();
+                frames(2);
+                check("A Maven build with no mvnw offers to download Maven",
+                      !noMaven || (!bench_.downloadingBuildTool() &&
+                                   bench_.javaBuildView().note().find("Maven wasn't found") != std::string::npos &&
+                                   bench_.javaBuildView().action() == "Download"));
+                bench_.settings().set("tools.download", "automatic");
+                bench_.reloadJavaBuild();
+                const bool fetching = bench_.downloadingBuildTool();
+                waitFor([&] { return !bench_.downloadingBuildTool(); }, 15000);
+                const int runsMaven = bench_.builds().runs();
+                bench_.runJavaGoals({"package"});
+                waitFor([&] { return bench_.builds().runs() > runsMaven; }, 10000);
+                check("With tools.download automatic it downloads by itself, and the build runs with it",
+                      !noMaven || (fetching && bench_.builds().output().find("fake mvn: -B -ntp package") != std::string::npos));
+                bench_.settings().set("tools.download", "ask");
+                fs::remove(project_ / "pom.xml");
                 bench_.reloadJavaBuild();
                 tools.hide("javabuild");
                 tools.hide("build");

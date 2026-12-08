@@ -333,13 +333,15 @@ bool readManifest(const Json& manifest, StagedPack& staged, std::string& error)
         if (grammar.is_object() && grammar.contains("library"))
             staged.native.push_back("a grammar library (" + grammar.value("library", std::string()).substr(0, 100) + ")");
     }
-    for (const char* key : {"languageServers", "debugAdapters"})
+    for (const auto& [key, what] : {std::pair{"languageServers", "the language server "},
+                                    std::pair{"debugAdapters", "the debug adapter "},
+                                    std::pair{"buildTools", "the build tool "}})
         for (const Json& entry : entries(key)) {
             staged.needsRestart = true;
             if (!entry.is_object())
                 continue;
             std::string name = entry.value("name", entry.value("id", std::string())).substr(0, 100);
-            staged.native.push_back(std::string(key[0] == 'l' ? "the language server " : "the debug adapter ") + name);
+            staged.native.push_back(what + name);
         }
     return true;
 }
