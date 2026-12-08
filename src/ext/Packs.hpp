@@ -148,6 +148,8 @@ struct PackInfo {
     std::string main;
     /** Its commands, from the manifest's "commands" (only with a [main]) */
     std::vector<PackCommand> commands;
+    /** What it asks to do beyond its sandbox ("process", "network"...), from the manifest's "permissions" */
+    std::vector<std::string> permissions;
 };
 
 class PackRegistry {
@@ -175,6 +177,13 @@ public:
     /** The server for a language, or null (the last pack added wins) */
     const LanguageServerDef* serverFor(const std::string& languageId) const;
     const LanguageServerDef* server(const std::string& id) const;
+    /**
+     * Adds a server at run time (a code extension's), after the packs' so it serves its languages in their place.
+     * One with the same id goes first: whoever holds a pointer to it must have let go
+     */
+    const LanguageServerDef* addServer(LanguageServerDef def);
+    /** Removes a server added with addServer; false if there's none */
+    bool removeServer(const std::string& id);
     /** The debug adapters packs offer to download, and one by id */
     std::vector<const DebugAdapterDef*> debugAdapters() const;
     const DebugAdapterDef* debugAdapter(const std::string& id) const;

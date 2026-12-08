@@ -51,10 +51,12 @@
 #include <RmlUi/Core/ObserverPtr.h>
 
 #include <atomic>
+#include <deque>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <thread>
 
 namespace tmui {
@@ -310,10 +312,11 @@ private:
     /** Whether extension [ext] may run command [id]: its own, or one of the few that only show or move things */
     bool extensionMayRun(const std::string& ext, const std::string& id) const;
     /**
-     * [path] from an extension, made absolute and checked to be in the project ([write]: and not in .git or
-     * .codeman, whose files git and CodeMan run things from). An error, or empty with [out] set
+     * [path] from extension [ext], made absolute and checked to be in the project ([write]: and not a file git or the
+     * build acts on by itself). Anywhere, for one granted files. An error, or empty with [out] set
      */
-    std::string extensionPath(const std::string& path, std::filesystem::path& out, bool write) const;
+    std::string extensionPath(const std::string& ext, const std::string& path, std::filesystem::path& out,
+                              bool write) const;
     /** Tells subscribed extensions */
     void extensionEvent(ExtensionEvent::Kind kind, const std::filesystem::path& path);
     void setExtensionStatus(const std::string& ext, const std::string& id, const std::string& text,
@@ -325,6 +328,36 @@ private:
     void startCodeExtension(const std::string& id);
     /** A pack's name, for messages about it */
     std::string extensionName(const std::string& id) const;
+
+    // Part 3: permissions, and the servers and debug adapters extensions start
+    /**
+     * The user's answer about extension [ext]'s permission [name], from their own settings
+     * (extensions.permissions), never the project's: none if they haven't been asked
+     */
+    std::optional<bool> permissionAnswer(const std::string& ext, const std::string& name) const;
+    void setPermissionAnswers(const std::string& ext, const std::vector<std::string>& names, bool allow);
+    /** What pack [pack] asked for and the user allowed (ExtensionPermission bits) */
+    std::uint32_t grantedPermissions(const PackInfo& pack) const;
+    /** Asks the user about [names] for pack [id] (one dialog at a time), then starts it */
+    void askExtensionPermissions(const std::string& id, std::vector<std::string> names);
+    void showNextPermissionAsk();
+    /** The Extension Permissions command: every permission asked for, to allow or not */
+    void showExtensionPermissions();
+    std::deque<std::pair<std::string, std::vector<std::string>>> permissionAsks_;
+    bool askingPermissions_ = false;
+    /** Extensions whose ask was closed without an answer: asked again at the next start of CodeMan */
+    std::set<std::string> permissionsPostponed_;
+    /** Servers extensions added: id to the extension's */
+    std::map<std::string, std::string> extensionServers_;
+    struct ExtensionAdapter {
+        std::string ext;
+        ExtensionDebugAdapter adapter;
+    };
+    std::map<std::string, ExtensionAdapter> extensionAdapters_;
+    /** Takes away the servers and debug adapters [ext] added: the packs' serve their languages again */
+    void removeExtensionServers(const std::string& ext);
+    /** The open files of [languages] go to their server, as it changed */
+    void reopenForLanguages(const std::vector<std::string>& languages);
     std::unique_ptr<Runs> runs_;
     std::unique_ptr<OutputView> runView_;
     std::unique_ptr<Tests> tests_;

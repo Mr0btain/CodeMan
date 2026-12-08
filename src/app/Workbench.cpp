@@ -188,7 +188,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
              "view.toggleDebug", "view.toggleTests"}},
     {"git", {"vcs.commit", "vcs.push", "vcs.pull", "vcs.fetch", "vcs.cancelNetwork", "vcs.branches", "vcs.newBranch",
              "vcs.annotate", "vcs.showDiff", "vcs.refresh", "view.toggleCommit", "view.toggleGit"}},
-    {"tools", {"extensions.restart", "view.tool.extensions"}},
+    {"tools", {"extensions.restart", "extensions.permissions", "view.tool.extensions"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -798,9 +798,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             return std::nullopt;
         return root_.generic_string();
     };
-    services.readFile = [this](const std::string&, const std::string& path, std::string& text) {
+    services.readFile = [this](const std::string& ext, const std::string& path, std::string& text) {
         fs::path file;
-        if (std::string error = extensionPath(path, file, false); !error.empty())
+        if (std::string error = extensionPath(ext, path, file, false); !error.empty())
             return error;
         if (const EditorTab* tab = editors_->find(file)) {
             text = tab->editor->buffer().text();
@@ -816,9 +816,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         text.assign(std::istreambuf_iterator<char>(in), {});
         return in.bad() ? "can't read " + file.generic_string() : std::string();
     };
-    services.writeFile = [this](const std::string&, const std::string& path, const std::string& text) {
+    services.writeFile = [this](const std::string& ext, const std::string& path, const std::string& text) {
         fs::path file;
-        if (std::string error = extensionPath(path, file, true); !error.empty())
+        if (std::string error = extensionPath(ext, path, file, true); !error.empty())
             return error;
         // An open document changes in its editor, where it can be undone
         if (EditorTab* tab = editors_->find(file)) {
@@ -832,18 +832,19 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         fs::create_directories(file.parent_path(), ec);
         // Checked again now the folders are there, and never through a link at the end
         fs::path checked;
-        if (std::string error = extensionPath(file.parent_path().generic_string(), checked, true); !error.empty())
+        if (std::string error = extensionPath(ext, file.parent_path().generic_string(), checked, true); !error.empty())
             return error;
-        if (fs::is_symlink(fs::symlink_status(file, ec)))
+        const bool anywhere = extensions_->permissions(ext) & PermissionFiles;
+        if (!anywhere && fs::is_symlink(fs::symlink_status(file, ec)))
             return "extensions can't write through a link: " + file.generic_string();
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out << text;
         out.close();
         return out ? std::string() : "can't write " + file.generic_string();
     };
-    services.listDir = [this](const std::string&, const std::string& path, std::vector<ExtensionDirEntry>& entries) {
+    services.listDir = [this](const std::string& ext, const std::string& path, std::vector<ExtensionDirEntry>& entries) {
         fs::path dir;
-        if (std::string error = extensionPath(path, dir, false); !error.empty())
+        if (std::string error = extensionPath(ext, path, dir, false); !error.empty())
             return error;
         std::error_code ec;
         if (!fs::is_directory(dir, ec))
@@ -872,9 +873,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         const Selection& primary = tab->editor->model().primary();
         return ExtensionSelection{tab->path.generic_string(), position(primary.anchor), position(primary.caret)};
     };
-    services.open = [this](const std::string&, const std::string& path, std::optional<std::uint32_t> line) {
+    services.open = [this](const std::string& ext, const std::string& path, std::optional<std::uint32_t> line) {
         fs::path file;
-        if (std::string error = extensionPath(path, file, false); !error.empty())
+        if (std::string error = extensionPath(ext, path, file, false); !error.empty())
             return error;
         std::error_code ec;
         if (!fs::is_regular_file(file, ec) && !editors_->find(file))
@@ -882,9 +883,9 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         openAtLine(file, line.value_or(0), {});
         return editors_->find(file) ? std::string() : "can't open " + file.generic_string();
     };
-    services.applyEdits = [this](const std::string&, const std::string& path, const std::vector<ExtensionEdit>& edits) {
+    services.applyEdits = [this](const std::string& ext, const std::string& path, const std::vector<ExtensionEdit>& edits) {
         fs::path file;
-        if (std::string error = extensionPath(path, file, true); !error.empty())
+        if (std::string error = extensionPath(ext, path, file, true); !error.empty())
             return error;
         EditorTab* tab = editors_->find(file);
         if (!tab)
@@ -962,8 +963,78 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     services.started = [this](const std::string& ext) {
         extensionLog_->addLine("[" + ext + "] started", -1, "success", false);
     };
+    services.registerLanguageServer = [this](const std::string& ext, const ExtensionLanguageServer& s) -> std::string {
+        if (!(extensions_->permissions(ext) & PermissionProcess))
+            return "the extension doesn't have the process permission";
+        for (const std::string& language : s.languages)
+            if (!packRegistry().language(language))
+                return "there's no language " + language;
+        LanguageServerDef def;
+        def.id = s.id;
+        def.name = s.name;
+        def.languages = s.languages;
+        def.command = s.command;
+        def.pack = ext;
+        try {
+            if (!s.initializationOptions.empty())
+                def.initializationOptions = nlohmann::json::parse(s.initializationOptions);
+            if (!s.settings.empty())
+                def.settings = nlohmann::json::parse(s.settings);
+        } catch (const nlohmann::json::exception& e) {
+            return std::string("not JSON: ") + e.what();
+        }
+        // Whatever served those languages lets go of their files: the new one serves them
+        for (const std::string& id : servers_->ids()) {
+            const LanguageServerDef* old = packRegistry().server(id);
+            const bool overlaps = old && std::any_of(old->languages.begin(), old->languages.end(), [&](const auto& l) {
+                return std::find(s.languages.begin(), s.languages.end(), l) != s.languages.end();
+            });
+            if (!old || old->id == s.id || overlaps)
+                servers_->forget(id);
+        }
+        packRegistry().addServer(std::move(def));
+        extensionServers_[s.id] = ext;
+        extensionLog_->addLine("[" + ext + "] language server " + s.name + " for " + s.languages.front() +
+                                   (s.languages.size() > 1 ? " and more" : ""),
+                               -1, "", false);
+        reopenForLanguages(s.languages);
+        return {};
+    };
+    services.registerDebugAdapter = [this](const std::string& ext, const ExtensionDebugAdapter& adapter) -> std::string {
+        if (!(extensions_->permissions(ext) & PermissionProcess))
+            return "the extension doesn't have the process permission";
+        extensionAdapters_[adapter.id] = {ext, adapter};
+        return {};
+    };
+    services.startDebugging = [this](const std::string& ext, const std::string& id, const std::string& name,
+                                     const std::string& configuration) -> std::string {
+        if (!(extensions_->permissions(ext) & PermissionProcess))
+            return "the extension doesn't have the process permission";
+        const auto it = extensionAdapters_.find(id);
+        if (it == extensionAdapters_.end() || it->second.ext != ext)
+            return "there's no debug adapter " + id + ": add it first";
+        nlohmann::json launch;
+        try {
+            launch = nlohmann::json::parse(configuration);
+        } catch (const nlohmann::json::exception& e) {
+            return std::string("the configuration isn't JSON: ") + e.what();
+        }
+        if (!launch.is_object())
+            return "the configuration must be a JSON object";
+        const ExtensionDebugAdapter& adapter = it->second.adapter;
+        if (!hasProject())
+            return "open a project to debug in";
+        const fs::path dir = root_;
+        if (!debugs_->debugWith(name.empty() ? adapter.name : name, dir,
+                                DebugAdapter{DebugAdapter::Kind::Other, adapter.id, adapter.command, 0}, std::move(launch),
+                                adapter.name))
+            return adapter.name + " didn't start";
+        tools_->show("debug", false);
+        return {};
+    };
     services.stopped = [this](const std::string& ext, const std::string& why) {
         removeExtensionStatus(ext);
+        removeExtensionServers(ext);
         extensionLog_->addLine("[" + ext + "] stopped" + (why.empty() ? "" : ": " + why), -1, why.empty() ? "" : "error",
                                false);
         if (!why.empty())
@@ -1124,8 +1195,208 @@ void Workbench::startCodeExtension(const std::string& id)
         message(pack->name + ": can't read " + file.string(), "Show Log", [this] { tools_->show("extensions"); });
         return;
     }
-    extensionLog_->addLine("[" + id + "] starting " + file.string(), -1, "", false);
-    extensions_->start(id, std::move(bytes));
+    // What it asks for and the user hasn't answered: asked first, and it starts after
+    std::vector<std::string> unanswered;
+    for (const std::string& name : pack->permissions)
+        if (!permissionAnswer(id, name))
+            unanswered.push_back(name);
+    if (!unanswered.empty() && !permissionsPostponed_.count(id)) {
+        askExtensionPermissions(id, std::move(unanswered));
+        return;
+    }
+    const std::uint32_t granted = grantedPermissions(*pack);
+    std::string allowed;
+    for (std::size_t i = 0; i < std::size(permissionNames); ++i)
+        if (granted & (1u << i))
+            allowed += (allowed.empty() ? "" : ", ") + std::string(permissionNames[i]);
+    extensionLog_->addLine("[" + id + "] starting " + file.string() + (allowed.empty() ? "" : ", allowed " + allowed), -1,
+                           "", false);
+    extensions_->start(id, std::move(bytes), granted, pack->folder.string());
+}
+
+std::optional<bool> Workbench::permissionAnswer(const std::string& ext, const std::string& name) const
+{
+    // The user's own settings: a project's could otherwise grant an extension anything
+    const nlohmann::json all = settings_.userValue("extensions.permissions");
+    if (!all.is_object())
+        return std::nullopt;
+    const auto it = all.find(ext);
+    if (it == all.end() || !it->is_object())
+        return std::nullopt;
+    const auto answer = it->find(name);
+    if (answer == it->end() || !answer->is_boolean())
+        return std::nullopt;
+    return answer->get<bool>();
+}
+
+void Workbench::setPermissionAnswers(const std::string& ext, const std::vector<std::string>& names, bool allow)
+{
+    nlohmann::json all = settings_.userValue("extensions.permissions");
+    if (!all.is_object())
+        all = nlohmann::json::object();
+    if (!all[ext].is_object())
+        all[ext] = nlohmann::json::object();
+    for (const std::string& name : names)
+        all[ext][name] = allow;
+    if (!settings_.set("extensions.permissions", all))
+        message("Couldn't save the answer in your settings: you'll be asked again", "", {});
+}
+
+std::uint32_t Workbench::grantedPermissions(const PackInfo& pack) const
+{
+    std::uint32_t bits = 0;
+    for (const std::string& name : pack.permissions)
+        if (permissionAnswer(pack.id, name).value_or(false))
+            bits |= permissionBit(name);
+    return bits;
+}
+
+namespace {
+
+/** What a permission lets an extension do, for the user deciding */
+std::string permissionMeaning(const std::string& name)
+{
+    if (name == "files")
+        return "Read and change any of your files, not only this project's, and the ones the build and git run";
+    if (name == "process")
+        return "Run programs on this computer, such as language servers and debug adapters. A program can do "
+               "anything you can";
+    if (name == "network")
+        return "Connect to the internet";
+    if (name == "commands")
+        return "Run any of CodeMan's commands, such as Build, Push and Trust Project";
+    return name;
+}
+
+} // namespace
+
+void Workbench::askExtensionPermissions(const std::string& id, std::vector<std::string> names)
+{
+    for (const auto& [queued, list] : permissionAsks_)
+        if (queued == id)
+            return;
+    permissionAsks_.emplace_back(id, std::move(names));
+    if (!askingPermissions_)
+        showNextPermissionAsk();
+}
+
+void Workbench::showNextPermissionAsk()
+{
+    if (permissionAsks_.empty()) {
+        askingPermissions_ = false;
+        return;
+    }
+    askingPermissions_ = true;
+    auto [id, names] = permissionAsks_.front();
+    permissionAsks_.pop_front();
+    const std::string name = extensionName(id);
+    // Answered once: closing the dialog after a button says nothing more
+    auto answered = std::make_shared<bool>(false);
+    auto answer = [this, id, names, answered](std::optional<bool> allow) {
+        if (*answered)
+            return;
+        *answered = true;
+        if (allow)
+            setPermissionAnswers(id, names, *allow);
+        else
+            permissionsPostponed_.insert(id);
+        startCodeExtension(id);
+        // The next one after this dialog has gone
+        app_.post([this] { showNextPermissionAsk(); });
+    };
+    tmui::Dialog dialog = tmui::Dialog::open(
+        app_.context(),
+        {.title = "Allow " + name + " to do more?",
+         .description = "The extension " + name + " asks to:",
+         .maxWidth = 480.f,
+         .dismissOnOutsideClick = false,
+         .onDismiss = [answer] { answer(std::nullopt); }});
+    if (Rml::Element* content = dialog.content()) {
+        for (const std::string& permission : names)
+            setText(addDiv(content, "tm-body cm-permission"), "\u2022 " + permissionMeaning(permission));
+        setText(addDiv(content, "tm-caption tm-muted"),
+                "Allow it only if you trust where it came from. You can change this with Extension Permissions, in "
+                "the Tools menu.");
+    }
+    dialog.addAction("Don't Allow", {.variant = tmui::Variant::Secondary}, [answer, dialog]() mutable {
+        answer(false);
+        dialog.close();
+    });
+    dialog.addAction("Allow", {.variant = tmui::Variant::Primary}, [answer, dialog]() mutable {
+        answer(true);
+        dialog.close();
+    });
+}
+
+void Workbench::showExtensionPermissions()
+{
+    struct Entry {
+        std::string ext;
+        std::string permission;
+    };
+    std::vector<Entry> entries;
+    std::vector<std::string> texts;
+    for (const PackInfo& pack : packRegistry().packs())
+        for (const std::string& permission : pack.permissions) {
+            const std::optional<bool> answer = permissionAnswer(pack.id, permission);
+            entries.push_back({pack.id, permission});
+            texts.push_back(pack.name + ": " + permission + " \u2014 " +
+                            (!answer ? "not asked yet" : *answer ? "allowed" : "not allowed"));
+        }
+    if (entries.empty()) {
+        message("No extension asks for permissions", "", {});
+        return;
+    }
+    auto source = [this, entries, texts](const std::string& query) {
+        std::vector<QuickItem> out;
+        for (std::size_t i = 0; i < texts.size(); ++i) {
+            const FuzzyMatch match = fuzzyMatch(query, texts[i]);
+            if (!query.empty() && !match.matched)
+                continue;
+            const Entry entry = entries[i];
+            out.push_back({.text = texts[i], .positions = match.positions, .run = [this, entry] {
+                               // Choosing one turns it the other way, and the extension starts again with it
+                               const bool allow = !permissionAnswer(entry.ext, entry.permission).value_or(false);
+                               setPermissionAnswers(entry.ext, {entry.permission}, allow);
+                               message(extensionName(entry.ext) + ": " + entry.permission +
+                                           (allow ? " allowed" : " not allowed"),
+                                       "", {});
+                               startCodeExtension(entry.ext);
+                           }});
+        }
+        return out;
+    };
+    quick_.open("Extension Permissions: choose one to change it", "Type to filter", std::move(source));
+}
+
+void Workbench::removeExtensionServers(const std::string& ext)
+{
+    std::vector<std::string> languages;
+    for (auto it = extensionServers_.begin(); it != extensionServers_.end();) {
+        if (it->second != ext) {
+            ++it;
+            continue;
+        }
+        if (const LanguageServerDef* def = packRegistry().server(it->first))
+            languages.insert(languages.end(), def->languages.begin(), def->languages.end());
+        servers_->forget(it->first);
+        packRegistry().removeServer(it->first);
+        it = extensionServers_.erase(it);
+    }
+    for (auto it = extensionAdapters_.begin(); it != extensionAdapters_.end();)
+        it = it->second.ext == ext ? extensionAdapters_.erase(it) : std::next(it);
+    if (!languages.empty())
+        reopenForLanguages(languages);
+}
+
+void Workbench::reopenForLanguages(const std::vector<std::string>& languages)
+{
+    for (int group = 0; group < editors_->groupCount(); ++group)
+        for (EditorTab* tab : editors_->tabs(group)) {
+            const LanguageDef* language = packRegistry().forFile(tab->path);
+            if (language && std::find(languages.begin(), languages.end(), language->id) != languages.end())
+                servers_->opened(*tab);
+        }
 }
 
 void Workbench::addDeclaredCommands(const PackInfo& pack)
@@ -1163,12 +1434,15 @@ bool Workbench::extensionMayRun(const std::string& ext, const std::string& id) c
 {
     if (const auto owner = extensionCommands_.find(id); owner != extensionCommands_.end())
         return owner->second == ext;
+    // Granted commands: any of CodeMan's
+    if (extensions_ && (extensions_->permissions(ext) & PermissionCommands))
+        return commands_.find(id) != nullptr;
     // A command that edits works on the focused editor, which may be any file (and autosave writes it): only one the
     // extension could write itself
     if (id.rfind("edit.", 0) == 0 || id == "code.reformat" || id == "code.autoIndent") {
         const EditorTab* tab = editors_->active();
         fs::path file;
-        if (tab && !extensionPath(tab->path.generic_string(), file, true).empty())
+        if (tab && !extensionPath(ext, tab->path.generic_string(), file, true).empty())
             return false;
     }
     // Commands that show, find, move or edit in the open editors: nothing that runs a program, changes git or settings,
@@ -1188,13 +1462,19 @@ bool Workbench::extensionMayRun(const std::string& ext, const std::string& id) c
                        [&](const char* prefix) { return id.rfind(prefix, 0) == 0; });
 }
 
-std::string Workbench::extensionPath(const std::string& path, fs::path& out, bool write) const
+std::string Workbench::extensionPath(const std::string& ext, const std::string& path, fs::path& out, bool write) const
 {
-    if (!hasProject())
-        return "no project is open";
     const fs::path given(path);
     if (path.empty() || !given.is_absolute())
         return "not an absolute path: " + path;
+    // Granted files: anywhere the user can
+    if (!ext.empty() && extensions_ && (extensions_->permissions(ext) & PermissionFiles)) {
+        std::error_code ec;
+        out = fs::weakly_canonical(given, ec).lexically_normal();
+        return ec ? "can't reach " + path : std::string();
+    }
+    if (!hasProject())
+        return "no project is open";
     // Links are followed: one in the project that leads out of it is outside it. A link that leads nowhere can't be
     // followed to see where it would write (weakly_canonical would take it for a new name), so it's refused
     std::error_code ec;
@@ -1800,6 +2080,8 @@ void Workbench::addCommands()
                    [this] { return hasProject() && editors_->active(); }});
 
     commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
+    commands_.add({"extensions.permissions", "Extension Permissions\u2026", "Extensions",
+                   [this] { showExtensionPermissions(); }, {}, "lock"});
     commands_.add({"extensions.restart", "Restart Extensions", "Extensions",
                    [this] {
                        for (const PackInfo& pack : packRegistry().packs())

@@ -5,7 +5,9 @@ in a sandbox each.
 
 - `wit/extension.wit`: the API, a WIT package (`codeman:extension@0.1.0`). An extension targets its `extension`
   world: it imports `host` (log, messages, commands), `workspace` (the project's files, documents, edits, events)
-  and `window` (status bar items, quick pick, input), and exports `activate`, `run-command` and `on-event`.
+  and `window` (status bar items, quick pick, input), and exports `activate`, `run-command` and `on-event`. With
+  the permissions the user grants it, it also has `process` (running programs), `network` (HTTP requests) and
+  `servers` (language servers and debug adapters it starts).
 
 Templates for Rust and C++ and the documentation come later in Phase 8. Until then, `tests/extensions/hello` is a
 working extension in C, built by `tests/extensions/build.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk)

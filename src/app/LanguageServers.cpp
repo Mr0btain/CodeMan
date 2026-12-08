@@ -74,7 +74,7 @@ void LanguageServers::start(Server& server)
     const LanguageServerDef& def = *server.def;
     server.client.reset();
     server.progress.clear();
-    ++server.generation;
+    server.generation = ++generations_;
     server.launchSettings = settings_.userValue("lsp." + def.id + ".path").dump() + settings_.userValue("lsp." + def.id + ".java").dump() +
                             settings_.userValue("lsp." + def.id + ".args").dump() + settings_.userValue("lsp." + def.id + ".bundles").dump();
     server.bundles = 0;
@@ -593,12 +593,30 @@ void LanguageServers::stop(const std::string& id)
     if (it == servers_.end())
         return;
     Server& server = *it->second;
-    ++server.generation;
+    server.generation = ++generations_;
     server.client.reset();
     server.progress.clear();
     server.state = State::Stopped;
     clearDiagnostics(server);
     status();
+}
+
+void LanguageServers::forget(const std::string& id)
+{
+    auto it = servers_.find(id);
+    if (it == servers_.end())
+        return;
+    stop(id);
+    servers_.erase(it);
+    status();
+}
+
+std::vector<std::string> LanguageServers::ids() const
+{
+    std::vector<std::string> out;
+    for (const auto& [id, server] : servers_)
+        out.push_back(id);
+    return out;
 }
 
 LspClient* LanguageServers::clientFor(const EditorTab& tab)

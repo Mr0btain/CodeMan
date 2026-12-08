@@ -1,5 +1,7 @@
 #include "ext/WasmHost.hpp"
 
+#include "core/Process.hpp"
+
 #include <wasi.h>
 #include <wasmtime.h>
 
@@ -8,9 +10,13 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <string_view>
 #include <thread>
@@ -31,6 +37,9 @@ constexpr std::string_view typesInterface = "codeman:extension/types@0.1.0";
 constexpr std::string_view hostInterface = "codeman:extension/host@0.1.0";
 constexpr std::string_view workspaceInterface = "codeman:extension/workspace@0.1.0";
 constexpr std::string_view windowInterface = "codeman:extension/window@0.1.0";
+constexpr std::string_view processInterface = "codeman:extension/process@0.1.0";
+constexpr std::string_view networkInterface = "codeman:extension/network@0.1.0";
+constexpr std::string_view debugInterface = "codeman:extension/servers@0.1.0";
 
 // How much of an extension's text reaches the UI: more is cut, with "…"
 constexpr std::size_t maxMessage = 8 * 1024;
@@ -341,6 +350,13 @@ struct Extension {
     std::atomic<ExtensionHost::State> state{ExtensionHost::State::Starting};
     /** The event kinds it subscribed to (EventBits) */
     std::atomic<std::uint32_t> subscribed{0};
+    /** What the user granted it (ExtensionPermission bits) */
+    std::atomic<std::uint32_t> permissions{0};
+    /** Its own folder: a relative program it runs is there */
+    std::string folder;
+    /** The program it's waiting for, if any: stopping it ends that too */
+    std::mutex processMutex;
+    cm::Process* process = nullptr;
 
     // Its thread only
     wasmtime_component_t* component = nullptr;
@@ -786,6 +802,372 @@ wasmtime_error_t* hostInput(Extension& ext, const std::vector<const Val*>& args,
 
 // --- Running it ---
 
+// --- permissions, programs, the network, servers and debug adapters ---
+
+Val s32Val(std::int32_t n)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_S32;
+    v.of.s32 = n;
+    return v;
+}
+
+Val u16Val(std::uint16_t n)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_U16;
+    v.of.u16 = n;
+    return v;
+}
+
+std::vector<std::string> stringsOf(const Val& v)
+{
+    const Val& list = need(v, WASMTIME_COMPONENT_LIST);
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < list.of.list.size; ++i)
+        out.push_back(stringOf(list.of.list.data[i]));
+    return out;
+}
+
+std::optional<std::string> optionalString(const Val& v)
+{
+    const Val& option = need(v, WASMTIME_COMPONENT_OPTION);
+    if (!option.of.option)
+        return std::nullopt;
+    return stringOf(*option.of.option);
+}
+
+/** [bytes] as UTF-8: what isn't is replaced with U+FFFD, as a component's strings must be UTF-8 */
+std::string validUtf8(const std::string& bytes)
+{
+    std::string out;
+    out.reserve(bytes.size());
+    for (std::size_t i = 0; i < bytes.size();) {
+        const unsigned char c = static_cast<unsigned char>(bytes[i]);
+        const std::size_t extra = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : 4;
+        bool ok = extra < 4 && i + extra < bytes.size();
+        char32_t cp = extra == 0 ? c : c & (0x3F >> extra);
+        for (std::size_t k = 1; ok && k <= extra; ++k) {
+            if ((static_cast<unsigned char>(bytes[i + k]) & 0xC0) != 0x80)
+                ok = false;
+            else
+                cp = (cp << 6) | (static_cast<unsigned char>(bytes[i + k]) & 0x3F);
+        }
+        // Overlong forms, surrogates and past U+10FFFF aren't UTF-8 either
+        if (ok && ((extra == 1 && cp < 0x80) || (extra == 2 && cp < 0x800) || (extra == 3 && cp < 0x10000) ||
+                   (cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF))
+            ok = false;
+        if (ok) {
+            out.append(bytes, i, extra + 1);
+            i += extra + 1;
+        } else {
+            out += "\xEF\xBF\xBD";
+            ++i;
+        }
+    }
+    return out;
+}
+
+/** Empty if [ext] has [bit], else why not, for its result's error */
+std::string lacks(const Extension& ext, std::uint32_t bit)
+{
+    if (ext.permissions & bit)
+        return {};
+    for (std::size_t i = 0; i < std::size(permissionNames); ++i)
+        if (bit == 1u << i)
+            return "the extension doesn't have the " + std::string(permissionNames[i]) +
+                   " permission: ask for it in the manifest's \"permissions\"";
+    return "not permitted";
+}
+
+/** A relative program with a folder in it ("bin/zls") is in the extension's own folder; anything else is as given */
+std::string resolveProgram(const Extension& ext, const std::string& program)
+{
+    const std::filesystem::path given(program);
+    if (given.is_absolute() || !given.has_parent_path() || ext.folder.empty())
+        return program;
+    return (std::filesystem::path(ext.folder) / given).lexically_normal().string();
+}
+
+/**
+ * Runs [argv] to its end, with [input] on its stdin, and its stdout and stderr together, up to [cap] bytes (the rest
+ * is read and dropped). Stopping the extension kills it. The wait doesn't count toward the call's time limit
+ */
+struct RunResult {
+    std::string error;
+    int exitCode = -1;
+    std::string output;
+    bool truncated = false;
+    /** The last bytes of all of it, cut or not: what a program ends with (curl's status) */
+    std::string tail;
+};
+RunResult runProgram(Extension& ext, const std::vector<std::string>& argv, const std::string& cwd,
+                     const std::optional<std::string>& input, std::size_t cap)
+{
+    RunResult result;
+    const Clock::time_point began = Clock::now();
+    ProcessOptions options;
+    options.workingDir = cwd;
+    options.mergeErrors = true;
+    options.tree = true;
+    options.session = true;
+    std::unique_ptr<Process> process = Process::start(argv, options);
+    if (!process) {
+        result.error = "couldn't start " + argv[0];
+        return result;
+    }
+    {
+        std::lock_guard lock(ext.processMutex);
+        ext.process = process.get();
+        if (ext.stopping)
+            process->terminate();
+    }
+    std::thread writer([&] {
+        if (input)
+            process->write(*input);
+        process->closeInput();
+    });
+    char buffer[16384];
+    while (const std::size_t n = process->read(buffer, sizeof buffer)) {
+        const std::size_t room = cap - std::min(cap, result.output.size());
+        result.output.append(buffer, std::min(n, room));
+        if (n > room)
+            result.truncated = true;
+        result.tail.append(buffer, n);
+        if (result.tail.size() > 256)
+            result.tail.erase(0, result.tail.size() - 256);
+    }
+    writer.join();
+    result.exitCode = process->wait();
+    {
+        std::lock_guard lock(ext.processMutex);
+        ext.process = nullptr;
+    }
+    ext.callStart += Clock::now() - began;
+    return result;
+}
+
+wasmtime_error_t* hostPermissions(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 0, results, 1);
+    std::vector<std::string_view> names;
+    for (std::size_t i = 0; i < std::size(permissionNames); ++i)
+        if (ext.permissions & (1u << i))
+            names.push_back(permissionNames[i]);
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_FLAGS;
+    wasmtime_component_valflags_new_uninit(&v.of.flags, names.size());
+    for (std::size_t i = 0; i < names.size(); ++i)
+        wasm_name_new(&v.of.flags.data[i], names[i].size(), names[i].data());
+    out[0] = v;
+    return nullptr;
+}
+
+wasmtime_error_t* hostRun(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 4, results, 1);
+    std::vector<std::string> argv = stringsOf(*args[1]);
+    argv.insert(argv.begin(), stringOf(*args[0]));
+    const std::optional<std::string> cwd = optionalString(*args[2]);
+    const std::optional<std::string> input = optionalString(*args[3]);
+    if (std::string why = lacks(ext, PermissionProcess); !why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    if (argv[0].empty()) {
+        out[0] = errVal("no program");
+        return nullptr;
+    }
+    argv[0] = resolveProgram(ext, argv[0]);
+    RunResult run = runProgram(ext, argv, cwd.value_or(std::string()), input, ext.host->limits.outputBytes);
+    if (ext.stopping)
+        return stoppedError();
+    if (!run.error.empty()) {
+        out[0] = errVal(run.error);
+        return nullptr;
+    }
+    out[0] = okVal(recordVal({{"exit-code", s32Val(run.exitCode)},
+                              {"output", stringVal(validUtf8(run.output))},
+                              {"truncated", boolVal(run.truncated)}}));
+    return nullptr;
+}
+
+/** A header name: a token, so it can't start an option or a file name for curl ("@file") */
+bool isToken(const std::string& s)
+{
+    static constexpr std::string_view extra = "!#$%&'*+-.^_`|~";
+    return !s.empty() && s.size() <= 256 && std::all_of(s.begin(), s.end(), [](unsigned char c) {
+        return std::isalnum(c) || extra.find(char(c)) != std::string_view::npos;
+    });
+}
+
+wasmtime_error_t* hostFetch(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 1, results, 1);
+    const Val& request = *args[0];
+    const std::string method = stringOf(field(request, "method"));
+    const std::string url = stringOf(field(request, "url"));
+    std::vector<std::pair<std::string, std::string>> headers;
+    const Val& list = need(field(request, "headers"), WASMTIME_COMPONENT_LIST);
+    for (std::size_t i = 0; i < list.of.list.size; ++i)
+        headers.emplace_back(stringOf(field(list.of.list.data[i], "name")), stringOf(field(list.of.list.data[i], "value")));
+    const std::optional<std::string> body = optionalString(field(request, "body"));
+    auto fail = [&](const std::string& why) {
+        out[0] = errVal(why);
+        return nullptr;
+    };
+    if (std::string why = lacks(ext, PermissionNetwork); !why.empty())
+        return fail(why);
+    // http and https only: file:// would read what the files permission guards
+    std::string scheme = url.substr(0, url.find(':'));
+    std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if ((scheme != "http" && scheme != "https") || url.find_first_of("\r\n") != std::string::npos)
+        return fail("only http and https URLs can be fetched");
+    if (method.empty() || method.size() > 16 ||
+        !std::all_of(method.begin(), method.end(), [](unsigned char c) { return c >= 'A' && c <= 'Z'; }))
+        return fail("a method is upper-case letters (GET, POST)");
+    for (const auto& [name, value] : headers)
+        if (!isToken(name) || value.find_first_of("\r\n") != std::string::npos)
+            return fail("a header can't be " + clip(name, 100));
+    const std::string curl = findOnPath("curl");
+    if (curl.empty())
+        return fail("curl wasn't found, and CodeMan makes requests with it");
+    // A marker after the body, with the status after it: the body can be anything
+    std::random_device random;
+    char marker[40];
+    std::snprintf(marker, sizeof marker, "\n--codeman-%08x%08x--", random(), random());
+    const auto& limits = ext.host->limits;
+    // -q first: no ~/.curlrc. --globoff: brackets in the URL are the URL's
+    std::vector<std::string> argv = {curl, "-q", "--silent", "--show-error", "--globoff", "--location",
+                                     "--proto", "=http,https", "--proto-redir", "=http,https", "--max-redirs", "10",
+                                     "--max-time", std::to_string(limits.fetchTime.count()), "--request", method,
+                                     "--write-out", std::string(marker) + "%{http_code}", "--url", url};
+    for (const auto& [name, value] : headers) {
+        argv.push_back("--header");
+        argv.push_back(name + ": " + value);
+    }
+    if (body) {
+        argv.push_back("--data-binary");
+        argv.push_back("@-");
+    }
+    RunResult run = runProgram(ext, argv, {}, body, limits.outputBytes);
+    if (ext.stopping)
+        return stoppedError();
+    if (!run.error.empty())
+        return fail(run.error);
+    // The status is at the end, past the cut if there was one
+    const std::size_t inTail = run.tail.rfind(marker);
+    std::size_t at = run.output.rfind(marker);
+    if (run.exitCode != 0 || inTail == std::string::npos) {
+        // curl's own message is the last line
+        std::string message = run.output.substr(0, at == std::string::npos ? run.output.size() : at);
+        while (!message.empty() && (message.back() == '\n' || message.back() == '\r'))
+            message.pop_back();
+        message = message.substr(message.rfind('\n') == std::string::npos ? 0 : message.rfind('\n') + 1);
+        return fail(clip(validUtf8(message.empty() ? "the request failed" : message), maxMessage));
+    }
+    const int status = std::atoi(run.tail.c_str() + inTail + std::strlen(marker));
+    if (at == std::string::npos)
+        at = run.output.size();
+    std::string content = run.output.substr(0, at);
+    const bool truncated = run.truncated;
+    out[0] = okVal(recordVal({{"status", u16Val(std::uint16_t(status))},
+                              {"body", stringVal(validUtf8(content))},
+                              {"truncated", boolVal(truncated)}}));
+    return nullptr;
+}
+
+/** Checks an id the extension names something by: "<ext>.<name>", short */
+std::string badId(const Extension& ext, const std::string& id)
+{
+    const std::string prefix = ext.id + ".";
+    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0 || id.size() > maxTitle)
+        return "an id must start with \"" + prefix + "\"";
+    return {};
+}
+
+wasmtime_error_t* hostRegisterServer(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 1, results, 1);
+    const Val& v = *args[0];
+    ExtensionLanguageServer server{stringOf(field(v, "id")), clip(stringOf(field(v, "name")), maxTitle),
+                                   stringsOf(field(v, "languages")), stringsOf(field(v, "command")),
+                                   optionalString(field(v, "initialization-options")).value_or(std::string()),
+                                   optionalString(field(v, "settings")).value_or(std::string())};
+    std::string why = lacks(ext, PermissionProcess);
+    if (why.empty())
+        why = badId(ext, server.id);
+    if (why.empty() && (server.command.empty() || server.command[0].empty()))
+        why = "a server needs a command";
+    if (why.empty() && server.languages.empty())
+        why = "a server needs a language to serve";
+    if (!why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    server.command[0] = resolveProgram(ext, server.command[0]);
+    if (server.name.empty())
+        server.name = server.id;
+    const auto error = ext.askUiNow<std::string>([host = ext.host, id = ext.id, server = std::move(server)] {
+        return host->services.registerLanguageServer ? host->services.registerLanguageServer(id, server) : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostRegisterAdapter(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 1, results, 1);
+    const Val& v = *args[0];
+    ExtensionDebugAdapter adapter{stringOf(field(v, "id")), clip(stringOf(field(v, "name")), maxTitle),
+                                  stringsOf(field(v, "command"))};
+    std::string why = lacks(ext, PermissionProcess);
+    if (why.empty())
+        why = badId(ext, adapter.id);
+    if (why.empty() && (adapter.command.empty() || adapter.command[0].empty()))
+        why = "an adapter needs a command";
+    if (!why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    adapter.command[0] = resolveProgram(ext, adapter.command[0]);
+    if (adapter.name.empty())
+        adapter.name = adapter.id;
+    const auto error = ext.askUiNow<std::string>([host = ext.host, id = ext.id, adapter = std::move(adapter)] {
+        return host->services.registerDebugAdapter ? host->services.registerDebugAdapter(id, adapter) : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostStartDebugging(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 3, results, 1);
+    const std::string adapter = stringOf(*args[0]);
+    const std::string name = clip(stringOf(*args[1]), maxTitle);
+    const std::string configuration = stringOf(*args[2]);
+    std::string why = lacks(ext, PermissionProcess);
+    if (why.empty())
+        why = badId(ext, adapter);
+    if (!why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    const auto error = ext.askUiNow<std::string>([host = ext.host, id = ext.id, adapter, name, configuration] {
+        return host->services.startDebugging ? host->services.startDebugging(id, adapter, name, configuration)
+                                             : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+
 wasmtime_error_t* onDeadline(wasmtime_context_t* context, void*, std::uint64_t* delta,
                              wasmtime_update_deadline_kind_t* kind)
 {
@@ -1015,6 +1397,11 @@ void ExtensionHost::Impl::stopExtension(const std::shared_ptr<Extension>& ext)
 {
     ext->stopping = true;
     {
+        std::lock_guard lock(ext->processMutex);
+        if (ext->process)
+            ext->process->terminate();
+    }
+    {
         std::lock_guard lock(ext->mutex);
         ext->quit = true;
     }
@@ -1071,7 +1458,8 @@ ExtensionHost::ExtensionHost(ExtensionServices services, ExtensionLimits limits)
     define(hostInterface, {{"log", hostFunc<hostLog>},
                            {"show-message", hostFunc<hostShowMessage>},
                            {"register-command", hostFunc<hostRegisterCommand>},
-                           {"execute-command", hostFunc<hostExecuteCommand>}});
+                           {"execute-command", hostFunc<hostExecuteCommand>},
+                           {"granted", hostFunc<hostPermissions>}});
     define(workspaceInterface, {{"root", hostFunc<hostRoot>},
                                 {"read-file", hostFunc<hostReadFile>},
                                 {"write-file", hostFunc<hostWriteFile>},
@@ -1084,6 +1472,11 @@ ExtensionHost::ExtensionHost(ExtensionServices services, ExtensionLimits limits)
     define(windowInterface, {{"set-status", hostFunc<hostSetStatus>},
                              {"quick-pick", hostFunc<hostQuickPick>},
                              {"input", hostFunc<hostInput>}});
+    define(processInterface, {{"run", hostFunc<hostRun>}});
+    define(networkInterface, {{"fetch", hostFunc<hostFetch>}});
+    define(debugInterface, {{"register-language-server", hostFunc<hostRegisterServer>},
+                            {"register-debug-adapter", hostFunc<hostRegisterAdapter>},
+                            {"start-debugging", hostFunc<hostStartDebugging>}});
     wasmtime_component_linker_instance_delete(root);
     impl_->ticker = std::thread([impl = impl_.get()] { impl->tickLoop(); });
 }
@@ -1099,6 +1492,11 @@ ExtensionHost::~ExtensionHost()
     // Ask them all first, so they wind down together
     for (const auto& ext : all) {
         ext->stopping = true;
+        {
+            std::lock_guard lock(ext->processMutex);
+            if (ext->process)
+                ext->process->terminate();
+        }
         {
             std::lock_guard lock(ext->mutex);
             ext->quit = true;
@@ -1119,9 +1517,16 @@ ExtensionHost::~ExtensionHost()
 
 void ExtensionHost::start(const std::string& id, std::string component)
 {
+    start(id, std::move(component), 0, {});
+}
+
+void ExtensionHost::start(const std::string& id, std::string component, std::uint32_t permissions, std::string folder)
+{
     stop(id);
     auto ext = std::make_shared<Extension>();
     ext->id = id;
+    ext->permissions = permissions;
+    ext->folder = std::move(folder);
     ext->host = impl_.get();
     ext->selfRef = ext;
     {
@@ -1178,6 +1583,18 @@ void ExtensionHost::stop(const std::string& id)
 {
     if (std::shared_ptr<Extension> ext = impl_->find(id))
         impl_->stopExtension(ext);
+}
+
+void ExtensionHost::setPermissions(const std::string& id, std::uint32_t permissions)
+{
+    if (std::shared_ptr<Extension> ext = impl_->find(id))
+        ext->permissions = permissions;
+}
+
+std::uint32_t ExtensionHost::permissions(const std::string& id) const
+{
+    std::shared_ptr<Extension> ext = impl_->find(id);
+    return ext ? ext->permissions.load() : 0;
 }
 
 ExtensionHost::State ExtensionHost::state(const std::string& id) const

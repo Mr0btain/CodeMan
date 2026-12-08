@@ -10,6 +10,7 @@
 #include <cctype>
 #include <fstream>
 #include <map>
+#include <set>
 #include <sstream>
 #include <system_error>
 
@@ -263,6 +264,21 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
                     info.commands.push_back(std::move(command));
             }
     }
+    if (const Json permissions = manifest.value("permissions", Json()); !permissions.is_null()) {
+        static const std::set<std::string> known = {"files", "process", "network", "commands"};
+        if (info.main.empty())
+            fail("\"permissions\" are for a \"main\"");
+        else if (!permissions.is_array())
+            fail("\"permissions\" must be a list");
+        else
+            for (const Json& entry : permissions) {
+                if (!entry.is_string() || !known.count(entry.get<std::string>()))
+                    fail("there's no permission " + entry.dump() + ": they're files, process, network and commands");
+                else if (std::find(info.permissions.begin(), info.permissions.end(), entry.get<std::string>()) ==
+                         info.permissions.end())
+                    info.permissions.push_back(entry.get<std::string>());
+            }
+    }
 
     const Json languages = manifest.value("languages", Json::array());
     for (const Json& entry : languages.is_array() ? languages : Json::array()) try {
@@ -448,6 +464,22 @@ const LanguageServerDef* PackRegistry::serverFor(const std::string& languageId) 
         if (std::find((*it)->languages.begin(), (*it)->languages.end(), languageId) != (*it)->languages.end())
             return it->get();
     return nullptr;
+}
+
+const LanguageServerDef* PackRegistry::addServer(LanguageServerDef def)
+{
+    removeServer(def.id);
+    servers_.push_back(std::make_unique<LanguageServerDef>(std::move(def)));
+    return servers_.back().get();
+}
+
+bool PackRegistry::removeServer(const std::string& id)
+{
+    const auto it = std::find_if(servers_.begin(), servers_.end(), [&](const auto& s) { return s->id == id; });
+    if (it == servers_.end())
+        return false;
+    servers_.erase(it);
+    return true;
 }
 
 const LanguageServerDef* PackRegistry::server(const std::string& id) const

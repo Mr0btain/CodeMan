@@ -65,11 +65,24 @@ interface types {
         closed,
         project,
     }
+
+    /// What an extension may do beyond its sandbox. It asks in its manifest ("permissions": ["process"]), and the
+    /// user grants them, once
+    flags permissions {
+        /// Read and write any file the user can, not only the project's
+        files,
+        /// Run programs, and start language servers and debug adapters
+        process,
+        /// Make HTTP requests
+        network,
+        /// Run any command, not only its own and the few that only show, find, move or edit
+        commands,
+    }
 }
 
 /// What CodeMan does for an extension
 interface host {
-    use types.{level};
+    use types.{level, permissions};
 
     /// A line in the extension's log, in the Extensions window. Its stdout and stderr go there too
     log: func(level: level, message: string);
@@ -82,11 +95,17 @@ interface host {
     /// named in the manifest are there before the extension starts, and needn't be added
     register-command: func(id: string, title: string) -> result<_, string>;
 
-    /// Runs any command by id, as a menu would ("file.save"). False if there's none, or it's unavailable now
+    /// Runs a command by id, as a menu would ("editor.nextTab"). False if there's none, it's unavailable now, or the
+    /// extension may not run it: without the `commands` permission, only its own, and ones that show, find, move or
+    /// edit in the editors
     execute-command: func(id: string) -> bool;
+
+    /// What the user granted it
+    granted: func() -> permissions;
 }
 
-/// The project, its files and the open documents. Files are read and written inside the project's folder only
+/// The project, its files and the open documents. Files are read and written inside the project's folder only, and
+/// never the ones the build or git act on by themselves (CMakeLists.txt, .git, ...), unless the user granted `files`
 interface workspace {
     use types.{text-edit, selection, dir-entry, event-kinds};
 
@@ -124,12 +143,96 @@ interface window {
     input: func(title: string, placeholder: string, value: string) -> option<string>;
 }
 
+/// Running programs. Needs the `process` permission
+interface process {
+    record output {
+        /// -1 if a signal ended it
+        exit-code: s32,
+        /// Its stdout and stderr, together, as they came. Bytes that aren't UTF-8 are replaced
+        output: string,
+        /// More came than CodeMan keeps (16 MB), and was dropped
+        truncated: bool,
+    }
+
+    /// Runs [program] with [args] in [cwd] (the user's folder if none) until it ends, with [input] on its stdin, and
+    /// waits: as long as it takes, which doesn't count toward the call's time limit. A program named with a folder
+    /// but not absolute ("bin/zls") is in the extension's own folder; a bare name is looked for on PATH
+    run: func(program: string, args: list<string>, cwd: option<string>, input: option<string>) -> result<output, string>;
+}
+
+/// HTTP requests. Needs the `network` permission
+interface network {
+    record header {
+        name: string,
+        value: string,
+    }
+
+    record request {
+        /// "GET", "POST", ...
+        method: string,
+        /// http or https only
+        url: string,
+        headers: list<header>,
+        body: option<string>,
+    }
+
+    record response {
+        status: u16,
+        /// Bytes that aren't UTF-8 are replaced
+        body: string,
+        /// It was longer than CodeMan keeps (16 MB)
+        truncated: bool,
+    }
+
+    /// Makes a request and waits, up to two minutes, following redirects. An error if there was no answer; any answer,
+    /// 404 too, is a response
+    fetch: func(request: request) -> result<response, string>;
+}
+
+/// Language servers and debug adapters an extension starts. Needs the `process` permission
+interface servers {
+    record language-server {
+        /// "<extension id>.<name>"
+        id: string,
+        name: string,
+        /// The languages it serves, by id ("zig"): their files go to it, in place of a pack's server
+        languages: list<string>,
+        /// The program and its arguments, found as `process.run` finds one
+        command: list<string>,
+        /// JSON
+        initialization-options: option<string>,
+        /// JSON: what it's told in workspace/configuration and didChangeConfiguration
+        settings: option<string>,
+    }
+
+    /// Adds a server, or replaces one the extension added. It starts when a file of its languages is open, and stops
+    /// when the extension does
+    register-language-server: func(server: language-server) -> result<_, string>;
+
+    record debug-adapter {
+        /// "<extension id>.<name>"
+        id: string,
+        name: string,
+        /// A program that speaks the Debug Adapter Protocol on stdin and stdout
+        command: list<string>,
+    }
+
+    register-debug-adapter: func(adapter: debug-adapter) -> result<_, string>;
+
+    /// Debugs with an adapter the extension added: [configuration] (JSON) is the launch request's arguments, as the
+    /// adapter takes them. [name] is what the Debug window calls the session
+    start-debugging: func(adapter: string, name: string, configuration: string) -> result<_, string>;
+}
+
 world extension {
     use types.{event};
 
     import host;
     import workspace;
     import window;
+    import process;
+    import network;
+    import servers;
 
     /// Called once, after the extension loads. An error stops it, and the user sees the message
     export activate: func() -> result<_, string>;

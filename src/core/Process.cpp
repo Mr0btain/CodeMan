@@ -6,6 +6,8 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <atomic>
+#include <mutex>
 #include <thread>
 
 #ifdef _WIN32
@@ -293,15 +295,32 @@ struct Process::Impl {
     pid_t pid = -1;
     int input = -1;
     int output = -1;
-    bool exited = false;
+    // Reaping it and killing it go one at a time (terminate() comes from another thread): once reaped, its pid can be
+    // another process's, which mustn't be killed
+    std::mutex reap;
+    std::atomic<bool> exited{false};
     int exitCode = -1;
     // Its own process group, when started as a tree
     bool group = false;
 
-    /** Kills it, or its group */
+    /** Kills it, or its group. Hold [reap] */
     void kill() const { ::kill(group ? -pid : pid, SIGKILL); }
 
-    void record(int status) { exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1; }
+    /** Reaps it, now it has exited (or now, if it has). Hold [reap] */
+    void reaped(int status)
+    {
+        exited = true;
+        exitCode = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    }
+
+    /** Waits for it to exit without reaping it, so its pid stays its own until reaped under [reap] */
+    void waitForExit() const
+    {
+        siginfo_t info{};
+        while (waitid(P_PID, id_t(pid), &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {
+        }
+    }
+
 
     ~Impl()
     {
@@ -449,34 +468,49 @@ void Process::stop(int timeoutMs)
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     int status = 0;
     while (std::chrono::steady_clock::now() < deadline) {
-        if (waitpid(impl_->pid, &status, WNOHANG) == impl_->pid) {
-            impl_->exited = true;
-            impl_->record(status);
-            return;
+        {
+            std::lock_guard lock(impl_->reap);
+            if (impl_->exited)
+                return;
+            if (waitpid(impl_->pid, &status, WNOHANG) == impl_->pid) {
+                impl_->reaped(status);
+                return;
+            }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    impl_->kill();
-    waitpid(impl_->pid, &status, 0);
-    impl_->exited = true;
-    impl_->record(status);
+    {
+        std::lock_guard lock(impl_->reap);
+        if (impl_->exited)
+            return;
+        impl_->kill();
+    }
+    impl_->waitForExit();
+    std::lock_guard lock(impl_->reap);
+    if (!impl_->exited && waitpid(impl_->pid, &status, 0) == impl_->pid)
+        impl_->reaped(status);
 }
 
 void Process::terminate()
 {
+    std::lock_guard lock(impl_->reap);
     if (impl_->pid > 0 && !impl_->exited)
         impl_->kill();
 }
 
 int Process::wait()
 {
-    if (impl_->exited || impl_->pid < 0)
+    if (impl_->pid < 0)
         return impl_->exitCode;
+    if (!impl_->exited)
+        impl_->waitForExit();
+    std::lock_guard lock(impl_->reap);
     int status = 0;
-    while (waitpid(impl_->pid, &status, 0) < 0 && errno == EINTR) {
+    if (!impl_->exited) {
+        while (waitpid(impl_->pid, &status, 0) < 0 && errno == EINTR) {
+        }
+        impl_->reaped(status);
     }
-    impl_->exited = true;
-    impl_->record(status);
     return impl_->exitCode;
 }
 

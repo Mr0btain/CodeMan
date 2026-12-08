@@ -35,6 +35,18 @@ void ExtensionHost::start(const std::string& id, std::string)
         });
 }
 
+void ExtensionHost::start(const std::string& id, std::string component, std::uint32_t, std::string)
+{
+    start(id, std::move(component));
+}
+
+void ExtensionHost::setPermissions(const std::string&, std::uint32_t) {}
+
+std::uint32_t ExtensionHost::permissions(const std::string&) const
+{
+    return 0;
+}
+
 void ExtensionHost::runCommand(const std::string&, const std::string&) {}
 void ExtensionHost::event(const ExtensionEvent&) {}
 void ExtensionHost::stop(const std::string&) {}

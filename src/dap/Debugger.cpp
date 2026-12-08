@@ -21,6 +21,8 @@ std::string adapterId(DebugAdapter::Kind kind)
         return "codelldb";
     case DebugAdapter::Kind::Java:
         return "java";
+    case DebugAdapter::Kind::Other:
+        return "other";
     }
     return "gdb";
 }
@@ -201,6 +203,7 @@ std::optional<DebugAdapter> findDebugAdapter(const std::string& choice, const st
         case DebugAdapter::Kind::CodeLldb:
             return codelldb();
         case DebugAdapter::Kind::Java:
+        case DebugAdapter::Kind::Other:
             break;
         }
         return std::optional<DebugAdapter>();

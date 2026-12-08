@@ -16,11 +16,59 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace cm {
 
 enum class ExtensionLevel { Info, Warning, Error };
+
+/**
+ * What an extension may do beyond its sandbox, as it asks in its manifest ("permissions") and the user grants: bits.
+ * - files: read and write any file the user can, not only the project's (and the build files it can't otherwise)
+ * - process: run programs, and start language servers and debug adapters
+ * - network: HTTP requests
+ * - commands: run any command, not only its own and the harmless ones
+ * Process and files are as good as everything the user can do: the user is told so.
+ */
+enum ExtensionPermission : std::uint32_t {
+    PermissionFiles = 1,
+    PermissionProcess = 2,
+    PermissionNetwork = 4,
+    PermissionCommands = 8,
+};
+inline constexpr std::string_view permissionNames[] = {"files", "process", "network", "commands"};
+
+/** "process" -> PermissionProcess; 0 for a name that isn't one */
+inline std::uint32_t permissionBit(std::string_view name)
+{
+    for (std::size_t i = 0; i < std::size(permissionNames); ++i)
+        if (permissionNames[i] == name)
+            return 1u << i;
+    return 0;
+}
+
+/** A language server an extension starts: its command, for the languages it serves */
+struct ExtensionLanguageServer {
+    /** "<ext>.<name>" */
+    std::string id;
+    std::string name;
+    /** Language ids, as packs name them ("zig") */
+    std::vector<std::string> languages;
+    /** The program and its arguments; a relative program with a slash is in the extension's folder */
+    std::vector<std::string> command;
+    /** JSON, or empty */
+    std::string initializationOptions;
+    std::string settings;
+};
+
+/** A debug adapter an extension starts: one that speaks DAP on stdin and stdout */
+struct ExtensionDebugAdapter {
+    /** "<ext>.<name>" */
+    std::string id;
+    std::string name;
+    std::vector<std::string> command;
+};
 
 /** A place in a document: lines and columns from 0, columns in bytes */
 struct ExtensionPosition {
@@ -101,6 +149,15 @@ struct ExtensionServices {
                        const std::string& value, ExtensionReply<std::optional<std::string>> reply)>
         input;
 
+    // Language servers and debug adapters (the host checks the process permission first). Each returns an error, or
+    // empty
+    /** Adds (or replaces) a server: it serves its languages' files from now on, in place of a pack's */
+    std::function<std::string(const std::string& ext, const ExtensionLanguageServer& server)> registerLanguageServer;
+    std::function<std::string(const std::string& ext, const ExtensionDebugAdapter& adapter)> registerDebugAdapter;
+    /** Starts debugging with adapter [adapter] (one it added), sending [configuration] (JSON) as the launch request */
+    std::function<std::string(const std::string& ext, const std::string& adapter, const std::string& name,
+                              const std::string& configuration)>
+        startDebugging;
     /** It's running: loaded, and activate returned */
     std::function<void(const std::string& ext)> started;
     /** It stopped: it failed to load or activate, trapped, ran too long, or was stopped ([why] is empty then) */
@@ -117,6 +174,10 @@ struct ExtensionLimits {
      * with a note. Text is cut too: 8 KB for a message, 200 bytes for a title
      */
     int postsPerCall = 1000;
+    /** The most of a program's output, or an HTTP response, an extension gets; the rest is cut */
+    std::size_t outputBytes = 16u << 20;
+    /** How long an HTTP request may take */
+    std::chrono::seconds fetchTime{120};
 };
 
 class ExtensionHost {
@@ -140,6 +201,14 @@ public:
      * id is stopped first
      */
     void start(const std::string& id, std::string component);
+    /**
+     * The same, granting it [permissions] (ExtensionPermission bits). [folder] is the extension's own: a relative
+     * program it runs is in it
+     */
+    void start(const std::string& id, std::string component, std::uint32_t permissions, std::string folder);
+    /** Changes what a running extension may do, from its next host call on */
+    void setPermissions(const std::string& id, std::uint32_t permissions);
+    std::uint32_t permissions(const std::string& id) const;
     /** Calls the extension's run-command with [command]; queued after anything it's doing */
     void runCommand(const std::string& id, const std::string& command);
     /**

@@ -232,6 +232,44 @@ TEST_CASE("a code extension declares its commands, with keys and menus, in its m
     CHECK(packs.errors().size() == 3);
 }
 
+TEST_CASE("a code extension asks for permissions in its manifest, and only ones there are")
+{
+    TempDir dir;
+    dir.write("tool/codeman-extension.json",
+              R"({ "id": "tool", "main": "tool.wasm", "permissions": ["process", "network", "process", "root"] })");
+    dir.write("nocode/codeman-extension.json", R"({ "id": "nocode", "permissions": ["files"] })");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    const cm::PackInfo* tool = nullptr;
+    for (const cm::PackInfo& p : packs.packs())
+        if (p.id == "tool")
+            tool = &p;
+    REQUIRE(tool);
+    CHECK(tool->permissions == std::vector<std::string>{"process", "network"});
+    // "root", and permissions without code to have them
+    CHECK(packs.errors().size() == 2);
+}
+
+TEST_CASE("a server added at run time serves its languages until it's removed")
+{
+    cm::PackRegistry packs;
+    cm::LanguageServerDef first;
+    first.id = "pack";
+    first.languages = {"zig"};
+    packs.addServer(first);
+    cm::LanguageServerDef added;
+    added.id = "ext.zls";
+    added.languages = {"zig"};
+    packs.addServer(added);
+    CHECK(packs.serverFor("zig")->id == "ext.zls");
+    added.command = {"again"};
+    packs.addServer(added); // the same id: replaced, not added twice
+    CHECK(packs.server("ext.zls")->command == std::vector<std::string>{"again"});
+    CHECK(packs.removeServer("ext.zls"));
+    CHECK(packs.serverFor("zig")->id == "pack");
+    CHECK_FALSE(packs.removeServer("ext.zls"));
+}
+
 TEST_CASE("background parses find folds, and the outline while it's wanted, on their thread")
 {
     auto syntax = cm::Syntax::create(cm::cppLanguage());

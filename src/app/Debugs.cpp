@@ -236,6 +236,7 @@ bool Debugs::debug(const RunConfiguration& config, const fs::path& projectRoot, 
     if (busy())
         stop();
     adapter_ = *adapter;
+    adapterName_ = adapter_.id;
     config_ = config;
     current_ = config.name;
     root_ = projectRoot;
@@ -280,9 +281,32 @@ void Debugs::buildFinished(bool ok)
 bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRoot, int port, Json launch,
                        const std::string& adapterId, const std::string& adapterName)
 {
+    const std::string shown = "java " + launch.value("mainClass", std::string());
+    const bool started = begin(config, projectRoot, DebugAdapter{DebugAdapter::Kind::Java, adapterId, {}, port},
+                               std::move(launch), adapterName, shown);
+    if (!started)
+        line("Couldn't connect to " + adapterName + " on port " + std::to_string(port), "error");
+    return started;
+}
+
+bool Debugs::debugWith(const std::string& name, const fs::path& projectRoot, DebugAdapter adapter, Json launch,
+                       const std::string& adapterName)
+{
+    RunConfiguration config;
+    config.name = name;
+    const std::string program = adapter.command.empty() ? std::string() : adapter.command.front();
+    const bool started = begin(config, projectRoot, std::move(adapter), std::move(launch), adapterName, name);
+    if (!started)
+        line(adapterName + " didn't start (" + program + ")", "error");
+    return started;
+}
+
+bool Debugs::begin(const RunConfiguration& config, const fs::path& projectRoot, DebugAdapter adapter, Json launch,
+                   const std::string& adapterName, const std::string& shown)
+{
     if (busy())
         stop();
-    adapter_ = DebugAdapter{DebugAdapter::Kind::Java, adapterId, {}, port};
+    adapter_ = std::move(adapter);
     adapterName_ = adapterName;
     config_ = config;
     current_ = config.name;
@@ -295,7 +319,6 @@ bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRo
     attaching_ = false;
     if (onStart)
         onStart();
-    const std::string shown = "java " + launch.value("mainClass", std::string());
     const bool started = startAdapter(projectRoot, [this, launch, shown] {
         line("$ " + shown, "note");
         client_->request("launch", launch,
@@ -308,7 +331,6 @@ bool Debugs::debugJava(const RunConfiguration& config, const fs::path& projectRo
                          orElse([this](const std::string& why) { ended(adapterName_ + " couldn't start the program: " + why); }));
     });
     if (!started) {
-        line("Couldn't connect to " + adapterName + " on port " + std::to_string(port), "error");
         ++sessions_;
         state_ = State::Failed;
         changed();
@@ -357,9 +379,11 @@ bool Debugs::startAdapter(const fs::path& dir, std::function<void()> next)
         app_.post([this, alive, generation, expected] {
             if (alive.expired() || generation != generation_ || expected)
                 return;
-            ended(state_ == State::Starting && !configured_
+            const bool early = state_ == State::Starting && !configured_;
+            ended(!early ? "The debugger exited."
+                  : adapter_.kind == DebugAdapter::Kind::Gdb
                       ? "The debugger exited before the program started. gdb needs version 14 or newer for DAP."
-                      : "The debugger exited.");
+                      : adapterName_ + " exited before the program started.");
         });
     };
     client_ = DapClient::start(std::move(options));
@@ -420,6 +444,7 @@ bool Debugs::attach(int pid, const std::string& name, const fs::path& program, c
     if (busy())
         stop();
     adapter_ = *adapter;
+    adapterName_ = adapter_.id;
     config_ = {};
     current_ = name + " (" + std::to_string(pid) + ")";
     root_ = projectRoot;

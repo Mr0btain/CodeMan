@@ -1,6 +1,6 @@
 # Phase 8: Extensions v2 and the SDK
 
-Status: **in progress**. Parts 1 and 2 are done.
+Status: **in progress**. Parts 1, 2 and 3 are done.
 
 The goal is Tier 2 from the plan: extensions with code, for what a manifest can't say. They're WebAssembly
 components run in wasmtime, each in a sandbox of its own, against an API written in WIT (`sdk/wit/`). Then an
@@ -146,7 +146,54 @@ bytes of UTF-8, as the editor keeps its text.
 - **Values are checked.** Each host function reads records by field name and checks each value's kind; anything
   else traps the extension instead of being misread.
 
-## Self-test (269 of 269 pass)
+## Permissions, servers and debug adapters (part 3)
+
+What an extension can do beyond its sandbox, it asks for in its manifest, and the user decides, once:
+
+```json
+"permissions": ["process", "network"]
+```
+
+| Permission | What it allows |
+| --- | --- |
+| `files` | Read and write any file the user can, not only the project's, and the files the build and git act on |
+| `process` | Run programs (`process.run`), and start language servers and debug adapters (`servers`) |
+| `network` | HTTP requests (`network.fetch`) |
+| `commands` | Run any of CodeMan's commands, not only its own and the harmless ones |
+
+- **Asked before it starts.** An extension that asks for a permission the user hasn't answered doesn't start until
+  they have: a dialog says what each permission allows, in plain words (`process`: "A program can do anything you
+  can"), with Allow and Don't Allow. One dialog at a time, so several new extensions queue. Don't Allow starts it
+  without them; closing the dialog without an answer starts it without them this time, and asks again next time.
+  An update that asks for something new asks about only that.
+- **Kept in the user's own settings** (`extensions.permissions`, `{"hello": {"process": true}}`), and read from
+  there only: a project's `.codeman/settings.json` comes with whatever was cloned, and could otherwise grant an
+  extension anything. The self-test checks that one that tries doesn't.
+- **Changed with Extension Permissions** (Tools menu, and Find Action): every permission an extension asked for,
+  allowed, not, or not asked yet. Choosing one turns it the other way and starts the extension again with it.
+- **Checked by the host, on every call.** A call without the permission returns an error that says which one is
+  missing and that it goes in the manifest; it doesn't trap. A permission taken away from a running extension is
+  refused from its next call. `host.granted()` says what it has. Only what the manifest asks for can be granted.
+- **`process.run`** runs a program to its end, with optional input on its stdin and its stdout and stderr together
+  (16 MB kept, the rest dropped and `truncated` set; bytes that aren't UTF-8 replaced). A program with a folder in its
+  name but not absolute (`bin/zls`) is in the extension's own folder, so it can ship one. It runs in a process group
+  and session of its own, so it can't wait on CodeMan's terminal, and stopping the extension kills it and what it
+  started. The wait, however long, doesn't count toward the 2 s limit.
+- **`network.fetch`** makes an HTTP request with curl, as CodeMan's downloads do: a method, a URL, headers and a body,
+  following redirects, for up to two minutes. Only http and https, redirects too: `file://` would read files the
+  network permission doesn't cover. curl reads no `.curlrc` (`-q`), doesn't treat brackets in the URL as a pattern,
+  and gets headers only as `Name: value` with a token for a name (no `@file`), so nothing in a request can become one
+  of its options. Any answer is a response, a 404 too; no answer is an error.
+- **`servers.register-language-server`**: a server for some languages, with its command, initialization options and
+  settings. It's added after the packs' servers, so it serves those languages' files in their place: the pack's
+  server lets go of them and they open in the new one at once. It's an ordinary server from then on (the status
+  bar, restarts, `lsp.<id>.enabled`). When the extension stops, for whatever reason, its servers go, and the packs'
+  serve the files again.
+- **`servers.register-debug-adapter`** and **`start-debugging`**: an adapter that speaks DAP on stdio, and a session
+  with it, the extension giving the launch request's arguments (it knows what its adapter takes). The session is an
+  ordinary one in the Debug window: breakpoints, stepping, variables, the console. Starting one needs a project open.
+
+## Self-test (275 of 275 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
@@ -157,8 +204,16 @@ that Restart Extensions starts it again.
 For part 2 it declares commands in its manifest (there before it starts, with their keys), writes, reads and lists
 files in the project, is refused a path outside it and the Push command, wraps the editor's selection in one undoable
 edit, is refused build files and `.git` at any depth and in any case, and a link that leads nowhere, runs an editing
-command only on a file it could write, is told of a save, shows a status bar item (gone when it stops), and gets the user's choice from a quick pick,
-and none when it's closed.
+command only on a file it could write, is told of a save, shows a status bar item (gone when it stops), and gets the
+user's choice from a quick pick, and none when it's closed.
+
+For part 3 its manifest asks for `process`, and a project's settings try to grant it: the extension waits for the
+user's answer anyway. Don't Allow starts it without the permission, and running a program is refused. Extension
+Permissions then allows it, the extension starts again, and `cat` gives back what it was piped. It adds a language
+server for C++, which takes the open `main.cpp` from clangd; when it stops, clangd has the file again. The unit tests
+cover the rest: each call refused without its permission, a permission taken away while it runs, a program's wait not
+counting toward the time limit and ending when the extension stops, `file://` refused in any case, and requests to a
+local HTTP server (a 200 and a 404).
 
 ## Findings
 
@@ -192,3 +247,12 @@ and none when it's closed.
 9. **One tool-window check failed once.** "Clicking a bar button opens its window" failed in one self-test run
    and passed in the runs before and after it, with nothing changed in between. It runs before any extension code
    does.
+10. **`Process::terminate` could kill the wrong process.** It's meant for another thread while one waits, and part 3
+    is the first to do that (stopping an extension that waits for a program). ThreadSanitizer found the race on
+    `exited`, and behind it a worse one: a kill just after `waitpid` reaped the child goes to whatever process has
+    its pid next. Now `wait()` waits with `waitid(WNOWAIT)`, which leaves the child a zombie so its pid stays its
+    own, and reaps it under a lock that `terminate()` takes too.
+11. **A server added again under the same id could take the old one's messages.** Its generation started from 0
+    again, which the old process's late replies could match. Generations now count across all servers.
+12. **WIT names can't be reused across kinds.** `permissions` as both a flags type and a function in the same
+    interface is a duplicate name, so the function is `granted`.

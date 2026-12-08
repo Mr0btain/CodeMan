@@ -16,8 +16,8 @@
 namespace cm {
 
 struct DebugAdapter {
-    /** Java: java-debug, in JDT LS, listening on [port] */
-    enum class Kind { Gdb, LldbDap, CodeLldb, Java };
+    /** Java: java-debug, in JDT LS, listening on [port]. Other: a code extension's, given its launch arguments */
+    enum class Kind { Gdb, LldbDap, CodeLldb, Java, Other };
     Kind kind = Kind::Gdb;
     /** "gdb", "lldb-dap" or "codelldb": the adapterID, and the value of debugger.adapter */
     std::string id;

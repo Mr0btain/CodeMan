@@ -855,15 +855,43 @@ public:
                           { "id": "hello.status", "title": "Hello Status" }, { "id": "hello.pick", "title": "Hello Pick" },
                           { "id": "hello.ask", "title": "Hello Ask" },
                           { "id": "hello.protected", "title": "Hello Protected" },
-                          { "id": "hello.edit", "title": "Hello Edit" } ] })");
+                          { "id": "hello.edit", "title": "Hello Edit" },
+                          { "id": "hello.granted", "title": "Hello Granted" }, { "id": "hello.cat", "title": "Hello Cat" },
+                          { "id": "hello.server", "title": "Hello Server" } ],
+                        "permissions": ["process"] })");
             auto& host = bench_.extensionHost();
             auto& commands = bench_.commands();
             // One of the app's own, under the extension's prefix: the extension tries to add it too
             commands.add({"hello.taken", "Taken", "Self-test", [] {}});
+            // Part 3: a project's settings that would grant the permission it asks for, which they can't
+            writeFile(project_ / ".codeman/settings.json",
+                      R"({ "extensions": { "permissions": { "hello": { "process": true } } } })");
+            bench_.settings().reload();
             bench_.loadExtensions(packs);
             check("Commands it declares are there before it starts, with their keys",
                   commands.find("hello.files") && commands.find("hello.files")->title == "Hello Files" &&
                       bench_.keymap().shortcutText("hello.files") == "Ctrl+Alt+Shift+F9");
+            auto button = [&](const std::string& text) -> Rml::Element* {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementList buttons;
+                    app_.context()->GetDocument(d)->GetElementsByTagName(buttons, "tm-button");
+                    for (Rml::Element* b : buttons)
+                        if (b->GetInnerRML().find(text) != std::string::npos && b->IsVisible())
+                            return b;
+                }
+                return nullptr;
+            };
+            const bool asked = waitFor([&] { return button("Don't Allow") != nullptr; }, 3000);
+            check("An extension that asks for a permission waits for the user, and a project's settings can't answer",
+                  asked && host.state("hello") == cm::ExtensionHost::State::Stopped);
+            frames(2); // laid out, to be clicked
+            if (Rml::Element* dont = button("Don't Allow"))
+                click(dont);
+            check("Don't Allow closes it, and the extension starts without the permission",
+                  waitFor([&] { return !button("Don't Allow"); }, 3000) &&
+                      bench_.settings().userValue("extensions.permissions")["hello"]["process"] == false);
+            fs::remove(project_ / ".codeman/settings.json");
+            bench_.settings().reload();
             const bool started = waitFor([&] { return commands.find("hello.greet") != nullptr; }, 10000);
             check("A code extension starts, and its command is added",
                   started && host.state("hello") == cm::ExtensionHost::State::Running &&
@@ -986,7 +1014,44 @@ public:
             waitFor([&] { return quick.isOpen(); }, 5000);
             key(SDLK_ESCAPE);
             check("Closing it chooses nothing", logged("[hello] picked nothing"));
+
+            // Part 3: permissions. It was refused process above, and runs without it
+            commands.run("hello.granted");
+            commands.run("hello.cat");
+            check("Refused a permission, it runs without it",
+                  logged("[hello] granted nothing") &&
+                      logged("[hello] run refused: the extension doesn't have the process permission: ask for it in "
+                             "the manifest's \"permissions\""));
+            commands.run("extensions.permissions");
+            const bool listed = waitFor([&] { return quick.isOpen(); }, 3000);
+            bool toggled = false;
+            const auto listedItems = quick.items();
+            for (const auto& item : listedItems)
+                if (item.text.rfind("Hello: process", 0) == 0) {
+                    item.run();
+                    toggled = true;
+                    break;
+                }
+            quick.close();
+            const bool restarted = waitFor([&] { return host.state("hello") == cm::ExtensionHost::State::Running &&
+                                                        host.permissions("hello") == cm::PermissionProcess; },
+                                           10000);
+            commands.run("hello.cat");
+            check("Extension Permissions allows it, and it runs programs from then on",
+                  listed && toggled && restarted && logged("[hello] exit 0: piped in") &&
+                      bench_.settings().userValue("extensions.permissions")["hello"]["process"] == true);
+            bench_.openAt(project_ / "src/main.cpp", 0, 0);
+            frames(1);
+            EditorTab* cppTab = bench_.editors().active();
+            const std::string before3 = cppTab ? bench_.languageServers().serverIdFor(*cppTab) : "";
+            commands.run("hello.server");
+            check("It adds a language server, which serves its language's files in place of the pack's",
+                  logged("[hello] server added") && cppTab &&
+                      waitFor([&] { return bench_.languageServers().serverIdFor(*cppTab) == "hello.lsp"; }, 3000));
             host.stop("hello");
+            check("Its server goes when it stops, and the pack's serves the files again",
+                  cppTab && waitFor([&] { return bench_.languageServers().serverIdFor(*cppTab) == before3; }, 3000) &&
+                      !cm::packRegistry().server("hello.lsp"));
             check("Its status bar item goes when it stops",
                   waitFor([&] { return document_->GetElementById("status-extensions")->GetNumChildren() == 0; }, 5000));
             fs::remove_all(project_ / "out");

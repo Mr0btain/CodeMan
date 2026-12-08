@@ -198,6 +198,103 @@ bool exports_extension_run_command(extension_string_t* id, extension_string_t* e
         }
         return true;
     }
+    if (is(id, "hello.granted")) {
+        codeman_extension_host_permissions_t p = codeman_extension_host_granted();
+        char line[96] = "granted";
+        if (!p)
+            strcat(line, " nothing");
+        if (p & CODEMAN_EXTENSION_TYPES_PERMISSIONS_FILES)
+            strcat(line, " files");
+        if (p & CODEMAN_EXTENSION_TYPES_PERMISSIONS_PROCESS)
+            strcat(line, " process");
+        if (p & CODEMAN_EXTENSION_TYPES_PERMISSIONS_NETWORK)
+            strcat(line, " network");
+        if (p & CODEMAN_EXTENSION_TYPES_PERMISSIONS_COMMANDS)
+            strcat(line, " commands");
+        say(INFO, line);
+        return true;
+    }
+    if (is(id, "hello.cat")) {
+        // cat gives back its input: the program's output, through the process permission
+        extension_string_t program = str("cat"), input = str("piped in"), err;
+        extension_list_string_t args = {NULL, 0};
+        codeman_extension_process_output_t output;
+        if (codeman_extension_process_run(&program, &args, NULL, &input, &output, &err)) {
+            char line[64];
+            snprintf(line, sizeof line, "exit %d: ", (int)output.exit_code);
+            sayWith(line, &output.output);
+            codeman_extension_process_output_free(&output);
+        } else {
+            sayWith("run refused: ", &err);
+            extension_string_free(&err);
+        }
+        return true;
+    }
+    if (is(id, "hello.sleep")) {
+        // A program that takes long: the wait isn't the call's time, and stopping the extension ends it
+        extension_string_t program = str("sleep"), thirty = str("30"), err;
+        extension_list_string_t args = {&thirty, 1};
+        codeman_extension_process_output_t output;
+        if (codeman_extension_process_run(&program, &args, NULL, NULL, &output, &err)) {
+            say(INFO, "slept");
+            codeman_extension_process_output_free(&output);
+        } else {
+            sayWith("run refused: ", &err);
+            extension_string_free(&err);
+        }
+        return true;
+    }
+    if (is(id, "hello.fetch")) {
+        extension_string_t title = str("URL"), placeholder = str(""), value = str(""), url;
+        if (!codeman_extension_window_input(&title, &placeholder, &value, &url))
+            return true;
+        codeman_extension_network_request_t request = {str("GET"), url, {NULL, 0}, {false}};
+        codeman_extension_network_response_t response;
+        extension_string_t err;
+        if (codeman_extension_network_fetch(&request, &response, &err)) {
+            char line[64];
+            snprintf(line, sizeof line, "status %d: ", (int)response.status);
+            sayWith(line, &response.body);
+            codeman_extension_network_response_free(&response);
+        } else {
+            sayWith("fetch failed: ", &err);
+            extension_string_free(&err);
+        }
+        extension_string_free(&url);
+        return true;
+    }
+    if (is(id, "hello.server")) {
+        extension_string_t languages[1] = {str("cpp")};
+        extension_string_t command[2] = {str("bin/hello-lsp"), str("--stdio")};
+        codeman_extension_servers_language_server_t server = {
+            str("hello.lsp"), str("Hello LSP"), {languages, 1}, {command, 2}, {false}, {false}};
+        extension_string_t err;
+        if (codeman_extension_servers_register_language_server(&server, &err)) {
+            say(INFO, "server added");
+        } else {
+            sayWith("server refused: ", &err);
+            extension_string_free(&err);
+        }
+        return true;
+    }
+    if (is(id, "hello.debug")) {
+        extension_string_t command[1] = {str("hello-dap")};
+        codeman_extension_servers_debug_adapter_t adapter = {str("hello.dap"), str("Hello DAP"), {command, 1}};
+        extension_string_t err;
+        if (!codeman_extension_servers_register_debug_adapter(&adapter, &err)) {
+            sayWith("adapter refused: ", &err);
+            extension_string_free(&err);
+            return true;
+        }
+        extension_string_t which = str("hello.dap"), name = str("Hello Session"), config = str("{\"program\": \"demo\"}");
+        if (codeman_extension_servers_start_debugging(&which, &name, &config, &err)) {
+            say(INFO, "debugging");
+        } else {
+            sayWith("debug refused: ", &err);
+            extension_string_free(&err);
+        }
+        return true;
+    }
     if (is(id, "hello.edit")) {
         // An editing command, on whatever the focused editor has
         extension_string_t c = str("edit.moveLineDown");

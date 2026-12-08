@@ -128,6 +128,12 @@ public:
      */
     bool debugJava(const RunConfiguration& config, const std::filesystem::path& projectRoot, int port, nlohmann::json launch,
                    const std::string& adapterId = "java", const std::string& adapterName = "java-debug");
+    /**
+     * Debugs with [adapter] as it is (a code extension's: its command, speaking DAP on stdio), sending [launch] as the
+     * launch request's arguments. [name] is the session's; [adapterName] is for messages. False if it couldn't start
+     */
+    bool debugWith(const std::string& name, const std::filesystem::path& projectRoot, DebugAdapter adapter,
+                   nlohmann::json launch, const std::string& adapterName);
 
     void resume();
     void pause();
@@ -224,6 +230,9 @@ public:
 private:
     void launch();
     /** Starts the adapter in [dir] and initializes it; [then] sends launch or attach. False if it didn't start */
+    /** Starts a session with [adapter], launching with [launch]; [shown] is the command line the console shows */
+    bool begin(const RunConfiguration& config, const std::filesystem::path& projectRoot, DebugAdapter adapter,
+               nlohmann::json launch, const std::string& adapterName, const std::string& shown);
     bool startAdapter(const std::filesystem::path& dir, std::function<void()> then);
     void event(const std::string& name, const DapClient::Json& body);
     void configure();

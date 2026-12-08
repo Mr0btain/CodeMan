@@ -449,7 +449,9 @@ and a sandbox per extension (its own thread and store, 64 MB, 2 s a call; a trap
 its log in an Extensions window. Part 2, the host API, is done: the project's files (kept inside its folder, and out of
 `.git` and `.codeman`), open documents, the selection and undoable edits, events, status bar items, quick pick and
 input, and commands declared in the manifest with keys and menus (a new Tools menu). Extensions run only their own
-commands and a few harmless ones.
+commands and a few harmless ones. Part 3, permissions, is done: `files`, `process`, `network` and `commands`, asked for in the
+manifest and granted by the user once (kept in their own settings, never a project's, and changed with Extension
+Permissions); running programs, HTTP requests, and language servers and debug adapters that extensions start.
 
 - wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
 - The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.

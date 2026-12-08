@@ -1,4 +1,5 @@
 #include "TempDir.hpp"
+#include "core/Process.hpp"
 #include "ext/WasmHost.hpp"
 
 #include <doctest/doctest.h>
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <optional>
@@ -35,6 +37,11 @@ struct FakeUi {
     std::vector<std::string> edits;
     std::vector<std::string> status;
     std::vector<std::string> picks;
+    /** What input() answers; unset, "Ada, not <value>" */
+    std::optional<std::string> inputAnswer;
+    std::vector<std::string> servers;
+    std::vector<std::string> adapters;
+    std::vector<std::string> sessions;
     /** The open quick pick's answer, given when the test chooses */
     cm::ExtensionReply<std::optional<std::uint32_t>> pickReply;
 
@@ -102,8 +109,26 @@ struct FakeUi {
             picks.push_back(title + ": " + std::to_string(items.size()));
             pickReply = std::move(reply);
         };
-        s.input = [](const std::string&, const std::string&, const std::string&, const std::string& value,
-                     cm::ExtensionReply<std::optional<std::string>> reply) { reply("Ada, not " + value); };
+        s.input = [this](const std::string&, const std::string&, const std::string&, const std::string& value,
+                         cm::ExtensionReply<std::optional<std::string>> reply) {
+            reply(inputAnswer ? *inputAnswer : "Ada, not " + value);
+        };
+        s.registerLanguageServer = [this](const std::string& ext, const cm::ExtensionLanguageServer& server) {
+            std::string command;
+            for (const std::string& part : server.command)
+                command += " " + part;
+            servers.push_back(ext + " " + server.id + " " + server.languages.at(0) + command);
+            return std::string();
+        };
+        s.registerDebugAdapter = [this](const std::string&, const cm::ExtensionDebugAdapter& adapter) {
+            adapters.push_back(adapter.id + " " + adapter.command.at(0));
+            return std::string();
+        };
+        s.startDebugging = [this](const std::string&, const std::string& adapter, const std::string& name,
+                                  const std::string& configuration) {
+            sessions.push_back(adapter + " " + name + " " + configuration);
+            return std::string();
+        };
         s.started = [this](const std::string& id) { started.push_back(id); };
         s.stopped = [this](const std::string& id, const std::string& why) { stopped.emplace_back(id, why); };
         return s;
@@ -345,9 +370,9 @@ namespace {
 struct Running {
     FakeUi ui;
     cm::ExtensionHost host;
-    explicit Running(cm::ExtensionLimits limits = {}) : host(ui.services(), limits)
+    explicit Running(cm::ExtensionLimits limits = {}, std::uint32_t permissions = 0) : host(ui.services(), limits)
     {
-        host.start("hello", helloWasm());
+        host.start("hello", helloWasm(), permissions, "/exts/hello");
         REQUIRE(ui.pumpUntil([&] { return !ui.started.empty(); }));
         ui.log.clear();
     }
@@ -476,4 +501,114 @@ TEST_CASE("a line of output that never ends is logged in pieces, not kept growin
     CHECK(r.ui.log.size() >= 10);
     for (const std::string& line : r.ui.log)
         CHECK(line.size() <= 8 * 1024 + 3);
+}
+
+TEST_CASE("without permissions, an extension can't run a program, make a request or start a server")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    REQUIRE(r.run("hello.granted", "granted nothing"));
+    REQUIRE(r.run("hello.cat", "run refused: the extension doesn't have the process permission: ask for it in the "
+                               "manifest's \"permissions\""));
+    REQUIRE(r.run("hello.server", "server refused: the extension doesn't have the process permission: ask for it in "
+                                  "the manifest's \"permissions\""));
+    REQUIRE(r.run("hello.debug", "adapter refused: the extension doesn't have the process permission: ask for it in "
+                                 "the manifest's \"permissions\""));
+    r.ui.inputAnswer = "https://example.com/";
+    REQUIRE(r.run("hello.fetch", "fetch failed: the extension doesn't have the network permission: ask for it in the "
+                                 "manifest's \"permissions\""));
+    CHECK(r.ui.servers.empty());
+    CHECK(r.ui.adapters.empty());
+}
+
+TEST_CASE("with process, an extension runs programs, and starts servers and debug adapters")
+{
+    if (!cm::ExtensionHost::available() || cm::findOnPath("cat").empty())
+        return;
+    Running r({}, cm::PermissionProcess);
+    REQUIRE(r.run("hello.granted", "granted process"));
+    REQUIRE(r.run("hello.cat", "exit 0: piped in"));
+    // A relative program with a folder is in the extension's; a bare name is found on PATH later
+    REQUIRE(r.run("hello.server", "server added"));
+    CHECK(r.ui.servers == std::vector<std::string>{"hello hello.lsp cpp /exts/hello/bin/hello-lsp --stdio"});
+    REQUIRE(r.run("hello.debug", "debugging"));
+    CHECK(r.ui.adapters == std::vector<std::string>{"hello.dap hello-dap"});
+    CHECK(r.ui.sessions == std::vector<std::string>{R"(hello.dap Hello Session {"program": "demo"})"});
+
+    // Taken away while it runs: refused from the next call on
+    r.host.setPermissions("hello", 0);
+    REQUIRE(r.run("hello.granted", "granted nothing"));
+    REQUIRE(r.run("hello.cat", "run refused: the extension doesn't have the process permission: ask for it in the "
+                               "manifest's \"permissions\""));
+}
+
+TEST_CASE("waiting for a program isn't the call's time, and stopping the extension ends the program")
+{
+    if (!cm::ExtensionHost::available() || cm::findOnPath("sleep").empty())
+        return;
+    cm::ExtensionLimits quick;
+    quick.callTime = std::chrono::milliseconds(300);
+    Running r(quick, cm::PermissionProcess);
+    r.host.runCommand("hello", "hello.sleep");
+    r.ui.pumpUntil([] { return false; }, std::chrono::milliseconds(800));
+    CHECK(r.host.state("hello") == cm::ExtensionHost::State::Running);
+    const auto began = std::chrono::steady_clock::now();
+    r.host.stop("hello");
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+    r.ui.pumpUntil([] { return false; }, std::chrono::milliseconds(50));
+    CHECK_FALSE(r.ui.logged("slept"));
+}
+
+TEST_CASE("with network, an extension makes HTTP requests, and only HTTP ones")
+{
+    if (!cm::ExtensionHost::available() || cm::findOnPath("curl").empty())
+        return;
+    Running r({}, cm::PermissionNetwork);
+    // file:// would read files the network permission doesn't cover
+    r.ui.inputAnswer = "file:///etc/passwd";
+    REQUIRE(r.run("hello.fetch", "fetch failed: only http and https URLs can be fetched"));
+    r.ui.inputAnswer = "FILE:///etc/passwd";
+    REQUIRE(r.run("hello.fetch", "fetch failed: only http and https URLs can be fetched"));
+    // Nothing listens on port 9 here: no answer is an error
+    r.ui.inputAnswer = "http://127.0.0.1:9/";
+    r.host.runCommand("hello", "hello.fetch");
+    REQUIRE(r.ui.pumpUntil([&] {
+        return std::any_of(r.ui.log.begin(), r.ui.log.end(), [](const std::string& l) { return l.rfind("fetch failed: ", 0) == 0; });
+    }));
+
+    // A server of our own, if there's Python to be one
+    const std::string python = cm::findOnPath("python3");
+    if (python.empty())
+        return;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "codeman-fetch-test";
+    std::filesystem::create_directories(dir);
+    {
+        std::ofstream(dir / "hello.txt") << "served";
+    }
+    const int port = 18000 + int(std::chrono::steady_clock::now().time_since_epoch().count() % 1000);
+    auto server = cm::Process::start({python, "-m", "http.server", std::to_string(port), "--bind", "127.0.0.1"},
+                                     dir.string(), true);
+    REQUIRE(server);
+    r.ui.inputAnswer = "http://127.0.0.1:" + std::to_string(port) + "/hello.txt";
+    bool served = false;
+    for (int attempt = 0; attempt < 20 && !served; ++attempt) {
+        const std::size_t before = r.ui.log.size();
+        r.host.runCommand("hello", "hello.fetch");
+        REQUIRE(r.ui.pumpUntil([&] { return r.ui.log.size() > before; }, 30s));
+        served = r.ui.logged("status 200: served");
+        if (!served)
+            std::this_thread::sleep_for(100ms);
+    }
+    CHECK(served);
+    // Any answer is a response, a 404 too
+    r.ui.inputAnswer = "http://127.0.0.1:" + std::to_string(port) + "/missing";
+    r.ui.log.clear();
+    r.host.runCommand("hello", "hello.fetch");
+    CHECK(r.ui.pumpUntil([&] {
+        return std::any_of(r.ui.log.begin(), r.ui.log.end(), [](const std::string& l) { return l.rfind("status 404: ", 0) == 0; });
+    }));
+    server->terminate();
+    server->wait();
+    std::filesystem::remove_all(dir);
 }

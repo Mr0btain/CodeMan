@@ -116,9 +116,18 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
   Each `id` starts with the pack's id and a dot. `key` and `menu` are optional; menus are `file`, `edit`,
   `selection`, `view`, `navigate`, `code`, `build`, `run`, `git`, `tools` and `help`. Running one calls the
   extension's `run-command`.
-- What it can reach is in the WIT: the project's files (only inside the project, and never writing in `.git` or
-  `.codeman`), open documents and edits, events, the status bar, quick pick and input. It can run its own commands
-  and a few that only show, find, move or edit in the editors.
+- What it can reach is in the WIT: the project's files (only inside the project, and never writing the files the
+  build and git act on), open documents and edits, events, the status bar, quick pick and input. It can run its own
+  commands and a few that only show, find, move or edit in the editors.
+- `permissions` asks for more, which the user allows or not, once, before it starts:
+
+  ```json
+  "permissions": ["files", "process", "network", "commands"]
+  ```
+
+  `files` is any file the user can reach, `process` runs programs and starts language servers and debug adapters,
+  `network` makes HTTP requests, and `commands` runs any command. Ask only for what it needs: each is shown to the
+  user with what it allows. They're changed later with Extension Permissions, in the Tools menu.
 - `extensions.<id>.enabled: false` in settings keeps it from starting.
 
 See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.

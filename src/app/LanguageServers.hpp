@@ -66,6 +66,13 @@ public:
     void restart(const std::string& id);
     void stop(const std::string& id);
     /**
+     * Stops [id] and lets go of it and its documents, as its definition is about to change or go (a code
+     * extension's server). Open files of its languages get a server again with opened()
+     */
+    void forget(const std::string& id);
+    /** The ids of the servers it has, running or not */
+    std::vector<std::string> ids() const;
+    /**
      * The folder with the build's compile_commands.json (empty: none). Servers that take one (the pack's
      * compileCommandsArgument) restart with it when it changes
      */
@@ -164,6 +171,8 @@ private:
 
     tmui::App& app_;
     Settings& settings_;
+    /** Every start of every server gets a new one, so a server added again by the same id ignores the old one's */
+    int generations_ = 0;
     std::filesystem::path root_;
     std::filesystem::path compileCommandsDir_;
     std::filesystem::path stateFolder_;
