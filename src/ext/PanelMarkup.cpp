@@ -1,6 +1,7 @@
 #include "ext/PanelMarkup.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cctype>
 #include <set>
 
@@ -296,8 +297,14 @@ std::string trim(const std::string& s)
     return s.substr(from, s.find_last_not_of(" \t\r\n") - from + 1);
 }
 
-/** The value at [path]: a loop variable's first, then the data's; null if there's none */
-Json lookup(const std::string& path, const Json& data, const Scope& scope)
+const Json& nullJson()
+{
+    static const Json none;
+    return none;
+}
+
+/** The value at [path]: a loop variable's first, then the data's; null if there's none. Not a copy */
+const Json& lookup(const std::string& path, const Json& data, const Scope& scope)
 {
     std::vector<std::string> parts;
     std::size_t from = 0;
@@ -320,16 +327,18 @@ Json lookup(const std::string& path, const Json& data, const Scope& scope)
         if (at->is_object()) {
             const auto found = at->find(part);
             if (found == at->end())
-                return nullptr;
+                return nullJson();
             at = &*found;
         } else if (at->is_array() && !part.empty() &&
                    std::all_of(part.begin(), part.end(), [](unsigned char c) { return std::isdigit(c); })) {
-            const std::size_t index = std::stoul(part);
-            if (index >= at->size())
-                return nullptr;
+            // Too big to be an index is past the end, not an exception
+            std::size_t index = 0;
+            const auto [end, error] = std::from_chars(part.data(), part.data() + part.size(), index);
+            if (error != std::errc() || end != part.data() + part.size() || index >= at->size())
+                return nullJson();
             at = &(*at)[index];
         } else {
-            return nullptr;
+            return nullJson();
         }
     }
     return *at;
@@ -359,24 +368,6 @@ bool truthy(const Json& value)
     return true;
 }
 
-/** [text] with each "{{path}}" replaced by its value */
-std::string fill(const std::string& text, const Json& data, const Scope& scope)
-{
-    std::string out;
-    std::size_t from = 0;
-    for (;;) {
-        const std::size_t open = text.find("{{", from);
-        const std::size_t close = open == std::string::npos ? std::string::npos : text.find("}}", open + 2);
-        if (close == std::string::npos) {
-            out += text.substr(from);
-            return out;
-        }
-        out += text.substr(from, open - from);
-        out += toText(lookup(trim(text.substr(open + 2, close - open - 2)), data, scope));
-        from = close + 2;
-    }
-}
-
 /** A path given bare or in braces ("files" or "{{files}}") */
 std::string pathOf(const std::string& value)
 {
@@ -390,6 +381,60 @@ struct Renderer {
     const Json& data;
     const PanelLimits& limits;
     std::size_t count = 0;
+    std::size_t steps = 0;
+    std::size_t bytes = 0;
+    std::string budgetError;
+
+    /** False once rendering has done too much; the error says what */
+    bool step()
+    {
+        if (++steps <= limits.steps)
+            return true;
+        if (budgetError.empty())
+            budgetError = "too much to render: loops and conditions went over " + std::to_string(limits.steps) + " steps";
+        return false;
+    }
+
+    /** [piece] counted against the output limit; false once it's over */
+    bool spend(std::size_t piece)
+    {
+        bytes += piece;
+        if (bytes <= limits.outputBytes)
+            return true;
+        if (budgetError.empty())
+            budgetError = "too much to render: more than " + std::to_string(limits.outputBytes / (1024 * 1024)) +
+                          " MB of text filled in";
+        return false;
+    }
+
+    /** [text] with each "{{path}}" replaced by its value; [ok] false once over the limits */
+    std::string fill(const std::string& text, const Scope& scope, bool& ok)
+    {
+        std::string out;
+        std::size_t from = 0;
+        for (;;) {
+            const std::size_t open = text.find("{{", from);
+            const std::size_t close = open == std::string::npos ? std::string::npos : text.find("}}", open + 2);
+            if (close == std::string::npos) {
+                ok = ok && spend(text.size() - from);
+                if (ok)
+                    out.append(text, from);
+                return out;
+            }
+            if (!(ok = ok && spend(open - from)))
+                return out;
+            out.append(text, from, open - from);
+            const Json& value = lookup(trim(text.substr(open + 2, close - open - 2)), data, scope);
+            // Strings are measured before they're copied
+            if (!(ok = spend(value.is_string() ? value.get_ref<const std::string&>().size() : 0)))
+                return out;
+            std::string piece = toText(value);
+            if (!value.is_string() && !(ok = spend(piece.size())))
+                return out;
+            out += piece;
+            from = close + 2;
+        }
+    }
 
     std::string children(const PanelNode& node, PanelElement& out, Scope& scope)
     {
@@ -401,9 +446,12 @@ struct Renderer {
 
     std::string one(const PanelNode& node, PanelElement& parent, Scope& scope)
     {
+        if (!step())
+            return budgetError;
+        bool ok = true;
         if (node.tag.empty()) {
-            parent.text += fill(node.text, data, scope);
-            return {};
+            parent.text += fill(node.text, scope, ok);
+            return ok ? std::string() : budgetError;
         }
         if (node.tag == "if") {
             const auto test = node.attributes.find("test");
@@ -415,10 +463,12 @@ struct Renderer {
             const std::string each = node.attributes.at("each");
             const std::size_t in = each.find(" in ");
             const std::string name = trim(each.substr(0, in));
-            const Json items = lookup(pathOf(each.substr(in + 4)), data, scope);
+            const Json& items = lookup(pathOf(each.substr(in + 4)), data, scope);
             if (!items.is_array())
                 return {};
             for (std::size_t i = 0; i < items.size(); ++i) {
+                if (!step())
+                    return budgetError;
                 const Json index = i;
                 scope.emplace_back("index", &index);
                 scope.emplace_back(name, &items[i]);
@@ -436,12 +486,18 @@ struct Renderer {
         element.tag = node.tag;
         for (const auto& [name, value] : node.attributes)
             if (name != "options")
-                element.attributes[name] = fill(value, data, scope);
+                element.attributes[name] = fill(value, scope, ok);
+        if (!ok)
+            return budgetError;
         // A dropdown's options: an array of strings, or of {value, label}
         if (node.tag == "dropdown")
             if (const auto options = node.attributes.find("options"); options != node.attributes.end()) {
-                const Json list = lookup(pathOf(options->second), data, scope);
-                for (const Json& option : list.is_array() ? list : Json::array()) {
+                const Json& list = lookup(pathOf(options->second), data, scope);
+                if (list.is_array() && list.size() > limits.elements - std::min(count, limits.elements))
+                    return "more than " + std::to_string(limits.elements) + " elements";
+                for (const Json& option : list.is_array() ? list : nullJson()) {
+                    if (!step())
+                        return budgetError;
                     PanelElement entry;
                     entry.tag = "option";
                     if (option.is_object()) {
@@ -451,6 +507,9 @@ struct Renderer {
                         entry.attributes["value"] = toText(option);
                         entry.text = toText(option);
                     }
+                    if (!spend(entry.text.size() + entry.attributes["value"].size()))
+                        return budgetError;
+                    ++count;
                     element.children.push_back(std::move(entry));
                 }
             }

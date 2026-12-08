@@ -296,3 +296,9 @@ the latest text while clicks don't merge.
     interface is a duplicate name, so the function is `granted`.
 13. **The plan's RML would have been a way to spoof the app.** See part 4: the markup is CodeMan's own elements, so
     an extension's window can only be the kit's components, inside the window.
+14. **Rendering a panel could be made to take forever, or all the memory, on the UI thread.** Only elements were
+    counted, so loops in loops that make none (or only conditions) were free, and `{{big}}` in 5,000 elements filled
+    in a 4 MB string each time. And an index too big for a number (`xs.99999999999999999999`) threw. Now every node
+    visited and every turn of a loop is a step (200,000 at most), text filled in is counted (8 MB at most), a
+    dropdown's options count as elements, paths are looked up without copying, and an index that doesn't fit is
+    past the end.

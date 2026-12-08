@@ -86,5 +86,6 @@ it, and the keyboard focus, through `update-panel`, unless the new data changes 
 
 ## Limits
 
-256 KB of markup, 4 MB of data, elements nested 32 deep, and 5,000 elements once the loops are done: more is an
-error, and the window keeps what it had.
+256 KB of markup, 4 MB of data, elements nested 32 deep, 5,000 elements once the loops are done (a dropdown's
+options count), 200,000 steps of rendering (each element, piece of text and turn of a loop), and 8 MB of text filled
+in: more is an error, and the window keeps what it had.

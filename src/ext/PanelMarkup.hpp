@@ -61,6 +61,10 @@ struct PanelLimits {
     int depth = 32;
     /** Elements after the loops are done */
     std::size_t elements = 5000;
+    /** Nodes visited while rendering, each loop's turns included: loops of nothing are work too */
+    std::size_t steps = 200000;
+    /** Text and attribute values filled in, in all */
+    std::size_t outputBytes = 8 * 1024 * 1024;
 };
 
 /** Parses [markup] into [root] (a column holding what it says); an error ("line 3: ..."), or empty */

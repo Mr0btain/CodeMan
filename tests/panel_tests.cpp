@@ -133,3 +133,39 @@ TEST_CASE("panel markup has limits: size, depth and elements")
           "more than 10 elements");
     CHECK(cm::renderPanel(root, {{"xs", Json::array({1, 2, 3})}}, out, small).empty());
 }
+
+TEST_CASE("rendering has a budget: loops of nothing, big text many times, and huge indexes")
+{
+    // Loops in loops that make no elements still end, with an error
+    Json xs = Json::array();
+    for (int i = 0; i < 1000; ++i)
+        xs.push_back(i);
+    std::string error;
+    render("<for each=\"a in xs\"><for each=\"b in xs\"><for each=\"c in xs\"> </for></for></for>", {{"xs", xs}},
+           &error);
+    CHECK(error.find("too much to render") == 0);
+    // Or only conditions
+    render("<for each=\"a in xs\"><for each=\"b in xs\"><if test=\"a\"></if></for></for>", {{"xs", xs}}, &error);
+    INFO(error);
+    CHECK(error.find("too much to render") == 0);
+
+    // A big string filled in again and again
+    const Json big = {{"big", std::string(1024 * 1024, 'x')}};
+    std::string markup;
+    for (int i = 0; i < 20; ++i)
+        markup += "<text>{{big}}</text>";
+    render(markup, big, &error);
+    CHECK(error == "too much to render: more than 8 MB of text filled in");
+
+    // An index past what fits in a number is nothing, not a crash
+    const PanelElement out = render("<text>[{{xs.99999999999999999999999999}}]</text>", {{"xs", xs}});
+    REQUIRE(out.children.size() == 1);
+    CHECK(out.children[0].text == "[]");
+
+    // A dropdown with too many options
+    Json options = Json::array();
+    for (int i = 0; i < 6000; ++i)
+        options.push_back("o");
+    render("<dropdown options=\"options\"/>", {{"options", options}}, &error);
+    CHECK(error == "more than 5000 elements");
+}
