@@ -1,4 +1,4 @@
-# CodeMan's own third party libraries, fetched at pinned versions like the kit's. All MIT.
+# CodeMan's own third party libraries, fetched at pinned versions like the kit's. MIT unless it says otherwise.
 include(FetchContent)
 
 # --- tree-sitter: incremental parsing for highlighting, folding and outline ---
@@ -202,3 +202,5 @@ if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
     set(DOCTEST_NO_INSTALL ON CACHE BOOL "" FORCE)
     FetchContent_MakeAvailable(doctest)
 endif()
+
+include(${CMAKE_CURRENT_LIST_DIR}/Wasmtime.cmake)

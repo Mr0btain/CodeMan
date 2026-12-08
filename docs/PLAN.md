@@ -204,6 +204,7 @@ src/
   ui/                  shell, docks, editor element, tool windows, dialogs
   app/                 main(), startup, the welcome screen
 extensions/            first-party packs: cpp/, cmake/, java/, kotlin/, gradle/, maven/, json/, markdown/
+sdk/                   for extension authors: wit/ (the API), templates and docs (Phase 8)
 assets/                RML/RCSS screens, icons beyond Feather (file-type, run, debug)
 tests/                 unit tests (doctest), protocol tests against recorded sessions, UI self-tests
 docs/
@@ -442,6 +443,11 @@ servers told of files created, deleted or saved (`workspace/didChangeWatchedFile
 
 ### Phase 8: Extensions v2 and the SDK (4–6 weeks)
 
+Status: **in progress** ([PHASE8.md](PHASE8.md)). Part 1, the runtime, is done: wasmtime 48 built in from its C API
+release, the first WIT world (`sdk/wit/extension.wit`: log, messages, commands), packs with a `"main"` component,
+and a sandbox per extension (its own thread and store, 64 MB, 2 s a call; a trap or timeout stops only it), with
+its log in an Extensions window.
+
 - wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
 - The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.
 - Extension manager UI: install from a folder, a `.cmx` archive or a git URL; enable, disable and update.
@@ -466,7 +472,7 @@ servers told of files created, deleted or saved (`workspace/didChangeWatchedFile
 | Kotlin LSP is alpha | Pin a version, and keep fwcd's server as a setting. Kotlin is M2, so the server will have had more time |
 | Language servers differ in quality | A server per language is a setting, so users can switch. Protocol tests against recorded sessions |
 | Debugging MSVC-built code on Windows | Decided in Phase 5: LLDB (lldb-dap or CodeLLDB) with its own PDB reader. No `.natvis`, so standard library types show raw. Not yet tried on Windows |
-| wasmtime is a Rust project | Use its prebuilt C API release artifacts. If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
+| wasmtime is a Rust project | Its prebuilt C API release artifacts (Phase 8: they cover components, WASI 0.2 and every target; about 20 MB linked). If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
 | Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Download servers on first use, with pinned versions and checksums. The system's copy works too |
 | Scope: JetBrains has hundreds of people | Protocols over custom engines; C++ first; M1 is the bar before anything else |
 | Rounded clipping doesn't apply to the editor's own drawing | Check it first in Phase 2.5. Otherwise keep the editor inset from the panel's corners |

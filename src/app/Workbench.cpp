@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <cctype>
 #include <ctime>
@@ -320,6 +321,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     builds_ = std::make_unique<Builds>(app_, *cmake_);
     buildView_ = std::make_unique<OutputView>(document_->GetElementById("build"));
+    extensionLog_ = std::make_unique<OutputView>(document_->GetElementById("extensions-log"));
     runs_ = std::make_unique<Runs>(app_, *cmake_, *builds_);
     runs_->throughKotlin = [this](const RunConfiguration& config) { return throughKotlin(config); };
     runs_->prepareKotlin = [this](const RunConfiguration& config, bool debug, Runs::JvmSession done) {
@@ -642,12 +644,43 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
 
     settings_.loadUser(dataDir_ / "settings.json");
-    // The user's language packs, after the built-in ones
-    PackRegistry& packs = packRegistry();
-    const std::size_t knownErrors = packs.errors().size();
-    packs.addFolder(dataDir_ / "extensions");
-    for (std::size_t i = knownErrors; i < packs.errors().size(); ++i)
-        message("Language pack: " + packs.errors()[i]);
+    // Code extensions run in a sandbox each; what they ask for happens here, on the UI thread
+    ExtensionServices services;
+    services.post = [this](std::function<void()> task) { app_.post(std::move(task)); };
+    services.log = [this](const std::string& ext, ExtensionLevel level, const std::string& text) {
+        extensionLog_->addLine("[" + ext + "] " + text, -1,
+                               level == ExtensionLevel::Error     ? "error"
+                               : level == ExtensionLevel::Warning ? "warning"
+                                                                  : "",
+                               false);
+    };
+    services.showMessage = [this](const std::string& ext, ExtensionLevel, const std::string& text) {
+        message(extensionName(ext) + ": " + text);
+    };
+    services.registerCommand = [this](const std::string& ext, const std::string& id, const std::string& title) {
+        // Never one of CodeMan's own, or another extension's: a pack whose id is "file" mustn't replace file.save
+        const auto owner = extensionCommands_.find(id);
+        if (owner != extensionCommands_.end() ? owner->second != ext : commands_.find(id) != nullptr) {
+            extensionLog_->addLine("[" + ext + "] can't add command " + id + ": it's taken", -1, "error", false);
+            return;
+        }
+        extensionCommands_[id] = ext;
+        commands_.add({id, title, extensionName(ext), [this, ext, id] { extensions_->runCommand(ext, id); },
+                       [this, ext] { return extensions_->state(ext) == ExtensionHost::State::Running; }});
+    };
+    services.executeCommand = [this](const std::string&, const std::string& id) { return commands_.run(id); };
+    services.started = [this](const std::string& ext) {
+        extensionLog_->addLine("[" + ext + "] started", -1, "success", false);
+    };
+    services.stopped = [this](const std::string& ext, const std::string& why) {
+        extensionLog_->addLine("[" + ext + "] stopped" + (why.empty() ? "" : ": " + why), -1, why.empty() ? "" : "error",
+                               false);
+        if (!why.empty())
+            message(extensionName(ext) + " stopped: " + why, "Show Log", [this] { tools_->show("extensions"); });
+    };
+    extensions_ = std::make_unique<ExtensionHost>(std::move(services));
+    // The user's packs, after the built-in ones
+    loadExtensions(dataDir_ / "extensions");
     settings_.onChange([this] { applySettings(); });
     addCommands();
     applySettings();
@@ -737,6 +770,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 Workbench::~Workbench()
 {
     alive_.reset();
+    // Extensions stop first: what they ask for reaches into everything else
+    extensions_.reset();
     // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
     // the requests still waiting, and their handlers (on the server's reader thread) reach into the objects that
     // made them. Those post their results, which find the objects gone and do nothing
@@ -751,6 +786,60 @@ Workbench::~Workbench()
     symbolCancel_->store(true);
     if (symbolThread_.joinable())
         symbolThread_.join();
+}
+
+// --- Extensions ---
+
+void Workbench::loadExtensions(const fs::path& dir)
+{
+    PackRegistry& packs = packRegistry();
+    const std::size_t knownErrors = packs.errors().size();
+    const std::size_t known = packs.packs().size();
+    packs.addFolder(dir);
+    for (std::size_t i = knownErrors; i < packs.errors().size(); ++i) {
+        message("Extension: " + packs.errors()[i], "Show Log", [this] { tools_->show("extensions"); });
+        extensionLog_->addLine(packs.errors()[i], -1, "error", false);
+    }
+    // Copied: starting one can't change the list, but the ids are kept apart from it anyway
+    std::vector<std::string> code;
+    for (std::size_t i = known; i < packs.packs().size(); ++i)
+        if (!packs.packs()[i].main.empty())
+            code.push_back(packs.packs()[i].id);
+    for (const std::string& id : code)
+        startCodeExtension(id);
+}
+
+void Workbench::startCodeExtension(const std::string& id)
+{
+    const PackInfo* pack = nullptr;
+    for (const PackInfo& p : packRegistry().packs())
+        if (p.id == id)
+            pack = &p; // the last one wins, as for languages
+    if (!pack || pack->main.empty())
+        return;
+    if (!settings_.get("extensions." + id + ".enabled", true)) {
+        extensions_->stop(id);
+        extensionLog_->addLine("[" + id + "] off in settings (extensions." + id + ".enabled)", -1, "", false);
+        return;
+    }
+    const fs::path file = pack->folder / fs::path(pack->main);
+    std::ifstream in(file, std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>(in), {});
+    if (!in.good() && !in.eof()) {
+        message(pack->name + ": can't read " + file.string(), "Show Log", [this] { tools_->show("extensions"); });
+        return;
+    }
+    extensionLog_->addLine("[" + id + "] starting " + file.string(), -1, "", false);
+    extensions_->start(id, std::move(bytes));
+}
+
+std::string Workbench::extensionName(const std::string& id) const
+{
+    std::string name = id;
+    for (const PackInfo& p : packRegistry().packs())
+        if (p.id == id)
+            name = p.name;
+    return name;
 }
 
 // --- Commands, menus and keys ---
@@ -1237,6 +1326,13 @@ void Workbench::addCommands()
                    [this] { return hasProject() && editors_->active(); }});
 
     commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
+    commands_.add({"extensions.restart", "Restart Extensions", "Extensions",
+                   [this] {
+                       for (const PackInfo& pack : packRegistry().packs())
+                           if (!pack.main.empty())
+                               startCodeExtension(pack.id);
+                   },
+                   {}, "refresh-cw"});
     // One for each tool window that later phases or extensions add without a command of their own
     for (const std::string& id : tools_->ids()) {
         const ToolWindowSpec* spec = tools_->spec(id);
@@ -4991,6 +5087,15 @@ void Workbench::addToolWindows()
                  .actions = {{"codeman://icons/build.svg", "Build", [this] { startBuild(BuildAction::Build); }},
                              {"x", "Stop", [this] { builds_->stop(); }}},
                  // Its output isn't kept
+                 .restore = false});
+    tools_->add({.id = "extensions",
+                 .title = "Extensions",
+                 .icon = "codeman://icons/extensions.svg",
+                 .dock = Dock::Bottom,
+                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"extensions-log\"/>"); },
+                 .focus = [this] { extensionLog_->focus(); },
+                 .actions = {{"refresh-cw", "Restart Extensions", [this] { commands_.run("extensions.restart"); }},
+                             {"trash-2", "Clear", [this] { extensionLog_->clear(); }}},
                  .restore = false});
     tools_->add({.id = "run",
                  .title = "Run",

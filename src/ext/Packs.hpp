@@ -131,6 +131,10 @@ struct PackInfo {
     /** "built in", or the pack's folder */
     std::string source;
     std::vector<std::string> languages;
+    /** Where it was loaded from; empty for a built-in pack */
+    std::filesystem::path folder;
+    /** A code extension (Tier 2): its WebAssembly component, relative to [folder] ("main"); empty for none */
+    std::string main;
 };
 
 class PackRegistry {

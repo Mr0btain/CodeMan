@@ -92,3 +92,21 @@ The outline and indents queries, and the C++ folds, are CodeMan's own.
 - A debug adapter CodeMan can download when the system has none, in the `download` form above. It goes beside the
   language servers, in `<data folder>/servers/<id>/<version>`.
 - For now the debugger only knows how to start CodeLLDB (`codelldb`) this way; gdb and lldb-dap are found on the system.
+
+## Code extensions
+
+A pack can also carry code: a WebAssembly component that targets the `extension` world in
+[sdk/wit/extension.wit](../sdk/wit/extension.wit). The manifest names it with `main`:
+
+```json
+{ "id": "hello", "name": "Hello", "version": "1.0.0", "main": "hello.wasm" }
+```
+
+- `main` is a `.wasm` path inside the pack's folder. Only packs in a folder can have one, not built-in ones.
+- At start, after the packs load, each one with a `main` starts in a sandbox of its own: its own thread and memory
+  (64 MB at most), WASI with no files, network or environment, and 2 s for each call into it. A trap or a call
+  that runs too long stops it; Restart Extensions in the Extensions window starts it again.
+- Its log, stdout and stderr go to the Extensions window.
+- `extensions.<id>.enabled: false` in settings keeps it from starting.
+
+See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.

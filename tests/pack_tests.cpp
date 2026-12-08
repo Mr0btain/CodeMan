@@ -173,6 +173,37 @@ TEST_CASE("packs from a folder add languages, replace built-in ones and report p
     CHECK(packs.language("worse") == nullptr);
 }
 
+TEST_CASE("a pack's \"main\" names its code extension, a .wasm in its own folder")
+{
+    TempDir dir;
+    dir.write("tool/codeman-extension.json", R"({ "id": "tool", "name": "Tool", "main": "bin/tool.wasm" })");
+    dir.write("up/codeman-extension.json", R"({ "id": "up", "main": "../elsewhere.wasm" })");
+    dir.write("abs/codeman-extension.json", R"({ "id": "abs", "main": "/tmp/x.wasm" })");
+    dir.write("so/codeman-extension.json", R"({ "id": "so", "main": "lib.so" })");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    auto pack = [&](const std::string& id) -> const cm::PackInfo* {
+        for (const cm::PackInfo& p : packs.packs())
+            if (p.id == id)
+                return &p;
+        return nullptr;
+    };
+    REQUIRE(pack("tool"));
+    CHECK(pack("tool")->main == "bin/tool.wasm");
+    CHECK(pack("tool")->folder == dir.path / "tool");
+    // The others load, without code, and say why
+    for (const char* id : {"up", "abs", "so"}) {
+        REQUIRE(pack(id));
+        CHECK(pack(id)->main.empty());
+    }
+    CHECK(packs.errors().size() == 3);
+    // Built-in packs have no folder to run code from
+    cm::PackRegistry builtin;
+    builtin.addPack(R"({ "id": "b", "main": "b.wasm" })", [](const std::string&) { return std::nullopt; }, "built in");
+    CHECK(builtin.packs().at(0).main.empty());
+    CHECK(builtin.errors().size() == 1);
+}
+
 TEST_CASE("background parses find folds, and the outline while it's wanted, on their thread")
 {
     auto syntax = cm::Syntax::create(cm::cppLanguage());

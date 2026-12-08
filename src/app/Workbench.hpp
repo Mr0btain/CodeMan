@@ -39,6 +39,7 @@
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
+#include "ext/WasmHost.hpp"
 #include "project/FileTree.hpp"
 #include "project/JavaProject.hpp"
 #include "project/Jdks.hpp"
@@ -50,6 +51,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -114,6 +116,11 @@ public:
     Vcs& vcs() { return *vcs_; }
     CommitView& commitView() { return *commitView_; }
     DiffView& diffView() { return *diffView_; }
+    /** Code extensions (Phase 8): the host they run in, and the Extensions window's log */
+    ExtensionHost& extensionHost() { return *extensions_; }
+    OutputView& extensionLog() { return *extensionLog_; }
+    /** Loads the packs in [dir]'s folders, and starts the code extensions among them (the data folder's at start) */
+    void loadExtensions(const std::filesystem::path& dir);
     /** Shows [path]'s diff for its row in the Commit window */
     void showChangeDiff(const std::filesystem::path& path, CommitView::Group group);
     /** Commits what's staged, asking first if the repository's own commands (hooks, signing) would run */
@@ -283,6 +290,14 @@ private:
     void showCMakeProfiles();
     std::unique_ptr<Builds> builds_;
     std::unique_ptr<OutputView> buildView_;
+    std::unique_ptr<OutputView> extensionLog_;
+    std::unique_ptr<ExtensionHost> extensions_;
+    /** The commands code extensions added, and whose they are */
+    std::map<std::string, std::string> extensionCommands_;
+    /** Starts the code extension in pack [id] (again), unless it's turned off in settings */
+    void startCodeExtension(const std::string& id);
+    /** A pack's name, for messages about it */
+    std::string extensionName(const std::string& id) const;
     std::unique_ptr<Runs> runs_;
     std::unique_ptr<OutputView> runView_;
     std::unique_ptr<Tests> tests_;

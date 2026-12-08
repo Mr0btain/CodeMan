@@ -1,0 +1,37 @@
+/// CodeMan's API for code extensions (Tier 2): what an extension can ask of CodeMan, and what CodeMan calls in it.
+///
+/// An extension is a WebAssembly component that targets the `extension` world. It runs in its own sandbox, on its
+/// own thread: a call that runs too long, or uses too much memory, stops that extension and nothing else.
+package codeman:extension@0.1.0;
+
+/// What CodeMan does for an extension
+interface host {
+    enum level {
+        info,
+        warning,
+        error,
+    }
+
+    /// A line in the extension's log, in the Output window's "Extensions" tab. Its stdout and stderr go there too
+    log: func(level: level, message: string);
+
+    /// A message the user sees: a snackbar, kept in the Notifications window
+    show-message: func(level: level, message: string);
+
+    /// Adds a command, found in Find Action by its title. Running it calls the extension's `run-command`. The id
+    /// must start with the extension's id and a dot ("hello.greet"); adding one again changes its title
+    register-command: func(id: string, title: string) -> result<_, string>;
+
+    /// Runs any command by id, as a menu would ("file.save"). False if there's none, or it's unavailable now
+    execute-command: func(id: string) -> bool;
+}
+
+world extension {
+    import host;
+
+    /// Called once, after the extension loads. An error stops it, and the user sees the message
+    export activate: func() -> result<_, string>;
+
+    /// One of the extension's commands was run. An error is shown to the user
+    export run-command: func(id: string) -> result<_, string>;
+}

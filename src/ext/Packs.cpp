@@ -225,7 +225,21 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     info.version = manifest.value("version", std::string());
     info.description = manifest.value("description", std::string());
     info.source = source;
+    info.folder = folder;
     auto fail = [&](const std::string& what) { errors_.push_back(info.id + " (" + source + "): " + what); };
+    if (manifest.contains("main")) {
+        // A path in the pack's own folder, to a .wasm
+        const Json& main = manifest["main"];
+        const fs::path path = main.is_string() ? fs::path(main.get<std::string>()) : fs::path();
+        const bool inside = !path.empty() && path.is_relative() && !path.has_root_name() &&
+                            std::none_of(path.begin(), path.end(), [](const fs::path& part) { return part == ".."; });
+        if (folder.empty())
+            fail("\"main\" is only for packs in a folder");
+        else if (!inside || path.extension() != ".wasm")
+            fail("\"main\" must be a .wasm file in the pack's folder");
+        else
+            info.main = path.generic_string();
+    }
 
     const Json languages = manifest.value("languages", Json::array());
     for (const Json& entry : languages.is_array() ? languages : Json::array()) try {

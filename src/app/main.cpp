@@ -13,6 +13,7 @@
 #include "core/Sha256.hpp"
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
+#include "ext/WasmHost.hpp"
 #include "CodeCompletion.hpp"
 #include "Refactoring.hpp"
 
@@ -837,6 +838,48 @@ public:
             frames(1);
         }
 #endif
+
+        // Phase 8: a code extension, the tests' own (tests/extensions/hello), loaded as a pack from a folder
+        if (const fs::path wasm = fs::path(CM_TEST_EXTENSIONS) / "hello.wasm"; !cm::ExtensionHost::available()) {
+            std::printf("[skip] built without wasmtime, so the code extension checks didn't run\n");
+        } else if (!fs::is_regular_file(wasm)) {
+            std::printf("[skip] %s isn't there, so the code extension checks didn't run\n", wasm.string().c_str());
+        } else {
+            const fs::path packs = project_.parent_path() / "extensions";
+            fs::create_directories(packs / "hello");
+            fs::copy_file(wasm, packs / "hello/hello.wasm", fs::copy_options::overwrite_existing);
+            writeFile(packs / "hello/codeman-extension.json",
+                      R"({ "id": "hello", "name": "Hello", "version": "1", "main": "hello.wasm" })");
+            auto& host = bench_.extensionHost();
+            auto& commands = bench_.commands();
+            // One of the app's own, under the extension's prefix: the extension tries to add it too
+            commands.add({"hello.taken", "Taken", "Self-test", [] {}});
+            bench_.loadExtensions(packs);
+            const bool started = waitFor([&] { return commands.find("hello.greet") != nullptr; }, 10000);
+            check("A code extension starts, and its command is added",
+                  started && host.state("hello") == cm::ExtensionHost::State::Running &&
+                      commands.find("hello.greet")->title == "Say Hello" &&
+                      commands.find("hello.greet")->category == "Hello" && commands.isEnabled("hello.greet"));
+            check("It can't replace a command that isn't its own", commands.find("hello.taken")->title == "Taken");
+            commands.run("hello.greet");
+            auto said = [&](const std::string& text) {
+                return !bench_.notifications().empty() && bench_.notifications().front().second == text;
+            };
+            check("Running it calls the extension, and what it shows is a notification",
+                  waitFor([&] { return said("Hello: Hello from WebAssembly"); }, 5000));
+            check("Its log is in the Extensions window", bench_.extensionLog().lineCount() >= 4);
+            // A command that never returns: the extension is stopped, the app carries on
+            commands.add({"hello.loop", "Loop", "Hello", [&host] { host.runCommand("hello", "hello.loop"); }});
+            commands.run("hello.loop");
+            check("An extension that runs too long is stopped, and says why",
+                  waitFor([&] { return said("Hello stopped: a call ran longer than 2 s"); }, 6000) &&
+                      host.state("hello") == cm::ExtensionHost::State::Stopped && !commands.isEnabled("hello.greet"));
+            commands.run("extensions.restart");
+            check("Restart Extensions starts it again",
+                  waitFor([&] { return host.state("hello") == cm::ExtensionHost::State::Running; }, 10000) &&
+                      commands.isEnabled("hello.greet"));
+            host.stop("hello");
+        }
 
         // Phase 4: the project as CMake sees it, when cmake is installed
         if (cm::findOnPath("cmake").empty()) {
