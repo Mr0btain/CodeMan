@@ -134,6 +134,17 @@ struct PackCommand {
     std::string menu;
 };
 
+/** A tool window a code extension declares, so it's on its bar (and in the layout) before the extension starts */
+struct PackToolWindow {
+    /** "<pack id>.<name>" */
+    std::string id;
+    std::string title;
+    /** A kit icon name ("tool"), or an SVG of the pack's: its full path, checked to be in the pack's folder */
+    std::string icon;
+    /** "left", "right" or "bottom" */
+    std::string dock = "right";
+};
+
 struct PackInfo {
     std::string id;
     std::string name;
@@ -150,6 +161,8 @@ struct PackInfo {
     std::vector<PackCommand> commands;
     /** What it asks to do beyond its sandbox ("process", "network"...), from the manifest's "permissions" */
     std::vector<std::string> permissions;
+    /** Its tool windows, from the manifest's "toolWindows" (only with a [main]) */
+    std::vector<PackToolWindow> toolWindows;
 };
 
 class PackRegistry {

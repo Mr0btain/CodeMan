@@ -8,6 +8,7 @@ in a sandbox each.
   and `window` (status bar items, quick pick, input), and exports `activate`, `run-command` and `on-event`. With
   the permissions the user grants it, it also has `process` (running programs), `network` (HTTP requests) and
   `servers` (language servers and debug adapters it starts).
+- `panels.md`: tool windows, the markup and data an extension fills them with, and their events.
 
 Templates for Rust and C++ and the documentation come later in Phase 8. Until then, `tests/extensions/hello` is a
 working extension in C, built by `tests/extensions/build.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk)

@@ -57,10 +57,10 @@ cm_embed_tree(codeman-core NAME packs ROOT "${PROJECT_SOURCE_DIR}/extensions")
 
 # codeman-ext: the host code extensions run in (wasmtime), or a stand-in that says they can't
 if(CODEMAN_WASM)
-    add_library(codeman-ext STATIC ext/WasmHost.cpp)
+    add_library(codeman-ext STATIC ext/WasmHost.cpp ext/PanelMarkup.cpp)
     target_link_libraries(codeman-ext PUBLIC codeman-core PRIVATE cm_wasmtime)
 else()
-    add_library(codeman-ext STATIC ext/WasmHostNone.cpp)
+    add_library(codeman-ext STATIC ext/WasmHostNone.cpp ext/PanelMarkup.cpp)
     target_link_libraries(codeman-ext PUBLIC codeman-core)
 endif()
 

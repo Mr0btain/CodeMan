@@ -270,6 +270,32 @@ TEST_CASE("a server added at run time serves its languages until it's removed")
     CHECK_FALSE(packs.removeServer("ext.zls"));
 }
 
+TEST_CASE("a code extension declares tool windows, with a kit icon or an SVG of its own")
+{
+    TempDir dir;
+    dir.write("tool/codeman-extension.json", R"({ "id": "tool", "main": "tool.wasm", "toolWindows": [
+        { "id": "tool.main", "title": "Tool", "icon": "folder", "dock": "left" },
+        { "id": "tool.own", "title": "Own", "icon": "icons/own.svg" },
+        { "id": "tool.out", "title": "Out", "icon": "../../etc/x.svg" },
+        { "id": "tool.abs", "title": "Abs", "icon": "/etc/x.svg" },
+        { "id": "tool.side", "title": "Side", "dock": "top" },
+        { "id": "other.x", "title": "Not Mine" } ] })");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    const cm::PackInfo* tool = nullptr;
+    for (const cm::PackInfo& p : packs.packs())
+        if (p.id == "tool")
+            tool = &p;
+    REQUIRE(tool);
+    REQUIRE(tool->toolWindows.size() == 2);
+    CHECK(tool->toolWindows[0].icon == "folder");
+    CHECK(tool->toolWindows[0].dock == "left");
+    CHECK(tool->toolWindows[1].icon == (dir.path / "tool/icons/own.svg").lexically_normal().generic_string());
+    CHECK(tool->toolWindows[1].dock == "right");
+    // The icon out of the pack, the absolute one, the dock, and the id
+    CHECK(packs.errors().size() == 4);
+}
+
 TEST_CASE("background parses find folds, and the outline while it's wanted, on their thread")
 {
     auto syntax = cm::Syntax::create(cm::cppLanguage());

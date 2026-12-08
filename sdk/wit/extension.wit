@@ -141,6 +141,14 @@ interface window {
     quick-pick: func(title: string, items: list<string>) -> option<u32>;
     /// Asks for a line of text, and waits: none if the user cancelled
     input: func(title: string, placeholder: string, value: string) -> option<string>;
+
+    /// Fills tool window [id], one the manifest declares ("toolWindows"), with [markup] and [data] (a JSON object).
+    /// The markup is CodeMan's own elements, each one of its components (see the SDK's documentation): the window
+    /// looks like the rest of CodeMan's. "{{path}}" in it is a value from the data. An error says what's wrong with
+    /// the markup, and where
+    set-panel: func(id: string, markup: string, data: string) -> result<_, string>;
+    /// New data for the markup the window has: it shows it at once
+    update-panel: func(id: string, data: string) -> result<_, string>;
 }
 
 /// Running programs. Needs the `process` permission
@@ -242,4 +250,10 @@ world extension {
 
     /// Something it subscribed to happened. An extension that never subscribes can leave it empty
     export on-event: func(event: event);
+
+    /// Something happened in one of its tool windows: [name] is an element's on-click, on-change, on-submit or
+    /// on-action ("open"), with its value (the element's value attribute, what's typed in a field, "true" or "false"
+    /// for a checkbox). "shown" and "hidden" come when the window is shown or hidden. A field's changes while the
+    /// extension is busy come as one, with the latest value
+    export on-panel-event: func(panel: string, name: string, value: string);
 }

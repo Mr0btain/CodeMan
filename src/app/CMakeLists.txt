@@ -2,6 +2,7 @@
 add_executable(codeman
     main.cpp
     EditorArea.cpp
+    ExtensionPanel.cpp
     FindBar.cpp
     FindInFilesView.cpp
     Timers.cpp

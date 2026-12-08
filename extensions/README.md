@@ -128,6 +128,12 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
   `files` is any file the user can reach, `process` runs programs and starts language servers and debug adapters,
   `network` makes HTTP requests, and `commands` runs any command. Ask only for what it needs: each is shown to the
   user with what it allows. They're changed later with Extension Permissions, in the Tools menu.
+- `toolWindows` declares its tool windows, which it fills with markup and data (see
+  [sdk/panels.md](../sdk/panels.md)):
+
+  ```json
+  "toolWindows": [{ "id": "hello.panel", "title": "Hello", "icon": "info", "dock": "right" }]
+  ```
 - `extensions.<id>.enabled: false` in settings keeps it from starting.
 
 See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.

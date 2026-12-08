@@ -224,6 +224,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     timers_ = std::make_unique<Timers>(app_);
     tooltips_ = std::make_unique<Tooltips>(*timers_, document_);
     tools_ = std::make_unique<ToolWindows>(app_, *tooltips_, document_);
+    tools_->onChange = [this] { extensionWindowsChanged(); };
     editors_ = std::make_unique<EditorArea>(app_, document_->GetElementById("editors"));
     addToolWindows();
     findInFiles_ = std::make_unique<FindInFilesView>(app_, *timers_, tools_->content("find"));
@@ -1032,8 +1033,25 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         tools_->show("debug", false);
         return {};
     };
+    services.setPanel = [this](const std::string& ext, const std::string& id, std::shared_ptr<const PanelNode> markup,
+                               const nlohmann::json& data) -> std::string {
+        const auto owner = extensionWindows_.find(id);
+        const auto panel = extensionPanels_.find(id);
+        if (owner == extensionWindows_.end() || owner->second != ext || panel == extensionPanels_.end())
+            return "there's no tool window " + id + ": declare it in the manifest's \"toolWindows\"";
+        return panel->second->set(std::move(markup), data);
+    };
+    services.updatePanel = [this](const std::string& ext, const std::string& id, const nlohmann::json& data) -> std::string {
+        const auto owner = extensionWindows_.find(id);
+        const auto panel = extensionPanels_.find(id);
+        if (owner == extensionWindows_.end() || owner->second != ext || panel == extensionPanels_.end())
+            return "there's no tool window " + id + ": declare it in the manifest's \"toolWindows\"";
+        return panel->second->update(data);
+    };
     services.stopped = [this](const std::string& ext, const std::string& why) {
         removeExtensionStatus(ext);
+        extensionPanelsMessage(ext, extensionName(ext) + " isn't running",
+                               why.empty() ? "It was stopped. Restart Extensions starts it again." : why);
         removeExtensionServers(ext);
         extensionLog_->addLine("[" + ext + "] stopped" + (why.empty() ? "" : ": " + why), -1, why.empty() ? "" : "error",
                                false);
@@ -1169,8 +1187,10 @@ void Workbench::loadExtensions(const fs::path& dir)
             code.push_back(packs.packs()[i].id);
     for (const std::string& id : code) {
         for (const PackInfo& p : packs.packs())
-            if (p.id == id)
+            if (p.id == id) {
                 addDeclaredCommands(p);
+                addDeclaredToolWindows(p);
+            }
         startCodeExtension(id);
     }
 }
@@ -1185,6 +1205,7 @@ void Workbench::startCodeExtension(const std::string& id)
         return;
     if (!settings_.get("extensions." + id + ".enabled", true)) {
         extensions_->stop(id);
+        extensionPanelsMessage(id, pack->name + " is off", "extensions." + id + ".enabled is false in the settings.");
         extensionLog_->addLine("[" + id + "] off in settings (extensions." + id + ".enabled)", -1, "", false);
         return;
     }
@@ -1211,7 +1232,74 @@ void Workbench::startCodeExtension(const std::string& id)
             allowed += (allowed.empty() ? "" : ", ") + std::string(permissionNames[i]);
     extensionLog_->addLine("[" + id + "] starting " + file.string() + (allowed.empty() ? "" : ", allowed " + allowed), -1,
                            "", false);
+    extensionPanelsMessage(id, "Starting " + pack->name + "\u2026", "");
     extensions_->start(id, std::move(bytes), granted, pack->folder.string());
+    // Already showing: it hears so once it's running (its activate comes first in its queue)
+    for (const auto& [window, ext] : extensionWindows_)
+        if (ext == id && tools_->visible(window))
+            extensions_->panelEvent(id, window, "shown", "");
+}
+
+void Workbench::addDeclaredToolWindows(const PackInfo& pack)
+{
+    const std::string ext = pack.id;
+    for (const PackToolWindow& w : pack.toolWindows) {
+        const auto owner = extensionWindows_.find(w.id);
+        if (owner != extensionWindows_.end()) {
+            if (owner->second != ext)
+                extensionLog_->addLine("[" + ext + "] can't add tool window " + w.id + ": it's taken", -1, "error", false);
+            continue; // its own, from before: kept, with its place
+        }
+        if (tools_->has(w.id) || commands_.find("view.tool." + w.id)) {
+            extensionLog_->addLine("[" + ext + "] can't add tool window " + w.id + ": it's taken", -1, "error", false);
+            continue;
+        }
+        extensionWindows_[w.id] = ext;
+        const Dock dock = w.dock == "left" ? Dock::Left : w.dock == "bottom" ? Dock::Bottom : Dock::Right;
+        const std::string id = w.id;
+        tools_->add({.id = id,
+                     .title = w.title,
+                     .icon = w.icon,
+                     .dock = dock,
+                     .command = "view.tool." + id,
+                     .create =
+                         [this, ext, id, name = pack.name](Rml::Element* content) {
+                             auto panel = std::make_unique<ExtensionPanel>(
+                                 content, [this, ext, id](const std::string& event, const std::string& value, bool merge) {
+                                     extensions_->panelEvent(ext, id, event, value, merge);
+                                 });
+                             panel->showMessage("Starting " + name + "\u2026", "");
+                             extensionPanels_[id] = std::move(panel);
+                         },
+                     .restore = true});
+        const bool kitIcon = w.icon.find('/') == std::string::npos;
+        commands_.add({"view.tool." + id, w.title, "View", [this, id] { tools_->activate(id); }, {},
+                       kitIcon ? w.icon : std::string("tool")});
+    }
+}
+
+void Workbench::extensionPanelsMessage(const std::string& ext, const std::string& title, const std::string& text)
+{
+    for (const auto& [id, owner] : extensionWindows_)
+        if (owner == ext)
+            if (const auto panel = extensionPanels_.find(id); panel != extensionPanels_.end())
+                panel->second->showMessage(title, text);
+}
+
+void Workbench::extensionWindowsChanged()
+{
+    if (!extensions_)
+        return;
+    for (const auto& [id, ext] : extensionWindows_) {
+        const bool visible = tools_->visible(id);
+        if (visible == extensionWindowsShown_.count(id) > 0)
+            continue;
+        if (visible)
+            extensionWindowsShown_.insert(id);
+        else
+            extensionWindowsShown_.erase(id);
+        extensions_->panelEvent(ext, id, visible ? "shown" : "hidden", "");
+    }
 }
 
 std::optional<bool> Workbench::permissionAnswer(const std::string& ext, const std::string& name) const

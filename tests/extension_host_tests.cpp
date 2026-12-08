@@ -1,5 +1,6 @@
 #include "TempDir.hpp"
 #include "core/Process.hpp"
+#include "ext/PanelMarkup.hpp"
 #include "ext/WasmHost.hpp"
 
 #include <doctest/doctest.h>
@@ -42,6 +43,10 @@ struct FakeUi {
     std::vector<std::string> servers;
     std::vector<std::string> adapters;
     std::vector<std::string> sessions;
+    std::shared_ptr<const cm::PanelNode> panelMarkup;
+    /** The tool window as last rendered */
+    cm::PanelElement panel;
+    int panelUpdates = 0;
     /** The open quick pick's answer, given when the test chooses */
     cm::ExtensionReply<std::optional<std::uint32_t>> pickReply;
 
@@ -128,6 +133,17 @@ struct FakeUi {
                                   const std::string& configuration) {
             sessions.push_back(adapter + " " + name + " " + configuration);
             return std::string();
+        };
+        s.setPanel = [this](const std::string&, const std::string& id, std::shared_ptr<const cm::PanelNode> markup,
+                            const nlohmann::json& data) {
+            if (id != "hello.panel")
+                return "there's no tool window " + id;
+            panelMarkup = std::move(markup);
+            return cm::renderPanel(*panelMarkup, data, panel);
+        };
+        s.updatePanel = [this](const std::string&, const std::string&, const nlohmann::json& data) {
+            ++panelUpdates;
+            return panelMarkup ? cm::renderPanel(*panelMarkup, data, panel) : std::string("no markup");
         };
         s.started = [this](const std::string& id) { started.push_back(id); };
         s.stopped = [this](const std::string& id, const std::string& why) { stopped.emplace_back(id, why); };
@@ -611,4 +627,92 @@ TEST_CASE("with network, an extension makes HTTP requests, and only HTTP ones")
     server->terminate();
     server->wait();
     std::filesystem::remove_all(dir);
+}
+
+namespace {
+
+/** The first element with [tag] in [e], depth first */
+const cm::PanelElement* findTag(const cm::PanelElement& e, const std::string& tag)
+{
+    if (e.tag == tag)
+        return &e;
+    for (const cm::PanelElement& child : e.children)
+        if (const cm::PanelElement* found = findTag(child, tag))
+            return found;
+    return nullptr;
+}
+
+std::vector<std::string> itemTitles(const cm::PanelElement& e)
+{
+    std::vector<std::string> out;
+    if (e.tag == "item")
+        out.push_back(e.attr("title"));
+    for (const cm::PanelElement& child : e.children)
+        for (std::string& title : itemTitles(child))
+            out.push_back(std::move(title));
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("an extension fills its tool window, and hears what's done in it")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.panelEvent("hello", "hello.panel", "shown", "");
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.panelMarkup != nullptr; }));
+    CHECK(r.ui.logged("panel shown"));
+    REQUIRE(findTag(r.ui.panel, "text"));
+    CHECK(findTag(r.ui.panel, "text")->text == "Clicked 0 times");
+    CHECK(itemTitles(r.ui.panel) == std::vector<std::string>{"Apple", "Banana", "Cherry"});
+
+    r.host.panelEvent("hello", "hello.panel", "add", "one");
+    r.host.panelEvent("hello", "hello.panel", "add", "one");
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.panelUpdates == 2; }));
+    CHECK(findTag(r.ui.panel, "text")->text == "Clicked 2 times");
+    CHECK(r.ui.logged("add one"));
+
+    r.host.panelEvent("hello", "hello.panel", "filter", "an", true);
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.logged("filter an"); }));
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.panelUpdates == 3; }));
+    CHECK(itemTitles(r.ui.panel) == std::vector<std::string>{"Banana"});
+    CHECK(findTag(r.ui.panel, "field")->attr("value") == "an");
+
+    r.host.panelEvent("hello", "hello.panel", "open", "Banana");
+    r.host.panelEvent("hello", "hello.panel", "toggle", "true");
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.logged("toggle true"); }));
+    CHECK(r.ui.logged("open Banana"));
+}
+
+TEST_CASE("typing in an extension's field while it's busy reaches it once, with the latest text")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.runCommand("hello", "hello.panel");
+    // Busy, waiting for a quick pick, while four keys are typed
+    r.host.runCommand("hello", "hello.pick");
+    REQUIRE(r.ui.pumpUntil([&] { return bool(r.ui.pickReply); }));
+    for (const char* typed : {"C", "Ch", "Che", "Cher"})
+        r.host.panelEvent("hello", "hello.panel", "filter", typed, true);
+    // Clicks aren't merged: each is one
+    r.host.panelEvent("hello", "hello.panel", "add", "one");
+    r.host.panelEvent("hello", "hello.panel", "add", "one");
+    std::exchange(r.ui.pickReply, nullptr)(0);
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.panelUpdates == 3; }));
+    CHECK(std::count_if(r.ui.log.begin(), r.ui.log.end(), [](const std::string& l) { return l.rfind("filter ", 0) == 0; }) == 1);
+    CHECK(r.ui.logged("filter Cher"));
+    CHECK(std::count(r.ui.log.begin(), r.ui.log.end(), "add one") == 2);
+    CHECK(itemTitles(r.ui.panel) == std::vector<std::string>{"Cherry"});
+}
+
+TEST_CASE("a tool window takes only CodeMan's markup, and only one the extension declared")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    REQUIRE(r.run("hello.badpanel", "panel refused: there's no tool window hello.nope"));
+    CHECK(r.ui.logged("panel refused: line 2: there's no element <img>"));
+    CHECK(r.ui.panelMarkup == nullptr);
 }

@@ -882,3 +882,27 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 /* Gradle and Maven */
 .cm-javabuild, #javabuild { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
 .cm-javabuild-icon { width: 14dp; height: 14dp; flex: 0 0 auto; image-color: var(--tm-success); }
+
+/* Code extensions' tool windows (ExtensionPanel): their markup's layouts and text */
+.cm-panel { display: flex; flex-direction: column; gap: var(--tm-space-sm); padding: var(--tm-space-sm); height: 100%; box-sizing: border-box; }
+.cm-panel-column { display: flex; flex-direction: column; }
+.cm-panel-row { display: flex; flex-direction: row; align-items: center; }
+.cm-panel-wrap { flex-wrap: wrap; }
+.cm-panel-gap-none { gap: 0; }
+.cm-panel-gap-small { gap: var(--tm-space-xs); }
+.cm-panel-gap-medium { gap: var(--tm-space-sm); }
+.cm-panel-gap-large { gap: var(--tm-space-md); }
+.cm-panel-row.cm-panel-align-start { justify-content: flex-start; }
+.cm-panel-row.cm-panel-align-center { justify-content: center; }
+.cm-panel-row.cm-panel-align-end { justify-content: flex-end; }
+.cm-panel-row.cm-panel-align-between { justify-content: space-between; }
+.cm-panel-column.cm-panel-align-start { align-items: flex-start; }
+.cm-panel-column.cm-panel-align-center { align-items: center; }
+.cm-panel-column.cm-panel-align-end { align-items: flex-end; }
+.cm-panel-text { white-space: pre-wrap; }
+.cm-panel-code { font-family: var(--tm-font-mono); }
+.cm-panel-tone-error { color: var(--tm-danger); }
+.cm-panel-tone-warning { color: var(--tm-warning); }
+.cm-panel-tone-success { color: var(--tm-success); }
+.cm-panel-tone-accent { color: var(--tm-accent); }
+.cm-panel-separator { height: 1dp; background-color: var(--tm-outline); flex-shrink: 0; }

@@ -264,6 +264,41 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
                     info.commands.push_back(std::move(command));
             }
     }
+    if (const Json windows = manifest.value("toolWindows", Json()); !windows.is_null()) {
+        if (info.main.empty())
+            fail("\"toolWindows\" need a \"main\" to fill them");
+        else if (!windows.is_array())
+            fail("\"toolWindows\" must be a list");
+        else
+            for (const Json& entry : windows) {
+                if (!entry.is_object() || !entry.value("id", Json()).is_string() ||
+                    !entry.value("title", Json()).is_string()) {
+                    fail("a tool window needs an \"id\" and a \"title\"");
+                    continue;
+                }
+                PackToolWindow window{entry["id"].get<std::string>(), entry["title"].get<std::string>(),
+                                      entry.value("icon", std::string("tool")), entry.value("dock", std::string("right"))};
+                const std::string prefix = info.id + ".";
+                const fs::path icon(window.icon);
+                const bool kitIcon = !window.icon.empty() && std::all_of(window.icon.begin(), window.icon.end(), [](unsigned char c) {
+                                         return std::islower(c) || std::isdigit(c) || c == '-';
+                                     });
+                if (window.id.size() <= prefix.size() || window.id.compare(0, prefix.size(), prefix) != 0)
+                    fail("tool window " + window.id + ": its id must start with \"" + prefix + "\"");
+                else if (window.title.empty())
+                    fail("tool window " + window.id + " needs a title");
+                else if (window.dock != "left" && window.dock != "right" && window.dock != "bottom")
+                    fail("tool window " + window.id + ": dock is left, right or bottom");
+                else if (!kitIcon && (folder.empty() || icon.is_absolute() || icon.extension() != ".svg" ||
+                                      std::any_of(icon.begin(), icon.end(), [](const fs::path& p) { return p == ".."; })))
+                    fail("tool window " + window.id + ": its icon is a kit icon's name, or an .svg in the pack");
+                else {
+                    if (!kitIcon)
+                        window.icon = (folder / icon).lexically_normal().generic_string();
+                    info.toolWindows.push_back(std::move(window));
+                }
+            }
+    }
     if (const Json permissions = manifest.value("permissions", Json()); !permissions.is_null()) {
         static const std::set<std::string> known = {"files", "process", "network", "commands"};
         if (info.main.empty())

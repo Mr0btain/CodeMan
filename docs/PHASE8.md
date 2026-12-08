@@ -1,6 +1,6 @@
 # Phase 8: Extensions v2 and the SDK
 
-Status: **in progress**. Parts 1, 2 and 3 are done.
+Status: **in progress**. Parts 1 to 4 are done.
 
 The goal is Tier 2 from the plan: extensions with code, for what a manifest can't say. They're WebAssembly
 components run in wasmtime, each in a sandbox of its own, against an API written in WIT (`sdk/wit/`). Then an
@@ -193,7 +193,37 @@ What an extension can do beyond its sandbox, it asks for in its manifest, and th
   with it, the extension giving the launch request's arguments (it knows what its adapter takes). The session is an
   ordinary one in the Debug window: breakpoints, stepping, variables, the console. Starting one needs a project open.
 
-## Self-test (275 of 275 pass)
+## Tool windows (part 4)
+
+An extension declares its tool windows in its manifest (`"toolWindows"`: an id, a title, a kit icon or an SVG of its
+own, and a side), so they're on the bars, with a command each and their place in the saved layout, before it
+starts. It fills them with `window.set-panel(id, markup, data)` and `update-panel(id, data)`, and hears what the user
+does through a new export, `on-panel-event(panel, name, value)`. The SDK's [panels.md](../sdk/panels.md) is the
+reference.
+
+- **The markup isn't RML.** The plan said RML and a data model. But RML would give an extension the whole
+  document: positioned anywhere (over a permission dialog, with one of its own), styled any way, and loading files
+  through `<img>`, `<link>` and templates. And the kit's components are C++ (a `tmui::TextField` has its events and
+  state), so RML tags wouldn't be them anyway. So it's a vocabulary of CodeMan's own: `column` and `row` for layout,
+  `text`, `button`, `field`, `checkbox`, `switch`, `dropdown`, `item` (a list row), `notice`, `badge`, `progress`,
+  `separator`, `empty`, and `for` and `if`. Each element is a kit component, made with the kit's C++ API, inside the
+  window. Icons are the kit's, by name only, so an attribute can't name a file.
+- **The data model is JSON**, and the markup has `{{path}}` in text and attributes, `<for each="x in path">` (with
+  `index`) and `<if test>`/`<if not>`. No expressions: what to show is the extension's to work out.
+- **Parsed on the extension's thread** (`ext/PanelMarkup`, with no UI in it, unit-tested on its own): an unknown
+  element or attribute, text where there can't be any, or a tag that doesn't close is an error naming the line, and
+  the window keeps what it had. Rendering (filling in, unrolling loops) gives the app a tree with nothing left to
+  work out, which `ExtensionPanel` makes into components. Limits: 256 KB of markup, 4 MB of data, 32 deep, 5,000
+  elements.
+- **Events** are the elements' `on-click`, `on-change`, `on-submit` and `on-action`, with a value (a button's or a
+  row's `value`, the field's text, `true`/`false`), and `shown` and `hidden` for the window, so an extension can
+  fill it only once it's seen. A field's typing while the extension is busy is merged, like `changed` events, into
+  one with the latest text; clicks are each one.
+- **A new render keeps typing.** Each `update-panel` makes the components again; the field that has the focus gets
+  it back, with what's typed in it, unless the extension's data changed that field's value.
+- **While it isn't running**, its windows say so: starting, stopped (and why), or turned off in the settings.
+
+## Self-test (282 of 282 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
@@ -214,6 +244,14 @@ server for C++, which takes the open `main.cpp` from clangd; when it stops, clan
 cover the rest: each call refused without its permission, a permission taken away while it runs, a program's wait not
 counting toward the time limit and ending when the extension stops, `file://` refused in any case, and requests to a
 local HTTP server (a 200 and a 404).
+
+For part 4 its manifest declares a tool window, which is on the right bar with a command before it starts. Showing
+it tells the extension, which fills it: a button, a field and list rows, as kit components. A click on the button
+comes back as new data that shows; typing "an" in the field filters the list to Banana while the field keeps its text
+and the focus; clicking the row sends its value; hiding the window tells the extension; and once it stops, the
+window says it isn't running. The unit tests parse and render the markup (bindings, loops in loops, conditions,
+dropdown options, every error, the limits), and check that typing while the extension is busy reaches it once with
+the latest text while clicks don't merge.
 
 ## Findings
 
@@ -256,3 +294,5 @@ local HTTP server (a 200 and a 404).
     again, which the old process's late replies could match. Generations now count across all servers.
 12. **WIT names can't be reused across kinds.** `permissions` as both a flags type and a function in the same
     interface is a duplicate name, so the function is `granted`.
+13. **The plan's RML would have been a way to spoof the app.** See part 4: the markup is CodeMan's own elements, so
+    an extension's window can only be the kit's components, inside the window.

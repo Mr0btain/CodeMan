@@ -39,6 +39,7 @@
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
+#include "ExtensionPanel.hpp"
 #include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
 #include "project/FileTree.hpp"
@@ -91,6 +92,12 @@ public:
     EditorArea& editors() { return *editors_; }
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
+    /** A code extension's tool window's content, or null */
+    ExtensionPanel* extensionPanel(const std::string& id)
+    {
+        const auto it = extensionPanels_.find(id);
+        return it == extensionPanels_.end() ? nullptr : it->second.get();
+    }
     /** Attach to Process: the running processes to pick from (the project's own first), by name, id or command line */
     void attachToProcess(std::string query = {});
     FindInFilesView& findInFiles() { return *findInFiles_; }
@@ -358,6 +365,19 @@ private:
     void removeExtensionServers(const std::string& ext);
     /** The open files of [languages] go to their server, as it changed */
     void reopenForLanguages(const std::vector<std::string>& languages);
+
+    // Part 4: tool windows extensions fill
+    /** Tool windows extensions declared: id to the extension's */
+    std::map<std::string, std::string> extensionWindows_;
+    std::map<std::string, std::unique_ptr<ExtensionPanel>> extensionPanels_;
+    /** Those showing when last looked, to tell the extension when that changes */
+    std::set<std::string> extensionWindowsShown_;
+    /** Adds the tool windows pack [pack] declares, each with a command to show it */
+    void addDeclaredToolWindows(const PackInfo& pack);
+    /** The panels of extension [ext] show [title] and [text] in place of what it put there */
+    void extensionPanelsMessage(const std::string& ext, const std::string& title, const std::string& text);
+    /** Tool windows were shown or hidden: their extensions hear of it */
+    void extensionWindowsChanged();
     std::unique_ptr<Runs> runs_;
     std::unique_ptr<OutputView> runView_;
     std::unique_ptr<Tests> tests_;

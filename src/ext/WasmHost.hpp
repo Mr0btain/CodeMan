@@ -19,7 +19,11 @@
 #include <string_view>
 #include <vector>
 
+#include <nlohmann/json_fwd.hpp>
+
 namespace cm {
+
+struct PanelNode;
 
 enum class ExtensionLevel { Info, Warning, Error };
 
@@ -158,6 +162,11 @@ struct ExtensionServices {
     std::function<std::string(const std::string& ext, const std::string& adapter, const std::string& name,
                               const std::string& configuration)>
         startDebugging;
+    // Tool windows. [id] is one the extension's manifest declares. The markup is parsed and checked already
+    std::function<std::string(const std::string& ext, const std::string& id, std::shared_ptr<const PanelNode> markup,
+                              const nlohmann::json& data)>
+        setPanel;
+    std::function<std::string(const std::string& ext, const std::string& id, const nlohmann::json& data)> updatePanel;
     /** It's running: loaded, and activate returned */
     std::function<void(const std::string& ext)> started;
     /** It stopped: it failed to load or activate, trapped, ran too long, or was stopped ([why] is empty then) */
@@ -216,6 +225,13 @@ public:
      * waiting to be told is dropped, so a busy extension gets one per document
      */
     void event(const ExtensionEvent& event);
+    /**
+     * Calls the extension's on-panel-event: [name] from an element's on-* attribute ("shown" and "hidden" for the
+     * window itself), with [value]. With [merge], one of the same panel and name still queued takes this value
+     * instead of queueing another (a field's typing)
+     */
+    void panelEvent(const std::string& id, const std::string& panel, const std::string& name, const std::string& value,
+                    bool merge = false);
     /** Stops it: a call in progress is interrupted. Waits for its thread */
     void stop(const std::string& id);
 

@@ -164,6 +164,91 @@ static void wrap(void)
     codeman_extension_workspace_selection_free(&sel);
 }
 
+// --- Its tool window, hello.panel: a counter, a filter and a list ---
+
+static int count = 0;
+static char query[256] = "";
+
+static const char* panelMarkup =
+    "<column gap=\"small\">"
+    "  <row align=\"between\"><text style=\"title\">Clicked {{count}} times</text>"
+    "    <button variant=\"secondary\" on-click=\"add\" value=\"one\">Add one</button></row>"
+    "  <field name=\"query\" placeholder=\"Filter\" value=\"{{query}}\" on-change=\"filter\"/>"
+    "  <checkbox label=\"Show hidden\" on-change=\"toggle\"/>"
+    "  <for each=\"fruit in fruits\"><item title=\"{{fruit}}\" detail=\"#{{index}}\" on-click=\"open\" value=\"{{fruit}}\"/></for>"
+    "  <if not=\"fruits\"><text tone=\"muted\">Nothing matches {{query}}</text></if>"
+    "</column>";
+
+/** The data: the count, the query, and the fruits that have the query in them */
+static char* panelData(void)
+{
+    static const char* fruits[] = {"Apple", "Banana", "Cherry"};
+    char* data = malloc(1024);
+    int n = snprintf(data, 1024, "{\"count\": %d, \"query\": \"", count);
+    for (const char* q = query; *q && n < 900; ++q) {
+        if (*q == '"' || *q == '\\')
+            data[n++] = '\\';
+        if ((unsigned char)*q >= 0x20)
+            data[n++] = *q;
+    }
+    n += snprintf(data + n, 1024 - n, "\", \"fruits\": [");
+    bool first = true;
+    for (int i = 0; i < 3; ++i)
+        if (strstr(fruits[i], query)) {
+            n += snprintf(data + n, 1024 - n, "%s\"%s\"", first ? "" : ", ", fruits[i]);
+            first = false;
+        }
+    snprintf(data + n, 1024 - n, "]}");
+    return data;
+}
+
+/** Sets the window's markup and data, or only its data; says in the log if it's refused */
+static void showPanel(bool markup)
+{
+    char* json = panelData();
+    extension_string_t id = str("hello.panel"), data = str(json), err;
+    bool ok;
+    if (markup) {
+        extension_string_t m = str(panelMarkup);
+        ok = codeman_extension_window_set_panel(&id, &m, &data, &err);
+    } else {
+        ok = codeman_extension_window_update_panel(&id, &data, &err);
+    }
+    if (!ok) {
+        sayWith("panel refused: ", &err);
+        extension_string_free(&err);
+    }
+    free(json);
+}
+
+void exports_extension_on_panel_event(extension_string_t* panel, extension_string_t* name, extension_string_t* value)
+{
+    if (is(name, "shown")) {
+        say(INFO, "panel shown");
+        showPanel(true);
+    } else if (is(name, "hidden")) {
+        say(INFO, "panel hidden");
+    } else if (is(name, "add")) {
+        ++count;
+        sayWith("add ", value);
+        showPanel(false);
+    } else if (is(name, "filter")) {
+        size_t n = value->len < sizeof query - 1 ? value->len : sizeof query - 1;
+        memcpy(query, value->ptr, n);
+        query[n] = 0;
+        sayWith("filter ", value);
+        showPanel(false);
+    } else {
+        // open, toggle: what was chosen
+        char line[64];
+        snprintf(line, sizeof line, "%.*s ", (int)name->len, (const char*)name->ptr);
+        sayWith(line, value);
+    }
+    extension_string_free(panel);
+    extension_string_free(name);
+    extension_string_free(value);
+}
+
 bool exports_extension_run_command(extension_string_t* id, extension_string_t* err)
 {
     if (is(id, "hello.greet")) {
@@ -291,6 +376,24 @@ bool exports_extension_run_command(extension_string_t* id, extension_string_t* e
             say(INFO, "debugging");
         } else {
             sayWith("debug refused: ", &err);
+            extension_string_free(&err);
+        }
+        return true;
+    }
+    if (is(id, "hello.panel")) {
+        showPanel(true);
+        return true;
+    }
+    if (is(id, "hello.badpanel")) {
+        // Not CodeMan's markup, and a window it didn't declare: both refused, with why
+        extension_string_t panel = str("hello.panel"), markup = str("<column>\n<img src=\"/etc/passwd\"/></column>"),
+                           data = str("{}"), other = str("hello.nope"), fine = str("<text>x</text>"), err;
+        if (!codeman_extension_window_set_panel(&panel, &markup, &data, &err)) {
+            sayWith("panel refused: ", &err);
+            extension_string_free(&err);
+        }
+        if (!codeman_extension_window_set_panel(&other, &fine, &data, &err)) {
+            sayWith("panel refused: ", &err);
             extension_string_free(&err);
         }
         return true;

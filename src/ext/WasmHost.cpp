@@ -1,6 +1,9 @@
 #include "ext/WasmHost.hpp"
 
 #include "core/Process.hpp"
+#include "ext/PanelMarkup.hpp"
+
+#include <nlohmann/json.hpp>
 
 #include <wasi.h>
 #include <wasmtime.h>
@@ -14,6 +17,7 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -40,6 +44,7 @@ constexpr std::string_view windowInterface = "codeman:extension/window@0.1.0";
 constexpr std::string_view processInterface = "codeman:extension/process@0.1.0";
 constexpr std::string_view networkInterface = "codeman:extension/network@0.1.0";
 constexpr std::string_view debugInterface = "codeman:extension/servers@0.1.0";
+constexpr std::size_t maxPanelData = 4u << 20;
 
 // How much of an extension's text reaches the UI: more is cut, with "…"
 constexpr std::size_t maxMessage = 8 * 1024;
@@ -346,6 +351,8 @@ struct Extension {
     bool quit = false;
     /** Documents with a Changed event queued, so a busy extension isn't sent one per keystroke */
     std::set<std::string> changedQueued;
+    /** Panel events queued that the next of the same replaces (a field's typing): (panel, name) to the latest value */
+    std::map<std::pair<std::string, std::string>, std::string> panelQueued;
     std::atomic<bool> stopping{false};
     std::atomic<ExtensionHost::State> state{ExtensionHost::State::Starting};
     /** The event kinds it subscribed to (EventBits) */
@@ -365,8 +372,10 @@ struct Extension {
     wasmtime_component_func_t activate{};
     wasmtime_component_func_t runCommand{};
     wasmtime_component_func_t onEvent{};
+    wasmtime_component_func_t onPanelEvent{};
     bool hasRunCommand = false;
     bool hasOnEvent = false;
+    bool hasOnPanelEvent = false;
     /** When the call in progress started, moved on by time spent waiting for the UI */
     Clock::time_point callStart;
     /** Why the call in progress was interrupted, when it was the host that did it */
@@ -1168,6 +1177,64 @@ wasmtime_error_t* hostStartDebugging(Extension& ext, const std::vector<const Val
 }
 
 
+// --- tool windows ---
+
+/** [text] as a JSON object, for a panel's data */
+std::string panelData(const std::string& text, nlohmann::json& data)
+{
+    if (text.size() > maxPanelData)
+        return "the data is over 4 MB";
+    try {
+        data = text.empty() ? nlohmann::json::object() : nlohmann::json::parse(text);
+    } catch (const nlohmann::json::exception& e) {
+        return std::string("the data isn't JSON: ") + e.what();
+    }
+    return data.is_object() ? std::string() : "the data must be a JSON object";
+}
+
+wasmtime_error_t* hostSetPanel(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 3, results, 1);
+    const std::string id = stringOf(*args[0]);
+    // Parsed here, on its thread, and its time counts toward the call's
+    auto root = std::make_shared<PanelNode>();
+    std::string why = parsePanel(stringOf(*args[1]), *root);
+    nlohmann::json data;
+    if (why.empty())
+        why = panelData(stringOf(*args[2]), data);
+    if (!why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    const auto error = ext.askUiNow<std::string>([host = ext.host, ext = ext.id, id, root = std::shared_ptr<const PanelNode>(root),
+                                                  data = std::move(data)] {
+        return host->services.setPanel ? host->services.setPanel(ext, id, root, data) : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostUpdatePanel(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 2, results, 1);
+    const std::string id = stringOf(*args[0]);
+    nlohmann::json data;
+    if (std::string why = panelData(stringOf(*args[1]), data); !why.empty()) {
+        out[0] = errVal(why);
+        return nullptr;
+    }
+    const auto error = ext.askUiNow<std::string>([host = ext.host, ext = ext.id, id, data = std::move(data)] {
+        return host->services.updatePanel ? host->services.updatePanel(ext, id, data) : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+
 wasmtime_error_t* onDeadline(wasmtime_context_t* context, void*, std::uint64_t* delta,
                              wasmtime_update_deadline_kind_t* kind)
 {
@@ -1331,6 +1398,7 @@ std::optional<std::string> load(Extension& ext, const std::string& bytes)
         return "it isn't a CodeMan extension (it has no activate)";
     ext.hasRunCommand = exportedFunc(ext, "run-command", ext.runCommand);
     ext.hasOnEvent = exportedFunc(ext, "on-event", ext.onEvent);
+    ext.hasOnPanelEvent = exportedFunc(ext, "on-panel-event", ext.onPanelEvent);
 
     std::string trapped;
     if (std::optional<std::string> failed = callExport(ext, ext.activate, {}, trapped))
@@ -1471,7 +1539,9 @@ ExtensionHost::ExtensionHost(ExtensionServices services, ExtensionLimits limits)
                                 {"subscribe", hostFunc<hostSubscribe>}});
     define(windowInterface, {{"set-status", hostFunc<hostSetStatus>},
                              {"quick-pick", hostFunc<hostQuickPick>},
-                             {"input", hostFunc<hostInput>}});
+                             {"input", hostFunc<hostInput>},
+                             {"set-panel", hostFunc<hostSetPanel>},
+                             {"update-panel", hostFunc<hostUpdatePanel>}});
     define(processInterface, {{"run", hostFunc<hostRun>}});
     define(networkInterface, {{"fetch", hostFunc<hostFetch>}});
     define(debugInterface, {{"register-language-server", hostFunc<hostRegisterServer>},
@@ -1577,6 +1647,35 @@ void ExtensionHost::event(const ExtensionEvent& event)
                 runJob(e, e.onEvent, {eventVal(event)}, false);
         });
     }
+}
+
+void ExtensionHost::panelEvent(const std::string& id, const std::string& panel, const std::string& name,
+                               const std::string& value, bool merge)
+{
+    std::shared_ptr<Extension> ext = impl_->find(id);
+    if (!ext || ext->state == State::Stopped)
+        return;
+    const auto key = std::make_pair(panel, name);
+    if (merge) {
+        std::lock_guard lock(ext->mutex);
+        const auto [it, added] = ext->panelQueued.insert_or_assign(key, value);
+        if (!added)
+            return; // the one queued sends this value instead
+    }
+    queue(ext, [raw = ext.get(), key, value, merge] {
+        Extension& e = *raw;
+        std::string latest = value;
+        if (merge) {
+            std::lock_guard lock(e.mutex);
+            const auto it = e.panelQueued.find(key);
+            if (it != e.panelQueued.end()) {
+                latest = it->second;
+                e.panelQueued.erase(it);
+            }
+        }
+        if (e.state == State::Running && e.hasOnPanelEvent)
+            runJob(e, e.onPanelEvent, {stringVal(key.first), stringVal(key.second), stringVal(latest)}, false);
+    });
 }
 
 void ExtensionHost::stop(const std::string& id)

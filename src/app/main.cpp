@@ -858,7 +858,8 @@ public:
                           { "id": "hello.edit", "title": "Hello Edit" },
                           { "id": "hello.granted", "title": "Hello Granted" }, { "id": "hello.cat", "title": "Hello Cat" },
                           { "id": "hello.server", "title": "Hello Server" } ],
-                        "permissions": ["process"] })");
+                        "permissions": ["process"],
+                        "toolWindows": [{ "id": "hello.panel", "title": "Hello Panel", "icon": "info", "dock": "right" }] })");
             auto& host = bench_.extensionHost();
             auto& commands = bench_.commands();
             // One of the app's own, under the extension's prefix: the extension tries to add it too
@@ -1040,6 +1041,54 @@ public:
             check("Extension Permissions allows it, and it runs programs from then on",
                   listed && toggled && restarted && logged("[hello] exit 0: piped in") &&
                       bench_.settings().userValue("extensions.permissions")["hello"]["process"] == true);
+            // Part 4: its tool window
+            {
+                cm::ToolWindows& tools = bench_.toolWindows();
+                cm::ExtensionPanel* panel = bench_.extensionPanel("hello.panel");
+                check("The tool window it declares is on a bar, with a command to show it",
+                      tools.has("hello.panel") && tools.dock("hello.panel") == cm::Dock::Right && panel &&
+                          commands.find("view.tool.hello.panel"));
+                auto shows = [&](const std::string& what) {
+                    return panel && panel->root()->GetInnerRML().find(what) != std::string::npos;
+                };
+                commands.run("view.tool.hello.panel");
+                const bool filled = waitFor([&] { return panel && panel->hasMarkup() && shows("Clicked 0 times"); }, 5000);
+                check("Showing it tells the extension, which fills it with kit components",
+                      filled && logged("[hello] panel shown") && panel->root()->QuerySelector("tm-button") &&
+                          panel->root()->QuerySelector("tm-list-row") && panel->root()->QuerySelector("[data-panel-field]"));
+                frames(2);
+                snap("extension-panel.png");
+                if (Rml::Element* add = button("Add one"))
+                    click(add);
+                check("A click goes to the extension, and the data it sends back shows",
+                      waitFor([&] { return shows("Clicked 1 times"); }, 5000) && logged("[hello] add one"));
+                if (panel)
+                    if (Rml::Element* field = panel->root()->QuerySelector("[data-panel-field]")) {
+                        tmui::TextField(field).focus();
+                        frames(1);
+                        text("an");
+                    }
+                auto rows = [&] {
+                    Rml::ElementList list;
+                    if (panel)
+                        panel->root()->QuerySelectorAll(list, "tm-list-row");
+                    return list;
+                };
+                const bool filtered = waitFor([&] { return rows().size() == 1 && shows("Banana"); }, 5000);
+                Rml::Element* field = panel ? panel->root()->QuerySelector("[data-panel-field]") : nullptr;
+                Rml::Element* focused = app_.context()->GetFocusElement();
+                bool inField = false;
+                for (Rml::Element* e = focused; e && field; e = e->GetParentNode())
+                    inField = inField || e == field;
+                check("Typing goes to the extension, and the field keeps its text and focus through the new render",
+                      filtered && logged("[hello] filter an") && field && tmui::TextField(field).value() == "an" && inField);
+                frames(2);
+                if (const auto list = rows(); !list.empty())
+                    click(list.front());
+                check("Clicking a row sends its value", logged("[hello] open Banana"));
+                tools.hide("hello.panel");
+                check("Hiding it tells the extension", logged("[hello] panel hidden"));
+            }
             bench_.openAt(project_ / "src/main.cpp", 0, 0);
             frames(1);
             EditorTab* cppTab = bench_.editors().active();
@@ -1049,6 +1098,10 @@ public:
                   logged("[hello] server added") && cppTab &&
                       waitFor([&] { return bench_.languageServers().serverIdFor(*cppTab) == "hello.lsp"; }, 3000));
             host.stop("hello");
+            check("Its tool window says it isn't running",
+                  bench_.extensionPanel("hello.panel") &&
+                      waitFor([&] { return bench_.extensionPanel("hello.panel")->root()->GetInnerRML().find("Hello isn't running") !=
+                                           std::string::npos; }, 3000));
             check("Its server goes when it stops, and the pack's serves the files again",
                   cppTab && waitFor([&] { return bench_.languageServers().serverIdFor(*cppTab) == before3; }, 3000) &&
                       !cm::packRegistry().server("hello.lsp"));

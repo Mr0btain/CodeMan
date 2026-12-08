@@ -48,6 +48,7 @@ std::uint32_t ExtensionHost::permissions(const std::string&) const
 }
 
 void ExtensionHost::runCommand(const std::string&, const std::string&) {}
+void ExtensionHost::panelEvent(const std::string&, const std::string&, const std::string&, const std::string&, bool) {}
 void ExtensionHost::event(const ExtensionEvent&) {}
 void ExtensionHost::stop(const std::string&) {}
 
