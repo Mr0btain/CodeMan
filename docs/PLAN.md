@@ -446,7 +446,10 @@ servers told of files created, deleted or saved (`workspace/didChangeWatchedFile
 Status: **in progress** ([PHASE8.md](PHASE8.md)). Part 1, the runtime, is done: wasmtime 48 built in from its C API
 release, the first WIT world (`sdk/wit/extension.wit`: log, messages, commands), packs with a `"main"` component,
 and a sandbox per extension (its own thread and store, 64 MB, 2 s a call; a trap or timeout stops only it), with
-its log in an Extensions window.
+its log in an Extensions window. Part 2, the host API, is done: the project's files (kept inside its folder, and out of
+`.git` and `.codeman`), open documents, the selection and undoable edits, events, status bar items, quick pick and
+input, and commands declared in the manifest with keys and menus (a new Tools menu). Extensions run only their own
+commands and a few harmless ones.
 
 - wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
 - The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.

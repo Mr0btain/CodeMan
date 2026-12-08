@@ -123,6 +123,17 @@ struct DebugAdapterDef {
     std::string pack;
 };
 
+/** A command a code extension declares in its manifest, so it's there (and in menus and the keymap) before it starts */
+struct PackCommand {
+    /** "<pack id>.<name>" */
+    std::string id;
+    std::string title;
+    /** Its default shortcut ("Ctrl+Alt+H"), or empty */
+    std::string key;
+    /** The menu it's added to the end of ("code", "tools"...), or empty */
+    std::string menu;
+};
+
 struct PackInfo {
     std::string id;
     std::string name;
@@ -135,6 +146,8 @@ struct PackInfo {
     std::filesystem::path folder;
     /** A code extension (Tier 2): its WebAssembly component, relative to [folder] ("main"); empty for none */
     std::string main;
+    /** Its commands, from the manifest's "commands" (only with a [main]) */
+    std::vector<PackCommand> commands;
 };
 
 class PackRegistry {

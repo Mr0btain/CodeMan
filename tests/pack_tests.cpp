@@ -204,6 +204,34 @@ TEST_CASE("a pack's \"main\" names its code extension, a .wasm in its own folder
     CHECK(builtin.errors().size() == 1);
 }
 
+TEST_CASE("a code extension declares its commands, with keys and menus, in its manifest")
+{
+    TempDir dir;
+    dir.write("tool/codeman-extension.json", R"({ "id": "tool", "main": "tool.wasm", "commands": [
+        { "id": "tool.run", "title": "Run Tool", "key": "Ctrl+Alt+T", "menu": "tools" },
+        { "id": "tool.quiet", "title": "Quiet" },
+        { "id": "other.x", "title": "Not Mine" },
+        { "title": "No Id" } ] })");
+    dir.write("nocode/codeman-extension.json", R"({ "id": "nocode", "commands": [{ "id": "nocode.x", "title": "X" }] })");
+    cm::PackRegistry packs;
+    packs.addFolder(dir.path);
+    const cm::PackInfo* tool = nullptr;
+    const cm::PackInfo* nocode = nullptr;
+    for (const cm::PackInfo& p : packs.packs())
+        (p.id == "tool" ? tool : nocode) = &p;
+    REQUIRE(tool);
+    REQUIRE(tool->commands.size() == 2);
+    CHECK(tool->commands[0].id == "tool.run");
+    CHECK(tool->commands[0].title == "Run Tool");
+    CHECK(tool->commands[0].key == "Ctrl+Alt+T");
+    CHECK(tool->commands[0].menu == "tools");
+    CHECK(tool->commands[1].menu.empty());
+    REQUIRE(nocode);
+    CHECK(nocode->commands.empty());
+    // other.x, the one without an id, and commands with nothing to run them
+    CHECK(packs.errors().size() == 3);
+}
+
 TEST_CASE("background parses find folds, and the outline while it's wanted, on their thread")
 {
     auto syntax = cm::Syntax::create(cm::cppLanguage());

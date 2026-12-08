@@ -4,7 +4,8 @@ For writing code extensions (Tier 2 in [docs/PLAN.md](../docs/PLAN.md)): WebAsse
 in a sandbox each.
 
 - `wit/extension.wit`: the API, a WIT package (`codeman:extension@0.1.0`). An extension targets its `extension`
-  world: it imports `host` and exports `activate` and `run-command`.
+  world: it imports `host` (log, messages, commands), `workspace` (the project's files, documents, edits, events)
+  and `window` (status bar items, quick pick, input), and exports `activate`, `run-command` and `on-event`.
 
 Templates for Rust and C++ and the documentation come later in Phase 8. Until then, `tests/extensions/hello` is a
 working extension in C, built by `tests/extensions/build.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk)

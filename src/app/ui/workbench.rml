@@ -19,6 +19,7 @@
             <span class="cm-menu tm-label" data-menu="build">Build</span>
             <span class="cm-menu tm-label" data-menu="run">Run</span>
             <span class="cm-menu tm-label" data-menu="git">Git</span>
+            <span class="cm-menu tm-label" data-menu="tools">Tools</span>
             <span class="cm-menu tm-label" data-menu="help">Help</span>
         </div>
         <div id="project-widget" class="cm-topbar-widget">
@@ -80,6 +81,7 @@
             <span id="status-progress-text" class="tm-caption tm-muted"/>
         </div>
         <span id="status-message" class="tm-caption tm-faint"/>
+        <span id="status-extensions"/>
         <div class="cm-spacer"/>
         <span id="status-branch" class="tm-caption tm-muted cm-status-button cm-hidden"><svg src="codeman://icons/git-branch.svg"/><span id="status-branch-name"/><span id="status-sync"/></span>
         <span id="status-readonly" class="tm-caption tm-muted cm-status-button"/>

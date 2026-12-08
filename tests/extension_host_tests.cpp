@@ -7,9 +7,12 @@
 #include <chrono>
 #include <deque>
 #include <functional>
+#include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -27,6 +30,13 @@ struct FakeUi {
     std::vector<std::string> executed;
     std::vector<std::string> started;
     std::vector<std::pair<std::string, std::string>> stopped;
+    std::map<std::string, std::string> files;
+    std::vector<std::string> opened;
+    std::vector<std::string> edits;
+    std::vector<std::string> status;
+    std::vector<std::string> picks;
+    /** The open quick pick's answer, given when the test chooses */
+    cm::ExtensionReply<std::optional<std::uint32_t>> pickReply;
 
     cm::ExtensionServices services()
     {
@@ -49,6 +59,51 @@ struct FakeUi {
             executed.push_back(id);
             return id == "test.command";
         };
+        s.root = []() -> std::optional<std::string> { return std::string("/proj"); };
+        s.readFile = [this](const std::string&, const std::string& path, std::string& text) {
+            const auto it = files.find(path);
+            if (it == files.end())
+                return std::string("no file " + path);
+            text = it->second;
+            return std::string();
+        };
+        s.writeFile = [this](const std::string&, const std::string& path, const std::string& text) {
+            if (path.rfind("/proj/", 0) != 0 || path.find("..") != std::string::npos)
+                return path + " isn't in the project";
+            files[path] = text;
+            return std::string();
+        };
+        s.listDir = [this](const std::string&, const std::string& path, std::vector<cm::ExtensionDirEntry>& out) {
+            for (const auto& [file, text] : files)
+                if (file.rfind(path + "/", 0) == 0)
+                    out.push_back({file.substr(path.size() + 1), false});
+            return std::string();
+        };
+        s.documents = [] { return std::vector<std::string>{"/proj/a.txt", "/proj/b.txt"}; };
+        s.selection = []() -> std::optional<cm::ExtensionSelection> {
+            return cm::ExtensionSelection{"/proj/a.txt", {0, 3}, {0, 1}};
+        };
+        s.open = [this](const std::string&, const std::string& path, std::optional<std::uint32_t> line) {
+            opened.push_back(path + ":" + std::to_string(line.value_or(99)));
+            return std::string();
+        };
+        s.applyEdits = [this](const std::string&, const std::string& path, const std::vector<cm::ExtensionEdit>& list) {
+            for (const cm::ExtensionEdit& e : list)
+                edits.push_back(path + " " + std::to_string(e.start.line) + ":" + std::to_string(e.start.column) + "-" +
+                                std::to_string(e.end.line) + ":" + std::to_string(e.end.column) + " " + e.text);
+            return std::string();
+        };
+        s.setStatus = [this](const std::string& ext, const std::string& id, const std::string& text,
+                             const std::string& tooltip, const std::optional<std::string>& command) {
+            status.push_back(ext + "/" + id + " " + text + " (" + tooltip + ") " + command.value_or("-"));
+        };
+        s.quickPick = [this](const std::string&, const std::string& title, const std::vector<std::string>& items,
+                             cm::ExtensionReply<std::optional<std::uint32_t>> reply) {
+            picks.push_back(title + ": " + std::to_string(items.size()));
+            pickReply = std::move(reply);
+        };
+        s.input = [](const std::string&, const std::string&, const std::string&, const std::string& value,
+                     cm::ExtensionReply<std::optional<std::string>> reply) { reply("Ada, not " + value); };
         s.started = [this](const std::string& id) { started.push_back(id); };
         s.stopped = [this](const std::string& id, const std::string& why) { stopped.emplace_back(id, why); };
         return s;
@@ -135,7 +190,7 @@ TEST_CASE("a flood of log lines from one call is cut off")
         return;
     FakeUi ui;
     cm::ExtensionLimits limits;
-    limits.logLinesPerCall = 50;
+    limits.postsPerCall = 50;
     cm::ExtensionHost host(ui.services(), limits);
     host.start("hello", helloWasm());
     REQUIRE(ui.pumpUntil([&] { return !ui.started.empty(); }));
@@ -144,7 +199,7 @@ TEST_CASE("a flood of log lines from one call is cut off")
     host.runCommand("hello", "hello.greet");
     REQUIRE(ui.pumpUntil([&] { return !ui.messages.empty(); }));
     CHECK(std::count(ui.log.begin(), ui.log.end(), "spam") == 50);
-    CHECK(ui.logged("W (more lines from this call were dropped)"));
+    CHECK(ui.logged("W (the rest of what this call sent was dropped)"));
 }
 
 TEST_CASE("an extension's memory is limited")
@@ -282,4 +337,143 @@ TEST_CASE("destroying the host stops every extension, and calls nothing after")
     }
     ui.pumpUntil([] { return false; }, 50ms);
     CHECK(ui.stopped.empty());
+}
+
+namespace {
+
+/** A host with the test extension running in it */
+struct Running {
+    FakeUi ui;
+    cm::ExtensionHost host;
+    explicit Running(cm::ExtensionLimits limits = {}) : host(ui.services(), limits)
+    {
+        host.start("hello", helloWasm());
+        REQUIRE(ui.pumpUntil([&] { return !ui.started.empty(); }));
+        ui.log.clear();
+    }
+    /** Runs [command] and waits until [line] is logged */
+    bool run(const std::string& command, const std::string& line)
+    {
+        host.runCommand("hello", command);
+        return ui.pumpUntil([&] { return ui.logged(line); });
+    }
+};
+
+} // namespace
+
+TEST_CASE("an extension reads and writes the project's files through the app")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    REQUIRE(r.run("hello.files", "outside refused: /proj/../outside.txt isn't in the project"));
+    CHECK(r.ui.files["/proj/out/hello.txt"] == "written by hello\n");
+    CHECK(r.ui.logged("wrote"));
+    CHECK(r.ui.logged("read written by hello\n"));
+    CHECK(r.ui.logged("file hello.txt"));
+    CHECK_FALSE(r.ui.logged("wrote outside"));
+
+    REQUIRE(r.run("hello.docs", "doc /proj/b.txt"));
+    CHECK(r.ui.logged("doc /proj/a.txt"));
+    REQUIRE(r.run("hello.open", "opened"));
+    CHECK(r.ui.opened == std::vector<std::string>{"/proj/out/hello.txt:0"});
+}
+
+TEST_CASE("an extension edits the focused document's selection, as positions")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    REQUIRE(r.run("hello.wrap", "wrapped /proj/a.txt"));
+    // The selection is from column 3 back to column 1: the extension puts them in order
+    CHECK(r.ui.edits == std::vector<std::string>{"/proj/a.txt 0:1-0:1 <<", "/proj/a.txt 0:3-0:3 >>"});
+}
+
+TEST_CASE("an extension sets status bar items, and asks the user things")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.runCommand("hello", "hello.status");
+    REQUIRE(r.ui.pumpUntil([&] { return !r.ui.status.empty(); }));
+    CHECK(r.ui.status[0] == "hello/hello Hello! (From the hello extension) hello.greet");
+
+    REQUIRE(r.run("hello.ask", "typed Ada, not World"));
+
+    // A quick pick waits for the user, however long: that isn't the call's time
+    cm::ExtensionLimits quick;
+    quick.callTime = std::chrono::milliseconds(300);
+    Running slow(quick);
+    slow.host.runCommand("hello", "hello.pick");
+    REQUIRE(slow.ui.pumpUntil([&] { return bool(slow.ui.pickReply); }));
+    CHECK(slow.ui.picks == std::vector<std::string>{"Pick a fruit: 3"});
+    slow.ui.pumpUntil([] { return false; }, std::chrono::milliseconds(600));
+    std::exchange(slow.ui.pickReply, nullptr)(1);
+    REQUIRE(slow.ui.pumpUntil([&] { return slow.ui.logged("picked Banana"); }));
+    CHECK(slow.host.state("hello") == cm::ExtensionHost::State::Running);
+
+    // Closed without a choice
+    slow.host.runCommand("hello", "hello.pick");
+    REQUIRE(slow.ui.pumpUntil([&] { return bool(slow.ui.pickReply); }));
+    auto reply = std::exchange(slow.ui.pickReply, nullptr);
+    reply(std::nullopt);
+    reply(2); // a second answer is ignored
+    REQUIRE(slow.ui.pumpUntil([&] { return slow.ui.logged("picked nothing"); }));
+    CHECK_FALSE(slow.ui.logged("picked Cherry"));
+}
+
+TEST_CASE("an extension is told of what it subscribed to, and a busy one gets one change per document")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.event({cm::ExtensionEvent::Kind::Saved, "/proj/a.txt"});
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.logged("event saved /proj/a.txt"); }));
+    r.host.event({cm::ExtensionEvent::Kind::ProjectOpened, "/proj"});
+    r.host.event({cm::ExtensionEvent::Kind::ProjectClosed, ""});
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.logged("event project closed"); }));
+    CHECK(r.ui.logged("event project /proj"));
+    // Not subscribed to: opened and closed
+    r.host.event({cm::ExtensionEvent::Kind::Opened, "/proj/a.txt"});
+
+    // Busy in a quick pick while a document changes three times
+    r.host.runCommand("hello", "hello.pick");
+    REQUIRE(r.ui.pumpUntil([&] { return bool(r.ui.pickReply); }));
+    for (int i = 0; i < 3; ++i)
+        r.host.event({cm::ExtensionEvent::Kind::Changed, "/proj/a.txt"});
+    r.host.event({cm::ExtensionEvent::Kind::Changed, "/proj/b.txt"});
+    std::exchange(r.ui.pickReply, nullptr)(0);
+    REQUIRE(r.ui.pumpUntil([&] { return r.ui.logged("event changed /proj/b.txt"); }));
+    CHECK(std::count(r.ui.log.begin(), r.ui.log.end(), "event changed /proj/a.txt") == 1);
+    CHECK_FALSE(r.ui.logged("event other"));
+}
+
+TEST_CASE("an extension waiting for the user can still be stopped")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.runCommand("hello", "hello.pick");
+    REQUIRE(r.ui.pumpUntil([&] { return bool(r.ui.pickReply); }));
+    const auto began = std::chrono::steady_clock::now();
+    r.host.stop("hello");
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(1));
+    // The user answering afterwards does nothing
+    std::exchange(r.ui.pickReply, nullptr)(0);
+    r.ui.pumpUntil([] { return false; }, std::chrono::milliseconds(50));
+    CHECK_FALSE(r.ui.logged("picked Apple"));
+}
+
+TEST_CASE("a line of output that never ends is logged in pieces, not kept growing")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    Running r;
+    r.host.runCommand("hello", "hello.longline");
+    r.host.runCommand("hello", "hello.greet");
+    REQUIRE(r.ui.pumpUntil([&] { return !r.ui.messages.empty(); }));
+    // 100 KB in pieces of a little over 8 KB, each cut to 8 KB
+    CHECK(r.ui.log.size() >= 10);
+    for (const std::string& line : r.ui.log)
+        CHECK(line.size() <= 8 * 1024 + 3);
 }

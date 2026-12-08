@@ -849,12 +849,19 @@ public:
             fs::create_directories(packs / "hello");
             fs::copy_file(wasm, packs / "hello/hello.wasm", fs::copy_options::overwrite_existing);
             writeFile(packs / "hello/codeman-extension.json",
-                      R"({ "id": "hello", "name": "Hello", "version": "1", "main": "hello.wasm" })");
+                      R"({ "id": "hello", "name": "Hello", "version": "1", "main": "hello.wasm", "commands": [
+                          { "id": "hello.files", "title": "Hello Files", "menu": "tools", "key": "Ctrl+Alt+Shift+F9" },
+                          { "id": "hello.wrap", "title": "Hello Wrap" }, { "id": "hello.push", "title": "Hello Push" },
+                          { "id": "hello.status", "title": "Hello Status" }, { "id": "hello.pick", "title": "Hello Pick" },
+                          { "id": "hello.ask", "title": "Hello Ask" } ] })");
             auto& host = bench_.extensionHost();
             auto& commands = bench_.commands();
             // One of the app's own, under the extension's prefix: the extension tries to add it too
             commands.add({"hello.taken", "Taken", "Self-test", [] {}});
             bench_.loadExtensions(packs);
+            check("Commands it declares are there before it starts, with their keys",
+                  commands.find("hello.files") && commands.find("hello.files")->title == "Hello Files" &&
+                      bench_.keymap().shortcutText("hello.files") == "Ctrl+Alt+Shift+F9");
             const bool started = waitFor([&] { return commands.find("hello.greet") != nullptr; }, 10000);
             check("A code extension starts, and its command is added",
                   started && host.state("hello") == cm::ExtensionHost::State::Running &&
@@ -878,7 +885,59 @@ public:
             check("Restart Extensions starts it again",
                   waitFor([&] { return host.state("hello") == cm::ExtensionHost::State::Running; }, 10000) &&
                       commands.isEnabled("hello.greet"));
+
+            // Part 2: the host API, against the real project and editors
+            auto& log = bench_.extensionLog();
+            auto logged = [&](const std::string& line) { return waitFor([&] { return log.hasLine(line); }, 5000); };
+            const std::string root = project_.generic_string();
+            commands.run("hello.files");
+            check("An extension writes and reads a file in the project, and lists a folder",
+                  logged("[hello] read written by hello\n") && logged("[hello] file hello.txt") &&
+                      readFile(project_ / "out/hello.txt") == "written by hello\n");
+            check("A path out of the project is refused",
+                  logged("[hello] outside refused: " + root + "/../outside.txt isn't in the project") &&
+                      !fs::exists(project_.parent_path() / "outside.txt"));
+            commands.run("hello.push");
+            check("An extension can't run a command like Push", logged("[hello] didn't run vcs.push") &&
+                                                                     logged("[hello] may not run vcs.push"));
+            bench_.openAt(project_ / "README.md", 0, 0);
+            const EditorTab* readme = bench_.editors().active();
+            const std::string before = readme ? readme->editor->buffer().text() : "";
+            const std::size_t at = before.find("A project");
+            bench_.openAt(project_ / "README.md", at == std::string::npos ? 0 : at, 9); // "A project" selected
+            frames(1);
+            commands.run("hello.wrap");
+            check("It edits the selection in the editor, as one step to undo",
+                  at != std::string::npos && logged("[hello] wrapped " + (project_ / "README.md").generic_string()) &&
+                      readme->editor->buffer().text().find("<<A project>>") == at);
+            commands.run("file.save");
+            check("It's told of a save it subscribed to",
+                  logged("[hello] event saved " + (project_ / "README.md").generic_string()));
+            commands.run("edit.undo");
+            commands.run("file.save");
+            check("Undo takes the edit back", readme && readme->editor->buffer().text() == before);
+            commands.run("hello.status");
+            check("Its status bar item shows, with its text",
+                  waitFor([&] { return document_->GetElementById("status-extensions")->GetInnerRML().find("Hello!") !=
+                                       std::string::npos; }, 5000));
+            auto& quick = bench_.quickOpen();
+            commands.run("hello.pick");
+            const bool picking = waitFor([&] { return quick.isOpen() && quick.title() == "Pick a fruit"; }, 5000);
+            const auto items = quick.items();
+            if (picking && items.size() == 3) {
+                items[1].run();
+                quick.close();
+            }
+            check("A quick pick shows its items, and the choice gets back to it",
+                  picking && items.size() == 3 && logged("[hello] picked Banana"));
+            commands.run("hello.pick");
+            waitFor([&] { return quick.isOpen(); }, 5000);
+            key(SDLK_ESCAPE);
+            check("Closing it chooses nothing", logged("[hello] picked nothing"));
             host.stop("hello");
+            check("Its status bar item goes when it stops",
+                  waitFor([&] { return document_->GetElementById("status-extensions")->GetNumChildren() == 0; }, 5000));
+            fs::remove_all(project_ / "out");
         }
 
         // Phase 4: the project as CMake sees it, when cmake is installed

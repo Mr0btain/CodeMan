@@ -92,4 +92,13 @@ void OutputView::addLine(const std::string& text, int problem, const std::string
         log_->SetScrollTop(log_->GetScrollHeight());
 }
 
+bool OutputView::hasLine(const std::string& text) const
+{
+    const std::string rml = text.empty() ? "&nbsp;" : escapeRml(text);
+    for (int i = 0; i < log_->GetNumChildren(); ++i)
+        if (log_->GetChild(i)->GetInnerRML() == rml)
+            return true;
+    return false;
+}
+
 } // namespace cm

@@ -240,6 +240,29 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         else
             info.main = path.generic_string();
     }
+    if (const Json commands = manifest.value("commands", Json()); !commands.is_null()) {
+        if (info.main.empty())
+            fail("\"commands\" need a \"main\" to run them");
+        else if (!commands.is_array())
+            fail("\"commands\" must be a list");
+        else
+            for (const Json& entry : commands) {
+                if (!entry.is_object() || !entry.value("id", Json()).is_string() ||
+                    !entry.value("title", Json()).is_string()) {
+                    fail("a command needs an \"id\" and a \"title\"");
+                    continue;
+                }
+                PackCommand command{entry["id"].get<std::string>(), entry["title"].get<std::string>(),
+                                    entry.value("key", std::string()), entry.value("menu", std::string())};
+                const std::string prefix = info.id + ".";
+                if (command.id.size() <= prefix.size() || command.id.compare(0, prefix.size(), prefix) != 0)
+                    fail("command " + command.id + ": its id must start with \"" + prefix + "\"");
+                else if (command.title.empty())
+                    fail("command " + command.id + " needs a title");
+                else
+                    info.commands.push_back(std::move(command));
+            }
+    }
 
     const Json languages = manifest.value("languages", Json::array());
     for (const Json& entry : languages.is_array() ? languages : Json::array()) try {

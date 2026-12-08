@@ -2,36 +2,141 @@
 ///
 /// An extension is a WebAssembly component that targets the `extension` world. It runs in its own sandbox, on its
 /// own thread: a call that runs too long, or uses too much memory, stops that extension and nothing else.
+///
+/// Paths are absolute, with forward slashes. Text is UTF-8, and a column counts bytes from the line's start.
 package codeman:extension@0.1.0;
 
-/// What CodeMan does for an extension
-interface host {
+interface types {
     enum level {
         info,
         warning,
         error,
     }
 
-    /// A line in the extension's log, in the Output window's "Extensions" tab. Its stdout and stderr go there too
+    /// A place in a document's text: lines and columns from 0, columns in bytes
+    record position {
+        line: u32,
+        column: u32,
+    }
+
+    record range {
+        start: position,
+        end: position,
+    }
+
+    /// Replaces [range] with [text]: an insertion when the range is empty
+    record text-edit {
+        range: range,
+        text: string,
+    }
+
+    /// The editor that has focus, or had it last
+    record selection {
+        path: string,
+        /// Where the selection starts (it can be after [caret])
+        anchor: position,
+        caret: position,
+    }
+
+    record dir-entry {
+        name: string,
+        is-dir: bool,
+    }
+
+    /// What happened, for extensions that subscribed to it
+    variant event {
+        /// A file was opened in an editor
+        opened(string),
+        /// A document was saved
+        saved(string),
+        /// A document's text changed. Several changes while the extension is busy come as one
+        changed(string),
+        /// An editor was closed
+        closed(string),
+        /// A project was opened: its folder
+        project-opened(string),
+        project-closed,
+    }
+
+    flags event-kinds {
+        opened,
+        saved,
+        changed,
+        closed,
+        project,
+    }
+}
+
+/// What CodeMan does for an extension
+interface host {
+    use types.{level};
+
+    /// A line in the extension's log, in the Extensions window. Its stdout and stderr go there too
     log: func(level: level, message: string);
 
     /// A message the user sees: a snackbar, kept in the Notifications window
     show-message: func(level: level, message: string);
 
     /// Adds a command, found in Find Action by its title. Running it calls the extension's `run-command`. The id
-    /// must start with the extension's id and a dot ("hello.greet"); adding one again changes its title
+    /// must start with the extension's id and a dot ("hello.greet"); adding one again changes its title. Commands
+    /// named in the manifest are there before the extension starts, and needn't be added
     register-command: func(id: string, title: string) -> result<_, string>;
 
     /// Runs any command by id, as a menu would ("file.save"). False if there's none, or it's unavailable now
     execute-command: func(id: string) -> bool;
 }
 
+/// The project, its files and the open documents. Files are read and written inside the project's folder only
+interface workspace {
+    use types.{text-edit, selection, dir-entry, event-kinds};
+
+    /// The project's folder, if one is open
+    root: func() -> option<string>;
+
+    /// A file's text: the editor's, if it's open there (saved or not), else what's on disk
+    read-file: func(path: string) -> result<string, string>;
+    /// Writes a file, making its folders. An open document is changed instead, as an edit that can be undone
+    write-file: func(path: string, text: string) -> result<_, string>;
+    /// What's in a folder, by name
+    list-dir: func(path: string) -> result<list<dir-entry>, string>;
+
+    /// The documents open in editors
+    documents: func() -> list<string>;
+    /// The focused editor's selection
+    current-selection: func() -> option<selection>;
+    /// Opens a file in an editor, at [line] if given, and focuses it
+    open: func(path: string, line: option<u32>) -> result<_, string>;
+    /// Changes a document, opening it if it isn't: [edits] mustn't overlap, and are one step to undo
+    apply-edits: func(path: string, edits: list<text-edit>) -> result<_, string>;
+
+    /// Which events the extension's `on-event` is called with. None at first
+    subscribe: func(kinds: event-kinds);
+}
+
+/// The window: the status bar, and asking the user
+interface window {
+    /// Adds or changes item [id] in the status bar ([text] empty removes it). Clicking it runs [command], if given
+    set-status: func(id: string, text: string, tooltip: string, command: option<string>);
+
+    /// Shows [items] to choose from by typing, and waits: the index chosen, or none if the user closed it
+    quick-pick: func(title: string, items: list<string>) -> option<u32>;
+    /// Asks for a line of text, and waits: none if the user cancelled
+    input: func(title: string, placeholder: string, value: string) -> option<string>;
+}
+
 world extension {
+    use types.{event};
+
     import host;
+    import workspace;
+    import window;
 
     /// Called once, after the extension loads. An error stops it, and the user sees the message
     export activate: func() -> result<_, string>;
 
     /// One of the extension's commands was run. An error is shown to the user
     export run-command: func(id: string) -> result<_, string>;
+
+    /// Something it subscribed to happened. An extension that never subscribes can leave it empty
+    export on-event: func(event: event);
 }

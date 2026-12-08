@@ -1,6 +1,6 @@
 # Phase 8: Extensions v2 and the SDK
 
-Status: **in progress**. Part 1 is done.
+Status: **in progress**. Parts 1 and 2 are done.
 
 The goal is Tier 2 from the plan: extensions with code, for what a manifest can't say. They're WebAssembly
 components run in wasmtime, each in a sandbox of its own, against an API written in WIT (`sdk/wit/`). Then an
@@ -37,8 +37,8 @@ from outside.
   - `host.register-command(id, title)`: a command in Find Action, whose id must start with the extension's id
     and a dot. Running it calls the extension's `run-command`. An id that's already CodeMan's, or another
     extension's, is refused (a pack whose id is `file` can't replace `file.save`);
-  - `host.execute-command(id) -> bool`: runs any command, as a menu would. For now that's every command; part 3
-    puts it behind a permission;
+  - `host.execute-command(id) -> bool`: runs a command, as a menu would. Since part 2, only the extension's own
+    and a few that show, find, move or edit in the open editors (see part 2);
   - `activate()` and `run-command(id)`, both `result<_, string>`: an error from `activate` stops the extension,
     one from `run-command` is shown.
 
@@ -58,7 +58,8 @@ from outside.
     callback on each store traps the call when its time is up, or when the extension is being stopped;
   - **WASI with nothing in it**: no files, no network, no environment or arguments. Clocks and random numbers are
     there. Its stdout and stderr go to its log, a line at a time;
-  - **a cap on its log**: 1,000 lines from one call, then a note that the rest were dropped.
+  - **a cap on what it sends**: 1,000 things from one call (log and output lines, and since part 2 messages,
+    commands and status items), then a note that the rest were dropped.
 
   A trap, or a call cut off, stops that extension, which can't be entered again after one: its commands grey out
   and the user is told why ("Hello stopped: a call ran longer than 2 s", or the trap's cause, such as "wasm trap:
@@ -77,13 +78,70 @@ from outside.
 in, so the tests don't need the WASI SDK; `tests/extensions/build.sh` builds it again with the WASI SDK 34 (whose
 clang makes a component for `wasm32-wasip2` itself) and wit-bindgen 0.64.
 
-## Self-test (255 of 255 pass)
+## The host API (part 2)
+
+The WIT package grows three interfaces beside `host` (still `codeman:extension@0.1.0`, as nothing has been released):
+`types` (positions, ranges, edits, the selection, folder entries, events), `workspace` and `window`, and the world
+exports `on-event`. Paths are absolute with forward slashes; positions are lines and columns from 0, with columns in
+bytes of UTF-8, as the editor keeps its text.
+
+- **workspace**:
+  - `root()`: the project's folder, if one is open.
+  - `read-file(path)`: the editor's text if the file is open there, saved or not, else the file on disk.
+  - `write-file(path, text)`: writes the file, making its folders. An open document is changed in its editor
+    instead, as one step to undo, so nothing typed there is lost.
+  - `list-dir(path)`: names, and whether each is a folder, sorted.
+  - `documents()`, `current-selection()` (the focused editor's file, anchor and caret), `open(path, line)`.
+  - `apply-edits(path, edits)`: edits that mustn't overlap, applied as one undo step, opening the file if it isn't
+    open. A position past a line's end, or past the last line, is an error.
+  - `subscribe(kinds)`: which events reach `on-event`.
+- **Paths are checked by the app** against the project's folder, after following links, so a link in the project
+  that leads out of it is outside it. Nothing is read or written with no project open. Writing in `.git` or
+  `.codeman` is refused, even inside the project: git runs hooks and reads config from one, and CodeMan reads run
+  configurations and settings from the other, so a write there would let an extension run programs outside its
+  sandbox. The check ignores case, as macOS and Windows do (`.GIT` is `.git` there). A file over 32 MB isn't read:
+  it couldn't fit in the extension's memory anyway.
+- **Events**: `opened`, `saved`, `changed`, `closed` (by path), and `project-opened` (the folder) and
+  `project-closed`. An extension gets only the kinds it subscribed to, on its own thread, queued like its commands. A
+  `changed` for a document that already has one waiting is dropped, so an extension that's busy (or slow) gets one
+  per document, not one per keystroke.
+- **window**:
+  - `set-status(id, text, tooltip, command)`: an item in the status bar, after the message; empty text removes it.
+    Clicking it runs the command, under the same rule as `execute-command`. An extension's items go when it stops.
+  - `quick-pick(title, items) -> option<u32>`: the Go to File popup, with its fuzzy matching, over the items.
+    Closing it (Escape, a click outside, or another popup in its place) answers none.
+  - `input(title, placeholder, value) -> option<string>`: a dialog with a text field; Cancel or Escape answers none.
+
+  Both wait for the user on the extension's thread, as long as it takes: time waiting for the app never counts
+  toward the 2 s limit. A stopped extension stops waiting at once; the user's answer after that goes nowhere.
+- **Commands in the manifest.** A pack with a `main` can list `"commands"`, each with an `id` (under the pack's
+  id), a `title`, and optionally a `key` ("Ctrl+Alt+T") and a `menu`. They're added when the pack loads, before the
+  extension has started; one run while it starts waits in its queue until it's activated. A key someone already
+  has stays theirs. Menus are the menu bar's (`file`, `edit`, ..., `git`, `help`) and a new **Tools** menu, which
+  has Restart Extensions and the Extensions window, and is where extension commands are meant to go.
+- **What an extension may run.** `execute-command`, and status items, run the extension's own commands, and the
+  `editor.`, `find.`, `navigate.`, `view.` and `edit.` commands, Save and Save All, Select in Project, and Reformat,
+  Auto-Indent, completion and parameter info. Not Paste (it would put the clipboard into a file the extension can
+  read), and not the view commands that change settings or open a terminal. Nothing that builds, runs, debugs,
+  changes git, downloads, trusts the project or changes settings. Part 3 lets the user grant more.
+- **Limits on what's sent.** Every host call that posts to the UI counts toward the 1,000 per call. Messages and log
+  lines are cut at 8 KB, titles, status text and command ids at 200 bytes, a quick pick at 10,000 items, and a line
+  of output that never ends goes to the log every 8 KB rather than growing.
+- **Values are checked.** Each host function reads records by field name and checks each value's kind; anything
+  else traps the extension instead of being misread.
+
+## Self-test (266 of 266 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
 can't replace a command that isn't its own, that running the command shows its message as a notification, that its log
 is in the Extensions window, that a call that never returns stops it with the reason while the app carries on, and
 that Restart Extensions starts it again.
+
+For part 2 it declares commands in its manifest (there before it starts, with their keys), writes, reads and lists
+files in the project, is refused a path outside it and the Push command, wraps the editor's selection in one undoable
+edit, is told of a save, shows a status bar item (gone when it stops), and gets the user's choice from a quick pick,
+and none when it's closed.
 
 ## Findings
 
@@ -105,3 +163,12 @@ that Restart Extensions starts it again.
 6. **Returning a string to a component means giving it away.** The canonical ABI frees a returned string after the
    call (post-return), so a C extension must return a copy (`extension_string_dup`), not a pointer to a literal
    (`extension_string_set`): the first test build trapped in `free`.
+7. **`execute-command` was a way out of the sandbox.** As part 1 left it, an extension could run any command: Trust
+   Project, a build, Push, a terminal. Found by a security review of part 1, and fixed in part 2 (above) rather
+   than waiting for permissions in part 3. The same review found that only log lines counted toward the per-call
+   limit, and that a line of output with no end could grow without limit.
+8. **Writing anywhere in the project isn't harmless.** Files under `.git` and `.codeman` make git and CodeMan run
+   things, so writing there is refused.
+9. **One tool-window check failed once.** "Clicking a bar button opens its window" failed in one self-test run
+   and passed in the runs before and after it, with nothing changed in between. It runs before any extension code
+   does.

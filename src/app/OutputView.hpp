@@ -28,6 +28,8 @@ public:
      */
     void addLine(const std::string& text, int problem, const std::string& tone, bool clickable);
     std::size_t lineCount() const { return lines_; }
+    /** Whether a line kept says exactly [text], for tests */
+    bool hasLine(const std::string& text) const;
     /** Turns the input field on while a program runs */
     void setInputEnabled(bool enabled);
     void focus();

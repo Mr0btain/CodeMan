@@ -107,6 +107,18 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
   (64 MB at most), WASI with no files, network or environment, and 2 s for each call into it. A trap or a call
   that runs too long stops it; Restart Extensions in the Extensions window starts it again.
 - Its log, stdout and stderr go to the Extensions window.
+- `commands` lists its commands, so they're in Find Action, the keymap and menus before it starts:
+
+  ```json
+  "commands": [{ "id": "hello.greet", "title": "Say Hello", "key": "Ctrl+Alt+H", "menu": "tools" }]
+  ```
+
+  Each `id` starts with the pack's id and a dot. `key` and `menu` are optional; menus are `file`, `edit`,
+  `selection`, `view`, `navigate`, `code`, `build`, `run`, `git`, `tools` and `help`. Running one calls the
+  extension's `run-command`.
+- What it can reach is in the WIT: the project's files (only inside the project, and never writing in `.git` or
+  `.codeman`), open documents and edits, events, the status bar, quick pick and input. It can run its own commands
+  and a few that only show, find, move or edit in the editors.
 - `extensions.<id>.enabled: false` in settings keeps it from starting.
 
 See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.

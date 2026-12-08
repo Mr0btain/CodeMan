@@ -39,6 +39,7 @@
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
+#include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
 #include "project/FileTree.hpp"
 #include "project/JavaProject.hpp"
@@ -294,6 +295,32 @@ private:
     std::unique_ptr<ExtensionHost> extensions_;
     /** The commands code extensions added, and whose they are */
     std::map<std::string, std::string> extensionCommands_;
+    /** Commands extensions declared for menus: (menu, command), in the order they came */
+    std::vector<std::pair<std::string, std::string>> extensionMenuItems_;
+    /** Status bar items extensions set, by "<ext>/<id>" */
+    struct ExtensionStatus {
+        std::string ext;
+        Rml::Element* element = nullptr;
+        std::string tooltip;
+        std::optional<std::string> command;
+    };
+    std::map<std::string, ExtensionStatus> extensionStatus_;
+    /** Adds the commands pack [pack] declares, with their keys and menu items */
+    void addDeclaredCommands(const PackInfo& pack);
+    /** Whether extension [ext] may run command [id]: its own, or one of the few that only show or move things */
+    bool extensionMayRun(const std::string& ext, const std::string& id) const;
+    /**
+     * [path] from an extension, made absolute and checked to be in the project ([write]: and not in .git or
+     * .codeman, whose files git and CodeMan run things from). An error, or empty with [out] set
+     */
+    std::string extensionPath(const std::string& path, std::filesystem::path& out, bool write) const;
+    /** Tells subscribed extensions */
+    void extensionEvent(ExtensionEvent::Kind kind, const std::filesystem::path& path);
+    void setExtensionStatus(const std::string& ext, const std::string& id, const std::string& text,
+                            const std::string& tooltip, const std::optional<std::string>& command);
+    void removeExtensionStatus(const std::string& ext);
+    /** Lines and columns (bytes) to an offset in [buffer]; false if it's past a line's end or the last line */
+    static bool extensionOffset(const TextBuffer& buffer, const ExtensionPosition& at, std::size_t& offset);
     /** Starts the code extension in pack [id] (again), unless it's turned off in settings */
     void startCodeExtension(const std::string& id);
     /** A pack's name, for messages about it */

@@ -36,6 +36,7 @@ void ExtensionHost::start(const std::string& id, std::string)
 }
 
 void ExtensionHost::runCommand(const std::string&, const std::string&) {}
+void ExtensionHost::event(const ExtensionEvent&) {}
 void ExtensionHost::stop(const std::string&) {}
 
 ExtensionHost::State ExtensionHost::state(const std::string&) const

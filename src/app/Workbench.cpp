@@ -82,6 +82,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
              "view.toggleDebug", "view.toggleTests"}},
     {"git", {"vcs.commit", "vcs.push", "vcs.pull", "vcs.fetch", "vcs.cancelNetwork", "vcs.branches", "vcs.newBranch",
              "vcs.annotate", "vcs.showDiff", "vcs.refresh", "view.toggleCommit", "view.toggleGit"}},
+    {"tools", {"extensions.restart", "view.tool.extensions"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -157,8 +158,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
 
     editors_->onMessage = [this](const std::string& text) { message(text); };
-    editors_->onOpened = [this](const fs::path& path) { noteRecentFile(path); };
+    editors_->onOpened = [this](const fs::path& path) {
+        noteRecentFile(path);
+        extensionEvent(ExtensionEvent::Kind::Opened, path);
+    };
     editors_->onSaved = [this](const fs::path& path) {
+        extensionEvent(ExtensionEvent::Kind::Saved, path);
         vcsChanged();
         if (EditorTab* tab = editors_->find(path))
             servers_->saved(*tab);
@@ -255,10 +260,14 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         });
         showBreakpoints(tab.path);
     };
-    editors_->onTabClosing = [this](EditorTab& tab) { servers_->closing(tab); };
+    editors_->onTabClosing = [this](EditorTab& tab) {
+        servers_->closing(tab);
+        extensionEvent(ExtensionEvent::Kind::Closed, tab.path);
+    };
     editors_->onTabRenamed = [this](EditorTab& tab, const fs::path& from) { servers_->renamed(tab, from); };
     editors_->onTextChange = [this](EditorTab& tab, const TextChange& change) {
         servers_->changed(tab, change);
+        extensionEvent(ExtensionEvent::Kind::Changed, tab.path);
         {
             // Recent locations move with their lines, and an edit is a changed place
             const std::size_t line = tab.editor->buffer().lineOf(change.offset);
@@ -286,7 +295,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         if (completion_)
             completion_->textChanged(tab, change);
     };
-    editors_->onTextReset = [this](EditorTab& tab) { servers_->reset(tab); };
+    editors_->onTextReset = [this](EditorTab& tab) {
+        servers_->reset(tab);
+        extensionEvent(ExtensionEvent::Kind::Changed, tab.path);
+    };
     editors_->onModifierClick = [this](EditorTab& tab, std::size_t offset) { return insight_->gotoDefinition(tab, offset); };
     problems_ = std::make_unique<ProblemsView>(document_->GetElementById("problems"));
     problems_->onOpen = [this](const fs::path& file, const Diagnostic& problem) {
@@ -668,11 +680,178 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         commands_.add({id, title, extensionName(ext), [this, ext, id] { extensions_->runCommand(ext, id); },
                        [this, ext] { return extensions_->state(ext) == ExtensionHost::State::Running; }});
     };
-    services.executeCommand = [this](const std::string&, const std::string& id) { return commands_.run(id); };
+    services.executeCommand = [this](const std::string& ext, const std::string& id) {
+        if (!extensionMayRun(ext, id)) {
+            extensionLog_->addLine("[" + ext + "] may not run " + id, -1, "warning", false);
+            return false;
+        }
+        return commands_.run(id);
+    };
+    services.root = [this]() -> std::optional<std::string> {
+        if (!hasProject())
+            return std::nullopt;
+        return root_.generic_string();
+    };
+    services.readFile = [this](const std::string&, const std::string& path, std::string& text) {
+        fs::path file;
+        if (std::string error = extensionPath(path, file, false); !error.empty())
+            return error;
+        if (const EditorTab* tab = editors_->find(file)) {
+            text = tab->editor->buffer().text();
+            return std::string();
+        }
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec))
+            return "no file " + file.generic_string();
+        // More than an extension's memory could take, read on this thread for nothing
+        if (fs::file_size(file, ec) > (32u << 20))
+            return file.generic_string() + " is too big to read (over 32 MB)";
+        std::ifstream in(file, std::ios::binary);
+        text.assign(std::istreambuf_iterator<char>(in), {});
+        return in.bad() ? "can't read " + file.generic_string() : std::string();
+    };
+    services.writeFile = [this](const std::string&, const std::string& path, const std::string& text) {
+        fs::path file;
+        if (std::string error = extensionPath(path, file, true); !error.empty())
+            return error;
+        // An open document changes in its editor, where it can be undone
+        if (EditorTab* tab = editors_->find(file)) {
+            if (tab->editor->readOnly())
+                return file.generic_string() + " is read-only";
+            const std::size_t length = tab->editor->buffer().length();
+            tab->editor->model().apply({{0, length, text}});
+            return std::string();
+        }
+        std::error_code ec;
+        fs::create_directories(file.parent_path(), ec);
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << text;
+        out.close();
+        return out ? std::string() : "can't write " + file.generic_string();
+    };
+    services.listDir = [this](const std::string&, const std::string& path, std::vector<ExtensionDirEntry>& entries) {
+        fs::path dir;
+        if (std::string error = extensionPath(path, dir, false); !error.empty())
+            return error;
+        std::error_code ec;
+        if (!fs::is_directory(dir, ec))
+            return "no folder " + dir.generic_string();
+        for (const fs::directory_entry& entry : fs::directory_iterator(dir, ec))
+            entries.push_back({entry.path().filename().string(), entry.is_directory(ec)});
+        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.name < b.name; });
+        return ec ? "can't list " + dir.generic_string() : std::string();
+    };
+    services.documents = [this] {
+        std::vector<std::string> paths;
+        for (int group = 0; group < editors_->groupCount(); ++group)
+            for (const EditorTab* tab : editors_->tabs(group))
+                paths.push_back(tab->path.generic_string());
+        return paths;
+    };
+    services.selection = [this]() -> std::optional<ExtensionSelection> {
+        const EditorTab* tab = editors_->active();
+        if (!tab)
+            return std::nullopt;
+        const TextBuffer& buffer = tab->editor->buffer();
+        auto position = [&](std::size_t offset) {
+            const std::size_t line = buffer.lineOf(offset);
+            return ExtensionPosition{std::uint32_t(line), std::uint32_t(offset - buffer.lineStart(line))};
+        };
+        const Selection& primary = tab->editor->model().primary();
+        return ExtensionSelection{tab->path.generic_string(), position(primary.anchor), position(primary.caret)};
+    };
+    services.open = [this](const std::string&, const std::string& path, std::optional<std::uint32_t> line) {
+        fs::path file;
+        if (std::string error = extensionPath(path, file, false); !error.empty())
+            return error;
+        std::error_code ec;
+        if (!fs::is_regular_file(file, ec) && !editors_->find(file))
+            return "no file " + file.generic_string();
+        openAtLine(file, line.value_or(0), {});
+        return editors_->find(file) ? std::string() : "can't open " + file.generic_string();
+    };
+    services.applyEdits = [this](const std::string&, const std::string& path, const std::vector<ExtensionEdit>& edits) {
+        fs::path file;
+        if (std::string error = extensionPath(path, file, true); !error.empty())
+            return error;
+        EditorTab* tab = editors_->find(file);
+        if (!tab)
+            tab = editors_->open(file, -1, false);
+        if (!tab)
+            return "can't open " + file.generic_string();
+        if (tab->editor->readOnly())
+            return file.generic_string() + " is read-only";
+        const TextBuffer& buffer = tab->editor->buffer();
+        std::vector<TextEdit> changes;
+        for (const ExtensionEdit& edit : edits) {
+            TextEdit change{0, 0, edit.text};
+            if (!extensionOffset(buffer, edit.start, change.from) || !extensionOffset(buffer, edit.end, change.to))
+                return std::string("an edit is past the end of the text");
+            if (change.to < change.from)
+                return std::string("an edit ends before it starts");
+            changes.push_back(std::move(change));
+        }
+        std::sort(changes.begin(), changes.end(), [](const TextEdit& a, const TextEdit& b) { return a.from < b.from; });
+        for (std::size_t i = 1; i < changes.size(); ++i)
+            if (changes[i].from < changes[i - 1].to)
+                return std::string("edits overlap");
+        if (!changes.empty())
+            tab->editor->model().apply(std::move(changes));
+        return std::string();
+    };
+    services.setStatus = [this](const std::string& ext, const std::string& id, const std::string& text,
+                                const std::string& tooltip, const std::optional<std::string>& command) {
+        setExtensionStatus(ext, id, text, tooltip, command);
+    };
+    services.quickPick = [this](const std::string&, const std::string& title, const std::vector<std::string>& items,
+                                ExtensionReply<std::optional<std::uint32_t>> reply) {
+        auto source = [items, reply](const std::string& query) {
+            std::vector<std::pair<int, QuickItem>> found;
+            for (std::size_t i = 0; i < items.size(); ++i) {
+                const FuzzyMatch match = fuzzyMatch(query, items[i]);
+                if (!query.empty() && !match.matched)
+                    continue;
+                QuickItem item{.text = items[i], .positions = match.positions,
+                               .run = [reply, i] { reply(std::uint32_t(i)); }};
+                found.emplace_back(query.empty() ? -int(i) : match.score, std::move(item));
+            }
+            std::stable_sort(found.begin(), found.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+            std::vector<QuickItem> out;
+            for (auto& [score, item] : found)
+                out.push_back(std::move(item));
+            return out;
+        };
+        quick_.open(title, "Type to filter", std::move(source), {}, [reply] { reply(std::nullopt); });
+    };
+    services.input = [this](const std::string&, const std::string& title, const std::string& placeholder,
+                            const std::string& value, ExtensionReply<std::optional<std::string>> reply) {
+        auto field = std::make_shared<tmui::TextField>();
+        tmui::Dialog dialog = tmui::Dialog::open(
+            app_.context(), {.title = title, .maxWidth = 420.f, .dismissOnOutsideClick = false,
+                             .onDismiss = [reply] { reply(std::nullopt); }});
+        Rml::Element* content = dialog.content();
+        if (!content) {
+            reply(std::nullopt);
+            return;
+        }
+        *field = tmui::TextField(content, {.placeholder = placeholder, .value = value});
+        auto ok = [field, dialog, reply]() mutable {
+            reply(field->value());
+            dialog.close();
+        };
+        field->onSubmit([ok](const std::string&) mutable { ok(); });
+        dialog.addAction("Cancel", {.variant = tmui::Variant::Secondary}, [dialog, reply]() mutable {
+            reply(std::nullopt);
+            dialog.close();
+        });
+        dialog.addAction("OK", {.variant = tmui::Variant::Primary}, ok);
+        field->focus();
+    };
     services.started = [this](const std::string& ext) {
         extensionLog_->addLine("[" + ext + "] started", -1, "success", false);
     };
     services.stopped = [this](const std::string& ext, const std::string& why) {
+        removeExtensionStatus(ext);
         extensionLog_->addLine("[" + ext + "] stopped" + (why.empty() ? "" : ": " + why), -1, why.empty() ? "" : "error",
                                false);
         if (!why.empty())
@@ -805,8 +984,12 @@ void Workbench::loadExtensions(const fs::path& dir)
     for (std::size_t i = known; i < packs.packs().size(); ++i)
         if (!packs.packs()[i].main.empty())
             code.push_back(packs.packs()[i].id);
-    for (const std::string& id : code)
+    for (const std::string& id : code) {
+        for (const PackInfo& p : packs.packs())
+            if (p.id == id)
+                addDeclaredCommands(p);
         startCodeExtension(id);
+    }
 }
 
 void Workbench::startCodeExtension(const std::string& id)
@@ -831,6 +1014,153 @@ void Workbench::startCodeExtension(const std::string& id)
     }
     extensionLog_->addLine("[" + id + "] starting " + file.string(), -1, "", false);
     extensions_->start(id, std::move(bytes));
+}
+
+void Workbench::addDeclaredCommands(const PackInfo& pack)
+{
+    const std::string ext = pack.id;
+    for (const PackCommand& c : pack.commands) {
+        const auto owner = extensionCommands_.find(c.id);
+        if (owner != extensionCommands_.end() ? owner->second != ext : commands_.find(c.id) != nullptr) {
+            extensionLog_->addLine("[" + ext + "] can't add command " + c.id + ": it's taken", -1, "error", false);
+            continue;
+        }
+        extensionCommands_[c.id] = ext;
+        // Usable while it starts too: the call waits in its queue until it's activated
+        commands_.add({c.id, c.title, pack.name, [this, ext, id = c.id] { extensions_->runCommand(ext, id); },
+                       [this, ext] { return extensions_->state(ext) != ExtensionHost::State::Stopped; }});
+        // A key someone already has keeps its command: the user's keymap and CodeMan's own come first
+        if (!c.key.empty()) {
+            const std::size_t before = keymap_.bindings().size();
+            keymap_.bind(c.id, c.key);
+            if (keymap_.bindings().size() == before)
+                extensionLog_->addLine("[" + ext + "] " + c.id + ": can't read the key " + c.key, -1, "warning", false);
+        }
+        if (!c.menu.empty()) {
+            const bool known = std::any_of(menus.begin(), menus.end(), [&](const auto& m) { return m.first == c.menu; });
+            if (!known)
+                extensionLog_->addLine("[" + ext + "] " + c.id + ": there's no menu " + c.menu, -1, "warning", false);
+            else if (std::find(extensionMenuItems_.begin(), extensionMenuItems_.end(), std::pair(c.menu, c.id)) ==
+                     extensionMenuItems_.end())
+                extensionMenuItems_.emplace_back(c.menu, c.id);
+        }
+    }
+}
+
+bool Workbench::extensionMayRun(const std::string& ext, const std::string& id) const
+{
+    if (const auto owner = extensionCommands_.find(id); owner != extensionCommands_.end())
+        return owner->second == ext;
+    // Commands that show, find, move or edit in the open editors: nothing that runs a program, changes git or settings,
+    // trusts the project, or reads the clipboard into a file the extension could then read
+    static const char* const prefixes[] = {"editor.", "find.", "navigate.", "view.", "edit."};
+    static const char* const allowed[] = {"file.save", "file.saveAll", "project.reveal", "code.reformat",
+                                          "code.autoIndent", "code.completion", "code.parameterInfo"};
+    static const char* const denied[] = {"edit.paste", "view.toggleDark", "view.compact", "view.mainMenuBar",
+                                         "view.toggleTerminal", "view.restoreToolButtons"};
+    if (std::find(std::begin(denied), std::end(denied), id) != std::end(denied))
+        return false;
+    if (std::find(std::begin(allowed), std::end(allowed), id) != std::end(allowed))
+        return true;
+    return std::any_of(std::begin(prefixes), std::end(prefixes),
+                       [&](const char* prefix) { return id.rfind(prefix, 0) == 0; });
+}
+
+std::string Workbench::extensionPath(const std::string& path, fs::path& out, bool write) const
+{
+    if (!hasProject())
+        return "no project is open";
+    const fs::path given(path);
+    if (path.empty() || !given.is_absolute())
+        return "not an absolute path: " + path;
+    // Links are followed: one in the project that leads out of it is outside it
+    std::error_code ec;
+    const fs::path file = fs::weakly_canonical(given, ec).lexically_normal();
+    if (ec)
+        return "can't reach " + path;
+    const fs::path relative = file.lexically_relative(root_);
+    if (relative.empty() || *relative.begin() == "..")
+        return path + " isn't in the project";
+    // In any case: on macOS and Windows .GIT is .git
+    std::string top = relative.begin()->string();
+    std::transform(top.begin(), top.end(), top.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    if (write && (top == ".git" || top == ".codeman"))
+        return "extensions can't write in " + relative.begin()->string();
+    out = file;
+    return {};
+}
+
+bool Workbench::extensionOffset(const TextBuffer& buffer, const ExtensionPosition& at, std::size_t& offset)
+{
+    if (at.line >= buffer.lineCount())
+        return false;
+    const std::size_t start = buffer.lineStart(at.line);
+    if (start + at.column > buffer.lineEnd(at.line))
+        return false;
+    offset = start + at.column;
+    return true;
+}
+
+void Workbench::extensionEvent(ExtensionEvent::Kind kind, const fs::path& path)
+{
+    // Tabs open and close before the host is made and after it's gone
+    if (extensions_)
+        extensions_->event({kind, path.generic_string()});
+}
+
+void Workbench::setExtensionStatus(const std::string& ext, const std::string& id, const std::string& text,
+                                   const std::string& tooltip, const std::optional<std::string>& command)
+{
+    const std::string key = ext + "/" + id;
+    auto it = extensionStatus_.find(key);
+    if (text.empty()) {
+        if (it != extensionStatus_.end()) {
+            if (tooltips_->shownFor() == it->second.element)
+                tooltips_->hide();
+            it->second.element->GetParentNode()->RemoveChild(it->second.element);
+            extensionStatus_.erase(it);
+        }
+        return;
+    }
+    if (it == extensionStatus_.end()) {
+        Rml::Element* parent = document_->GetElementById("status-extensions");
+        if (!parent)
+            return;
+        Rml::ElementPtr span = document_->CreateElement("span");
+        span->SetClassNames("tm-caption tm-muted cm-status-button");
+        Rml::Element* element = parent->AppendChild(std::move(span));
+        it = extensionStatus_.emplace(key, ExtensionStatus{ext, element, {}, {}}).first;
+        listen(element, Rml::EventId::Click, [this, key](Rml::Event&) {
+            const auto found = extensionStatus_.find(key);
+            if (found == extensionStatus_.end() || !found->second.command)
+                return;
+            const std::string& run = *found->second.command;
+            if (extensionMayRun(found->second.ext, run))
+                commands_.run(run);
+            else
+                extensionLog_->addLine("[" + found->second.ext + "] may not run " + run, -1, "warning", false);
+        });
+        tooltips_->attach(element, [this, key] {
+            const auto found = extensionStatus_.find(key);
+            return found == extensionStatus_.end() ? std::string() : found->second.tooltip;
+        }, Tooltips::Side::Above);
+    }
+    setText(it->second.element, text);
+    it->second.tooltip = tooltip;
+    it->second.command = command;
+}
+
+void Workbench::removeExtensionStatus(const std::string& ext)
+{
+    for (auto it = extensionStatus_.begin(); it != extensionStatus_.end();)
+        if (it->second.ext == ext) {
+            if (tooltips_->shownFor() == it->second.element)
+                tooltips_->hide();
+            it->second.element->GetParentNode()->RemoveChild(it->second.element);
+            it = extensionStatus_.erase(it);
+        } else {
+            ++it;
+        }
 }
 
 std::string Workbench::extensionName(const std::string& id) const
@@ -1348,7 +1678,12 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
     if (it == menus.end())
         return;
     std::vector<tmui::MenuItem> items;
-    for (const std::string& id : it->second) {
+    // The menu's own commands, then those extensions put in it
+    std::vector<std::string> ids = it->second;
+    for (const auto& [where, id] : extensionMenuItems_)
+        if (where == menu)
+            ids.push_back(id);
+    for (const std::string& id : ids) {
         const Command* command = commands_.find(id);
         if (!command)
             continue;
@@ -2406,6 +2741,7 @@ bool Workbench::openProject(const fs::path& path)
     if (!watcher_)
         status("Not watching the project for changes; use Reload from Disk in the tree");
     startScan();
+    extensionEvent(ExtensionEvent::Kind::ProjectOpened, root_);
     return true;
 }
 
@@ -2413,6 +2749,7 @@ void Workbench::closeProject()
 {
     if (!hasProject())
         return;
+    extensionEvent(ExtensionEvent::Kind::ProjectClosed, {});
     quick_.close();
     findInFiles_->close();
     saveSessionNow();

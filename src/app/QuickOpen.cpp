@@ -10,14 +10,18 @@
 #include <RmlUi/Core/Input.h>
 
 #include <algorithm>
+#include <utility>
 
 namespace cm {
 
 using namespace Rml::Input;
 
-void QuickOpen::open(std::string title, std::string placeholder, Source source, std::string query)
+void QuickOpen::open(std::string title, std::string placeholder, Source source, std::string query,
+                     std::function<void()> onCancel)
 {
     overlay_.close();
+    closing_ = std::make_shared<Closing>();
+    closing_->onCancel = std::move(onCancel);
     title_ = std::move(title);
     source_ = std::move(source);
     selected_ = 0;
@@ -25,9 +29,18 @@ void QuickOpen::open(std::string title, std::string placeholder, Source source, 
                             "<div class=\"cm-quick-title tm-label tm-muted\">" +
                             escapeRml(title_) +
                             "</div><div id=\"quick-field\"/><div id=\"quick-results\" class=\"cm-quick-results tm-scroll\"/></div>";
-    overlay_ = tmui::Overlay::open(app_.context(), rml, {.bodyClass = "cm-quick-layer", .closeOnResize = true});
-    if (!overlay_.isOpen())
+    overlay_ = tmui::Overlay::open(app_.context(), rml,
+                                   {.bodyClass = "cm-quick-layer",
+                                    .closeOnResize = true,
+                                    .onClose = [closing = closing_] {
+                                        if (!closing->chose && closing->onCancel)
+                                            std::exchange(closing->onCancel, nullptr)();
+                                    }});
+    if (!overlay_.isOpen()) {
+        if (closing_->onCancel)
+            std::exchange(closing_->onCancel, nullptr)();
         return;
+    }
     Rml::ElementDocument* document = overlay_.document();
     results_ = document->GetElementById("quick-results");
     tmui::SearchField field(document->GetElementById("quick-field"), {.placeholder = placeholder, .query = query});
@@ -137,6 +150,8 @@ void QuickOpen::choose(int index)
     if (index < 0 || index >= int(items_.size()) || !items_[std::size_t(index)].enabled)
         return;
     std::function<void()> run = items_[std::size_t(index)].run;
+    if (closing_)
+        closing_->chose = true;
     overlay_.close();
     // After the overlay is gone, so focus is back where it was when the action runs
     if (run)

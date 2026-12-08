@@ -6,6 +6,7 @@
 #include <tmui/Overlay.hpp>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -36,7 +37,9 @@ public:
 
     explicit QuickOpen(tmui::App& app) : app_(app) {}
 
-    void open(std::string title, std::string placeholder, Source source, std::string query = {});
+    /** [onCancel]: it closed without a choice (Escape, a click outside, or another popup in its place) */
+    void open(std::string title, std::string placeholder, Source source, std::string query = {},
+              std::function<void()> onCancel = {});
     bool isOpen() const { return overlay_.isOpen(); }
     void close() { overlay_.close(); }
     /** Asks the source again for what's typed, keeping the selection: when results arrive later (a language server) */
@@ -60,6 +63,12 @@ private:
     int selected_ = 0;
     std::string title_;
     std::string query_;
+    /** Whether the popup shown now closed by a choice, and what to call if not */
+    struct Closing {
+        bool chose = false;
+        std::function<void()> onCancel;
+    };
+    std::shared_ptr<Closing> closing_;
 };
 
 } // namespace cm

@@ -14,12 +14,52 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 namespace cm {
 
 enum class ExtensionLevel { Info, Warning, Error };
+
+/** A place in a document: lines and columns from 0, columns in bytes */
+struct ExtensionPosition {
+    std::uint32_t line = 0;
+    std::uint32_t column = 0;
+    bool operator==(const ExtensionPosition&) const = default;
+};
+
+struct ExtensionEdit {
+    ExtensionPosition start;
+    ExtensionPosition end;
+    std::string text;
+};
+
+struct ExtensionSelection {
+    std::string path;
+    ExtensionPosition anchor;
+    ExtensionPosition caret;
+};
+
+struct ExtensionDirEntry {
+    std::string name;
+    bool dir = false;
+};
+
+/** Something that happened, for extensions subscribed to its kind */
+struct ExtensionEvent {
+    enum class Kind { Opened, Saved, Changed, Closed, ProjectOpened, ProjectClosed };
+    Kind kind = Kind::Opened;
+    /** The document, or the project's folder; empty for ProjectClosed */
+    std::string path;
+};
+
+/**
+ * An answer the app gives later, once: what the user chose in a quick pick, say. Calling it again does nothing, and
+ * so does calling it after the extension stopped
+ */
+template <typename T>
+using ExtensionReply = std::function<void(T)>;
 
 /**
  * What code extensions can do in the app. Each runs on the UI thread, through [post]; [ext] is the extension's id.
@@ -33,6 +73,34 @@ struct ExtensionServices {
     /** A command it added (or retitled). The id starts with "<ext>." */
     std::function<void(const std::string& ext, const std::string& id, const std::string& title)> registerCommand;
     std::function<bool(const std::string& ext, const std::string& id)> executeCommand;
+
+    // The workspace. Paths are the extension's, unchecked: the app keeps them inside the project. Each returns an
+    // error, or empty for success
+    std::function<std::optional<std::string>()> root;
+    std::function<std::string(const std::string& ext, const std::string& path, std::string& text)> readFile;
+    std::function<std::string(const std::string& ext, const std::string& path, const std::string& text)> writeFile;
+    std::function<std::string(const std::string& ext, const std::string& path, std::vector<ExtensionDirEntry>& entries)>
+        listDir;
+    std::function<std::vector<std::string>()> documents;
+    std::function<std::optional<ExtensionSelection>()> selection;
+    std::function<std::string(const std::string& ext, const std::string& path, std::optional<std::uint32_t> line)> open;
+    std::function<std::string(const std::string& ext, const std::string& path, const std::vector<ExtensionEdit>& edits)>
+        applyEdits;
+
+    // The window
+    /** Item [id] of extension [ext] in the status bar; empty [text] removes it */
+    std::function<void(const std::string& ext, const std::string& id, const std::string& text, const std::string& tooltip,
+                       const std::optional<std::string>& command)>
+        setStatus;
+    /** Asks the user to pick one of [items]; [reply] gets its index, or nullopt if they closed it */
+    std::function<void(const std::string& ext, const std::string& title, const std::vector<std::string>& items,
+                       ExtensionReply<std::optional<std::uint32_t>> reply)>
+        quickPick;
+    /** Asks for a line of text; [reply] gets it, or nullopt if they cancelled */
+    std::function<void(const std::string& ext, const std::string& title, const std::string& placeholder,
+                       const std::string& value, ExtensionReply<std::optional<std::string>> reply)>
+        input;
+
     /** It's running: loaded, and activate returned */
     std::function<void(const std::string& ext)> started;
     /** It stopped: it failed to load or activate, trapped, ran too long, or was stopped ([why] is empty then) */
@@ -44,8 +112,11 @@ struct ExtensionLimits {
     std::uint64_t memoryBytes = 64ull << 20;
     /** How long one call into an extension may run, not counting time spent waiting for the app */
     std::chrono::milliseconds callTime{2000};
-    /** Log lines (and stdout lines) kept from one call; the rest are dropped, with a note */
-    int logLinesPerCall = 1000;
+    /**
+     * What one call can send the UI (log and output lines, messages, commands, status items); the rest is dropped,
+     * with a note. Text is cut too: 8 KB for a message, 200 bytes for a title
+     */
+    int postsPerCall = 1000;
 };
 
 class ExtensionHost {
@@ -71,6 +142,11 @@ public:
     void start(const std::string& id, std::string component);
     /** Calls the extension's run-command with [command]; queued after anything it's doing */
     void runCommand(const std::string& id, const std::string& command);
+    /**
+     * Tells every running extension subscribed to [event]'s kind, on its thread. A Changed for a document already
+     * waiting to be told is dropped, so a busy extension gets one per document
+     */
+    void event(const ExtensionEvent& event);
     /** Stops it: a call in progress is interrupted. Waits for its thread */
     void stop(const std::string& id);
 

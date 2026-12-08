@@ -11,6 +11,7 @@
 #include <deque>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string_view>
 #include <thread>
 #include <utility>
@@ -20,16 +21,40 @@ namespace cm {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+using Val = wasmtime_component_val_t;
 
 /** How often the engine's epoch ticks while a call runs: the resolution of the time limit and of stop() */
 constexpr std::chrono::milliseconds tick{10};
 
-/** The interface the host API is imported as (sdk/wit/extension.wit) */
+/** The interfaces the API is imported as (sdk/wit/extension.wit) */
+constexpr std::string_view typesInterface = "codeman:extension/types@0.1.0";
 constexpr std::string_view hostInterface = "codeman:extension/host@0.1.0";
+constexpr std::string_view workspaceInterface = "codeman:extension/workspace@0.1.0";
+constexpr std::string_view windowInterface = "codeman:extension/window@0.1.0";
+
+// How much of an extension's text reaches the UI: more is cut, with "…"
+constexpr std::size_t maxMessage = 8 * 1024;
+constexpr std::size_t maxTitle = 200;
+/** A line of stdout or stderr that long without a line end goes to the log as it is */
+constexpr std::size_t maxPendingLine = 8 * 1024;
+/** Items in one quick pick */
+constexpr std::size_t maxPickItems = 10'000;
 
 std::string text(const wasm_name_t& name)
 {
     return std::string(name.data, name.size);
+}
+
+/** [s] cut to [max] bytes (and not mid character), with "…" if it was */
+std::string clip(std::string s, std::size_t max)
+{
+    if (s.size() <= max)
+        return s;
+    std::size_t end = max;
+    while (end > 0 && (static_cast<unsigned char>(s[end]) & 0xC0) == 0x80)
+        --end;
+    s.resize(end);
+    return s + "…";
 }
 
 std::string takeMessage(wasmtime_error_t* error)
@@ -70,24 +95,167 @@ std::string shortMessage(const std::string& message)
     return last.empty() ? message.substr(0, message.find('\n')) : last;
 }
 
-wasmtime_component_val_t stringVal(const std::string& s)
+// --- Component values: made here, given to wasmtime, which frees them ---
+
+Val stringVal(const std::string& s)
 {
-    wasmtime_component_val_t v{};
+    Val v{};
     v.kind = WASMTIME_COMPONENT_STRING;
     wasm_name_new(&v.of.string, s.size(), s.data());
     return v;
 }
 
-/** result<_, string>: ok, or an error with [error] */
-void setResult(wasmtime_component_val_t& out, const std::optional<std::string>& error)
+Val u32Val(std::uint32_t n)
 {
-    out.kind = WASMTIME_COMPONENT_RESULT;
-    out.of.result.is_ok = !error;
-    out.of.result.val = nullptr;
-    if (error) {
-        wasmtime_component_val_t message = stringVal(*error);
-        out.of.result.val = wasmtime_component_val_new(&message);
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_U32;
+    v.of.u32 = n;
+    return v;
+}
+
+Val boolVal(bool b)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_BOOL;
+    v.of.boolean = b;
+    return v;
+}
+
+Val recordVal(std::vector<std::pair<const char*, Val>> fields)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_RECORD;
+    wasmtime_component_valrecord_new_uninit(&v.of.record, fields.size());
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        wasm_name_new_from_string(&v.of.record.data[i].name, fields[i].first);
+        v.of.record.data[i].val = fields[i].second;
     }
+    return v;
+}
+
+Val listVal(std::vector<Val> items)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_LIST;
+    wasmtime_component_vallist_new_uninit(&v.of.list, items.size());
+    for (std::size_t i = 0; i < items.size(); ++i)
+        v.of.list.data[i] = items[i];
+    return v;
+}
+
+Val optionVal(std::optional<Val> inner)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_OPTION;
+    v.of.option = inner ? wasmtime_component_val_new(&*inner) : nullptr;
+    return v;
+}
+
+/** result<T, string>: ok with [ok] (none for result<_, string>), or an error */
+Val okVal(std::optional<Val> ok = std::nullopt)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_RESULT;
+    v.of.result.is_ok = true;
+    v.of.result.val = ok ? wasmtime_component_val_new(&*ok) : nullptr;
+    return v;
+}
+
+Val errVal(const std::string& error)
+{
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_RESULT;
+    v.of.result.is_ok = false;
+    Val message = stringVal(error);
+    v.of.result.val = wasmtime_component_val_new(&message);
+    return v;
+}
+
+Val positionVal(const ExtensionPosition& p)
+{
+    return recordVal({{"line", u32Val(p.line)}, {"column", u32Val(p.column)}});
+}
+
+// --- Reading what an extension passed: a wrong shape throws, and traps the extension ---
+
+struct BadArguments {};
+
+const Val& need(const Val& v, wasmtime_component_valkind_t kind)
+{
+    if (v.kind != kind)
+        throw BadArguments{};
+    return v;
+}
+
+std::string stringOf(const Val& v)
+{
+    return text(need(v, WASMTIME_COMPONENT_STRING).of.string);
+}
+
+std::uint32_t u32Of(const Val& v)
+{
+    return need(v, WASMTIME_COMPONENT_U32).of.u32;
+}
+
+const Val& field(const Val& record, std::string_view name)
+{
+    need(record, WASMTIME_COMPONENT_RECORD);
+    for (std::size_t i = 0; i < record.of.record.size; ++i)
+        if (std::string_view(record.of.record.data[i].name.data, record.of.record.data[i].name.size) == name)
+            return record.of.record.data[i].val;
+    throw BadArguments{};
+}
+
+ExtensionPosition positionOf(const Val& v)
+{
+    return {u32Of(field(v, "line")), u32Of(field(v, "column"))};
+}
+
+ExtensionLevel levelOf(const Val& v)
+{
+    const std::string name = text(need(v, WASMTIME_COMPONENT_ENUM).of.enumeration);
+    if (name == "warning")
+        return ExtensionLevel::Warning;
+    if (name == "error")
+        return ExtensionLevel::Error;
+    return ExtensionLevel::Info;
+}
+
+/** Bits of event-kinds, in the WIT's order */
+enum EventBits : std::uint32_t {
+    OpenedBit = 1,
+    SavedBit = 2,
+    ChangedBit = 4,
+    ClosedBit = 8,
+    ProjectBit = 16,
+};
+
+std::uint32_t eventBit(ExtensionEvent::Kind kind)
+{
+    switch (kind) {
+    case ExtensionEvent::Kind::Opened: return OpenedBit;
+    case ExtensionEvent::Kind::Saved: return SavedBit;
+    case ExtensionEvent::Kind::Changed: return ChangedBit;
+    case ExtensionEvent::Kind::Closed: return ClosedBit;
+    case ExtensionEvent::Kind::ProjectOpened:
+    case ExtensionEvent::Kind::ProjectClosed: return ProjectBit;
+    }
+    return 0;
+}
+
+Val eventVal(const ExtensionEvent& e)
+{
+    static const char* const names[] = {"opened", "saved", "changed", "closed", "project-opened", "project-closed"};
+    Val v{};
+    v.kind = WASMTIME_COMPONENT_VARIANT;
+    wasm_name_new_from_string(&v.of.variant.discriminant, names[static_cast<int>(e.kind)]);
+    if (e.kind == ExtensionEvent::Kind::ProjectClosed) {
+        v.of.variant.val = nullptr;
+    } else {
+        Val path = stringVal(e.path);
+        v.of.variant.val = wasmtime_component_val_new(&path);
+    }
+    return v;
 }
 
 } // namespace
@@ -152,6 +320,7 @@ struct ExtensionHost::Impl {
     }
 
     void stopExtension(const std::shared_ptr<Extension>& ext);
+    std::shared_ptr<Extension> find(const std::string& id) const;
 };
 
 /** One loaded extension: its thread, its queue of calls, and (on its thread only) its wasm store */
@@ -159,14 +328,19 @@ struct Extension {
     std::string id;
     ExtensionHost::Impl* host = nullptr;
     std::thread thread;
+    std::weak_ptr<Extension> selfRef;
 
     std::mutex mutex;
     /** Wakes its thread for a job or to quit, and wakes it from waiting for the UI */
     std::condition_variable wake;
     std::deque<std::function<void()>> jobs;
     bool quit = false;
+    /** Documents with a Changed event queued, so a busy extension isn't sent one per keystroke */
+    std::set<std::string> changedQueued;
     std::atomic<bool> stopping{false};
     std::atomic<ExtensionHost::State> state{ExtensionHost::State::Starting};
+    /** The event kinds it subscribed to (EventBits) */
+    std::atomic<std::uint32_t> subscribed{0};
 
     // Its thread only
     wasmtime_component_t* component = nullptr;
@@ -174,13 +348,18 @@ struct Extension {
     wasmtime_component_instance_t instance{};
     wasmtime_component_func_t activate{};
     wasmtime_component_func_t runCommand{};
+    wasmtime_component_func_t onEvent{};
     bool hasRunCommand = false;
+    bool hasOnEvent = false;
     /** When the call in progress started, moved on by time spent waiting for the UI */
     Clock::time_point callStart;
     /** Why the call in progress was interrupted, when it was the host that did it */
     std::string interrupted;
-    /** Log lines from the call in progress, for the flood limit. Its output comes from other threads, so atomic */
-    std::atomic<int> linesThisCall{0};
+    /**
+     * What the call in progress has sent the UI: log lines, messages, commands, status items. Past the limit they're
+     * dropped. Its output comes from other threads, so atomic
+     */
+    std::atomic<int> sentThisCall{0};
 
     // What it wrote to stdout and stderr, short of a line end. wasmtime's WASI writes them from its own worker
     // threads, so they're guarded
@@ -190,18 +369,29 @@ struct Extension {
 
     wasmtime_context_t* context() const { return wasmtime_store_context(store); }
 
+    /** Counts one thing sent to the UI against the call's limit: false if it's to be dropped */
+    bool spend()
+    {
+        const int sent = ++sentThisCall;
+        const int limit = host->limits.postsPerCall;
+        if (sent == limit + 1)
+            host->toUi([host = host, id = id] {
+                if (host->services.log)
+                    host->services.log(id, ExtensionLevel::Warning, "(the rest of what this call sent was dropped)");
+            });
+        return sent <= limit;
+    }
+
+    /** Posts [task] to the UI thread, if the call's limit allows */
+    void send(std::function<void()> task)
+    {
+        if (spend())
+            host->toUi(std::move(task));
+    }
+
     void log(ExtensionLevel level, const std::string& message)
     {
-        const int line = ++linesThisCall;
-        if (line > host->limits.logLinesPerCall) {
-            if (line == host->limits.logLinesPerCall + 1)
-                host->toUi([host = host, id = id] {
-                    if (host->services.log)
-                        host->services.log(id, ExtensionLevel::Warning, "(more lines from this call were dropped)");
-                });
-            return;
-        }
-        host->toUi([host = host, id = id, level, message] {
+        send([host = host, id = id, level, message = clip(message, maxMessage)] {
             if (host->services.log)
                 host->services.log(id, level, message);
         });
@@ -223,6 +413,9 @@ struct Extension {
                 lines.push_back(std::move(whole));
                 line.erase(0, newline + 1);
             }
+            // One that never ends goes as it is, rather than growing without end
+            if (line.size() > maxPendingLine)
+                lines.push_back(std::exchange(line, {}));
         }
         for (const std::string& line : lines)
             log(err ? ExtensionLevel::Warning : ExtensionLevel::Info, line);
@@ -243,11 +436,11 @@ struct Extension {
     }
 
     /**
-     * Runs [ask] on the UI thread and waits for its answer. Nullopt if the extension is stopped meanwhile. The wait
-     * doesn't count toward the call's time limit
+     * Runs [ask] on the UI thread and waits until it replies, which can be later (a quick pick waits for the user).
+     * Nullopt if the extension is stopped meanwhile. The wait doesn't count toward the call's time limit
      */
     template <typename T>
-    std::optional<T> askUi(std::function<T()> ask)
+    std::optional<T> askUi(std::function<void(ExtensionReply<T>)> ask)
     {
         struct Answer {
             bool done = false;
@@ -255,17 +448,20 @@ struct Extension {
         };
         auto answer = std::make_shared<Answer>();
         const Clock::time_point asked = Clock::now();
-        // The posted task keeps the extension alive until it has answered
+        // The task, and the reply it hands on, keep the extension alive until they're gone
         host->toUi([self = selfRef.lock(), answer, ask = std::move(ask)] {
             if (!self)
                 return;
-            T value = ask();
-            {
-                std::lock_guard lock(self->mutex);
-                answer->done = true;
-                answer->value = std::move(value);
-            }
-            self->wake.notify_all();
+            ask([self, answer](T value) {
+                {
+                    std::lock_guard lock(self->mutex);
+                    if (answer->done)
+                        return;
+                    answer->done = true;
+                    answer->value = std::move(value);
+                }
+                self->wake.notify_all();
+            });
         });
         std::unique_lock lock(mutex);
         wake.wait(lock, [&] { return answer->done || stopping.load(); });
@@ -275,7 +471,12 @@ struct Extension {
         return answer->value;
     }
 
-    std::weak_ptr<Extension> selfRef;
+    /** [askUi] for an answer the UI has at once */
+    template <typename T>
+    std::optional<T> askUiNow(std::function<T()> ask)
+    {
+        return askUi<T>([ask = std::move(ask)](ExtensionReply<T> reply) { reply(ask()); });
+    }
 };
 
 namespace {
@@ -285,101 +486,305 @@ Extension* extensionOf(wasmtime_context_t* context)
     return static_cast<Extension*>(wasmtime_context_get_data(context));
 }
 
-ExtensionLevel levelOf(const wasmtime_component_val_t& v)
+wasmtime_error_t* stoppedError()
 {
-    if (v.kind == WASMTIME_COMPONENT_ENUM) {
-        const std::string name = text(v.of.enumeration);
-        if (name == "warning")
-            return ExtensionLevel::Warning;
-        if (name == "error")
-            return ExtensionLevel::Error;
+    return wasmtime_error_new("the extension was stopped");
+}
+
+/**
+ * A host function: [fn] gets the extension, the arguments and where its result goes. A wrong number or shape of
+ * arguments traps the extension, instead of reading the wrong thing
+ */
+template <auto Fn>
+wasmtime_error_t* hostFunc(void*, wasmtime_context_t* context, const wasmtime_component_func_type_t*, Val* args,
+                           std::size_t count, Val* results, std::size_t resultCount)
+{
+    try {
+        std::vector<const Val*> list;
+        for (std::size_t i = 0; i < count; ++i)
+            list.push_back(&args[i]);
+        return Fn(*extensionOf(context), list, results, resultCount);
+    } catch (const BadArguments&) {
+        return wasmtime_error_new("codeman host: called with the wrong arguments");
     }
-    return ExtensionLevel::Info;
 }
 
-/** Checks a host function's arguments are [kinds]; an error to trap with if not */
-wasmtime_error_t* expect(const wasmtime_component_val_t* args, std::size_t count,
-                         std::initializer_list<wasmtime_component_valkind_t> kinds, std::size_t results,
-                         std::size_t wantResults, const char* name)
+void checkShape(const std::vector<const Val*>& args, std::size_t count, std::size_t results, std::size_t wantResults)
 {
-    bool ok = count == kinds.size() && results == wantResults;
-    std::size_t i = 0;
-    for (auto kind : kinds)
-        ok = ok && i < count && args[i++].kind == kind;
-    if (ok)
-        return nullptr;
-    return wasmtime_error_new((std::string("codeman host: ") + name + " called with the wrong arguments").c_str());
+    if (args.size() != count || results != wantResults)
+        throw BadArguments{};
 }
 
-wasmtime_error_t* hostLog(void*, wasmtime_context_t* context, const wasmtime_component_func_type_t*,
-                          wasmtime_component_val_t* args, std::size_t count, wasmtime_component_val_t*,
-                          std::size_t results)
+// --- host ---
+
+wasmtime_error_t* hostLog(Extension& ext, const std::vector<const Val*>& args, Val*, std::size_t results)
 {
-    if (wasmtime_error_t* bad = expect(args, count, {WASMTIME_COMPONENT_ENUM, WASMTIME_COMPONENT_STRING}, results, 0, "log"))
-        return bad;
-    extensionOf(context)->log(levelOf(args[0]), text(args[1].of.string));
+    checkShape(args, 2, results, 0);
+    ext.log(levelOf(*args[0]), stringOf(*args[1]));
     return nullptr;
 }
 
-wasmtime_error_t* hostShowMessage(void*, wasmtime_context_t* context, const wasmtime_component_func_type_t*,
-                                  wasmtime_component_val_t* args, std::size_t count, wasmtime_component_val_t*,
-                                  std::size_t results)
+wasmtime_error_t* hostShowMessage(Extension& ext, const std::vector<const Val*>& args, Val*, std::size_t results)
 {
-    if (wasmtime_error_t* bad =
-            expect(args, count, {WASMTIME_COMPONENT_ENUM, WASMTIME_COMPONENT_STRING}, results, 0, "show-message"))
-        return bad;
-    Extension* ext = extensionOf(context);
-    ext->host->toUi([host = ext->host, id = ext->id, level = levelOf(args[0]), message = text(args[1].of.string)] {
+    checkShape(args, 2, results, 0);
+    ext.send([host = ext.host, id = ext.id, level = levelOf(*args[0]), message = clip(stringOf(*args[1]), maxMessage)] {
         if (host->services.showMessage)
             host->services.showMessage(id, level, message);
     });
     return nullptr;
 }
 
-wasmtime_error_t* hostRegisterCommand(void*, wasmtime_context_t* context, const wasmtime_component_func_type_t*,
-                                      wasmtime_component_val_t* args, std::size_t count,
-                                      wasmtime_component_val_t* out, std::size_t results)
+wasmtime_error_t* hostRegisterCommand(Extension& ext, const std::vector<const Val*>& args, Val* out,
+                                      std::size_t results)
 {
-    if (wasmtime_error_t* bad = expect(args, count, {WASMTIME_COMPONENT_STRING, WASMTIME_COMPONENT_STRING}, results,
-                                       1, "register-command"))
-        return bad;
-    Extension* ext = extensionOf(context);
-    const std::string id = text(args[0].of.string);
-    const std::string title = text(args[1].of.string);
-    const std::string prefix = ext->id + ".";
-    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0) {
-        setResult(out[0], "a command's id must start with \"" + prefix + "\": " + id);
+    checkShape(args, 2, results, 1);
+    const std::string id = stringOf(*args[0]);
+    const std::string title = clip(stringOf(*args[1]), maxTitle);
+    const std::string prefix = ext.id + ".";
+    if (id.size() <= prefix.size() || id.compare(0, prefix.size(), prefix) != 0 || id.size() > maxTitle) {
+        out[0] = errVal("a command's id must start with \"" + prefix + "\": " + clip(id, maxTitle));
         return nullptr;
     }
     if (title.empty()) {
-        setResult(out[0], "command " + id + " needs a title");
+        out[0] = errVal("command " + id + " needs a title");
         return nullptr;
     }
-    ext->host->toUi([host = ext->host, ext = ext->id, id, title] {
+    ext.send([host = ext.host, ext = ext.id, id, title] {
         if (host->services.registerCommand)
             host->services.registerCommand(ext, id, title);
     });
-    setResult(out[0], std::nullopt);
+    out[0] = okVal();
     return nullptr;
 }
 
-wasmtime_error_t* hostExecuteCommand(void*, wasmtime_context_t* context, const wasmtime_component_func_type_t*,
-                                     wasmtime_component_val_t* args, std::size_t count,
-                                     wasmtime_component_val_t* out, std::size_t results)
+wasmtime_error_t* hostExecuteCommand(Extension& ext, const std::vector<const Val*>& args, Val* out,
+                                     std::size_t results)
 {
-    if (wasmtime_error_t* bad = expect(args, count, {WASMTIME_COMPONENT_STRING}, results, 1, "execute-command"))
-        return bad;
-    Extension* ext = extensionOf(context);
-    const std::optional<bool> ran =
-        ext->askUi<bool>([host = ext->host, ext = ext->id, command = text(args[0].of.string)] {
-            return host->services.executeCommand && host->services.executeCommand(ext, command);
-        });
+    checkShape(args, 1, results, 1);
+    const std::optional<bool> ran = ext.askUiNow<bool>([host = ext.host, ext = ext.id, command = stringOf(*args[0])] {
+        return host->services.executeCommand && host->services.executeCommand(ext, command);
+    });
     if (!ran)
-        return wasmtime_error_new("the extension was stopped");
-    out[0].kind = WASMTIME_COMPONENT_BOOL;
-    out[0].of.boolean = *ran;
+        return stoppedError();
+    out[0] = boolVal(*ran);
     return nullptr;
 }
+
+// --- workspace ---
+
+wasmtime_error_t* hostRoot(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 0, results, 1);
+    const auto root = ext.askUiNow<std::optional<std::string>>([host = ext.host]() -> std::optional<std::string> {
+        return host->services.root ? host->services.root() : std::nullopt;
+    });
+    if (!root)
+        return stoppedError();
+    out[0] = optionVal(*root ? std::optional<Val>(stringVal(**root)) : std::nullopt);
+    return nullptr;
+}
+
+/** What a workspace call that can fail gives back: an error, or the value */
+template <typename T>
+struct Outcome {
+    std::string error;
+    T value{};
+};
+
+wasmtime_error_t* hostReadFile(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 1, results, 1);
+    const auto got = ext.askUiNow<Outcome<std::string>>([host = ext.host, ext = ext.id, path = stringOf(*args[0])] {
+        Outcome<std::string> o;
+        o.error = host->services.readFile ? host->services.readFile(ext, path, o.value) : "not available";
+        return o;
+    });
+    if (!got)
+        return stoppedError();
+    out[0] = got->error.empty() ? okVal(stringVal(got->value)) : errVal(got->error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostWriteFile(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 2, results, 1);
+    const auto error = ext.askUiNow<std::string>(
+        [host = ext.host, ext = ext.id, path = stringOf(*args[0]), content = stringOf(*args[1])] {
+            return host->services.writeFile ? host->services.writeFile(ext, path, content) : "not available";
+        });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostListDir(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 1, results, 1);
+    const auto got = ext.askUiNow<Outcome<std::vector<ExtensionDirEntry>>>(
+        [host = ext.host, ext = ext.id, path = stringOf(*args[0])] {
+            Outcome<std::vector<ExtensionDirEntry>> o;
+            o.error = host->services.listDir ? host->services.listDir(ext, path, o.value) : "not available";
+            return o;
+        });
+    if (!got)
+        return stoppedError();
+    if (!got->error.empty()) {
+        out[0] = errVal(got->error);
+        return nullptr;
+    }
+    std::vector<Val> entries;
+    for (const ExtensionDirEntry& e : got->value)
+        entries.push_back(recordVal({{"name", stringVal(e.name)}, {"is-dir", boolVal(e.dir)}}));
+    out[0] = okVal(listVal(std::move(entries)));
+    return nullptr;
+}
+
+wasmtime_error_t* hostDocuments(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 0, results, 1);
+    const auto docs = ext.askUiNow<std::vector<std::string>>([host = ext.host] {
+        return host->services.documents ? host->services.documents() : std::vector<std::string>{};
+    });
+    if (!docs)
+        return stoppedError();
+    std::vector<Val> items;
+    for (const std::string& d : *docs)
+        items.push_back(stringVal(d));
+    out[0] = listVal(std::move(items));
+    return nullptr;
+}
+
+wasmtime_error_t* hostSelection(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 0, results, 1);
+    const auto got = ext.askUiNow<std::optional<ExtensionSelection>>(
+        [host = ext.host]() -> std::optional<ExtensionSelection> {
+            return host->services.selection ? host->services.selection() : std::nullopt;
+        });
+    if (!got)
+        return stoppedError();
+    if (!*got) {
+        out[0] = optionVal(std::nullopt);
+        return nullptr;
+    }
+    const ExtensionSelection& s = **got;
+    out[0] = optionVal(recordVal(
+        {{"path", stringVal(s.path)}, {"anchor", positionVal(s.anchor)}, {"caret", positionVal(s.caret)}}));
+    return nullptr;
+}
+
+wasmtime_error_t* hostOpen(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 2, results, 1);
+    const Val& line = need(*args[1], WASMTIME_COMPONENT_OPTION);
+    std::optional<std::uint32_t> at;
+    if (line.of.option)
+        at = u32Of(*line.of.option);
+    const auto error = ext.askUiNow<std::string>([host = ext.host, ext = ext.id, path = stringOf(*args[0]), at] {
+        return host->services.open ? host->services.open(ext, path, at) : "not available";
+    });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostApplyEdits(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 2, results, 1);
+    const Val& list = need(*args[1], WASMTIME_COMPONENT_LIST);
+    std::vector<ExtensionEdit> edits;
+    for (std::size_t i = 0; i < list.of.list.size; ++i) {
+        const Val& edit = list.of.list.data[i];
+        const Val& range = field(edit, "range");
+        edits.push_back({positionOf(field(range, "start")), positionOf(field(range, "end")), stringOf(field(edit, "text"))});
+    }
+    const auto error = ext.askUiNow<std::string>(
+        [host = ext.host, ext = ext.id, path = stringOf(*args[0]), edits = std::move(edits)] {
+            return host->services.applyEdits ? host->services.applyEdits(ext, path, edits) : "not available";
+        });
+    if (!error)
+        return stoppedError();
+    out[0] = error->empty() ? okVal() : errVal(*error);
+    return nullptr;
+}
+
+wasmtime_error_t* hostSubscribe(Extension& ext, const std::vector<const Val*>& args, Val*, std::size_t results)
+{
+    checkShape(args, 1, results, 0);
+    const Val& flags = need(*args[0], WASMTIME_COMPONENT_FLAGS);
+    std::uint32_t bits = 0;
+    for (std::size_t i = 0; i < flags.of.flags.size; ++i) {
+        const std::string name = text(flags.of.flags.data[i]);
+        bits |= name == "opened"  ? OpenedBit
+                : name == "saved"   ? SavedBit
+                : name == "changed" ? ChangedBit
+                : name == "closed"  ? ClosedBit
+                : name == "project" ? ProjectBit
+                                    : 0u;
+    }
+    ext.subscribed = bits;
+    return nullptr;
+}
+
+// --- window ---
+
+wasmtime_error_t* hostSetStatus(Extension& ext, const std::vector<const Val*>& args, Val*, std::size_t results)
+{
+    checkShape(args, 4, results, 0);
+    const Val& command = need(*args[3], WASMTIME_COMPONENT_OPTION);
+    std::optional<std::string> run;
+    if (command.of.option)
+        run = stringOf(*command.of.option);
+    ext.send([host = ext.host, ext = ext.id, id = clip(stringOf(*args[0]), maxTitle),
+              label = clip(stringOf(*args[1]), maxTitle), tooltip = clip(stringOf(*args[2]), maxMessage), run] {
+        if (host->services.setStatus)
+            host->services.setStatus(ext, id, label, tooltip, run);
+    });
+    return nullptr;
+}
+
+wasmtime_error_t* hostQuickPick(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 2, results, 1);
+    const Val& list = need(*args[1], WASMTIME_COMPONENT_LIST);
+    std::vector<std::string> items;
+    for (std::size_t i = 0; i < list.of.list.size && i < maxPickItems; ++i)
+        items.push_back(clip(stringOf(list.of.list.data[i]), maxTitle));
+    const auto chosen = ext.askUi<std::optional<std::uint32_t>>(
+        [host = ext.host, ext = ext.id, title = clip(stringOf(*args[0]), maxTitle),
+         items = std::move(items)](ExtensionReply<std::optional<std::uint32_t>> reply) {
+            if (host->services.quickPick)
+                host->services.quickPick(ext, title, items, std::move(reply));
+            else
+                reply(std::nullopt);
+        });
+    if (!chosen)
+        return stoppedError();
+    out[0] = optionVal(*chosen ? std::optional<Val>(u32Val(**chosen)) : std::nullopt);
+    return nullptr;
+}
+
+wasmtime_error_t* hostInput(Extension& ext, const std::vector<const Val*>& args, Val* out, std::size_t results)
+{
+    checkShape(args, 3, results, 1);
+    const auto typed = ext.askUi<std::optional<std::string>>(
+        [host = ext.host, ext = ext.id, title = clip(stringOf(*args[0]), maxTitle),
+         placeholder = clip(stringOf(*args[1]), maxTitle),
+         value = clip(stringOf(*args[2]), maxMessage)](ExtensionReply<std::optional<std::string>> reply) {
+            if (host->services.input)
+                host->services.input(ext, title, placeholder, value, std::move(reply));
+            else
+                reply(std::nullopt);
+        });
+    if (!typed)
+        return stoppedError();
+    out[0] = optionVal(*typed ? std::optional<Val>(stringVal(**typed)) : std::nullopt);
+    return nullptr;
+}
+
+// --- Running it ---
 
 wasmtime_error_t* onDeadline(wasmtime_context_t* context, void*, std::uint64_t* delta,
                              wasmtime_update_deadline_kind_t* kind)
@@ -435,22 +840,23 @@ void report(ExtensionHost::Impl* host, const std::string& id, const std::string&
 }
 
 /**
- * Calls [fn], which returns result<_, string>. Nullopt if it returned ok; else the error it returned. A trap (or an
- * interruption) sets [trapped] with why: the instance can't be entered again
+ * Calls [fn]. For one that returns result<_, string> ([returnsResult]): nullopt if it returned ok, else the error it
+ * returned. A trap (or an interruption) sets [trapped] with why: the instance can't be entered again
  */
-std::optional<std::string> callExport(Extension& ext, wasmtime_component_func_t& fn,
-                                      std::vector<wasmtime_component_val_t> args, std::string& trapped)
+std::optional<std::string> callExport(Extension& ext, wasmtime_component_func_t& fn, std::vector<Val> args,
+                                      std::string& trapped, bool returnsResult = true)
 {
     ext.callStart = Clock::now();
     ext.interrupted.clear();
-    ext.linesThisCall = 0;
+    ext.sentThisCall = 0;
     wasmtime_context_set_epoch_deadline(ext.context(), 1);
     ext.host->callStarted();
-    wasmtime_component_val_t result{};
-    wasmtime_error_t* error = wasmtime_component_func_call(&fn, ext.context(), args.data(), args.size(), &result, 1);
+    Val result{};
+    wasmtime_error_t* error = wasmtime_component_func_call(&fn, ext.context(), args.data(), args.size(), &result,
+                                                           returnsResult ? 1 : 0);
     ext.host->callEnded();
     ext.flushOutput();
-    for (wasmtime_component_val_t& arg : args)
+    for (Val& arg : args)
         wasmtime_component_val_delete(&arg);
     if (error) {
         const std::string message = takeMessage(error);
@@ -460,12 +866,29 @@ std::optional<std::string> callExport(Extension& ext, wasmtime_component_func_t&
         return trapped;
     }
     std::optional<std::string> returned;
-    if (result.kind == WASMTIME_COMPONENT_RESULT && !result.of.result.is_ok) {
-        const wasmtime_component_val_t* v = result.of.result.val;
+    if (returnsResult && result.kind == WASMTIME_COMPONENT_RESULT && !result.of.result.is_ok) {
+        const Val* v = result.of.result.val;
         returned = v && v->kind == WASMTIME_COMPONENT_STRING ? text(v->of.string) : std::string("failed");
     }
-    wasmtime_component_val_delete(&result);
+    if (returnsResult)
+        wasmtime_component_val_delete(&result);
     return returned;
+}
+
+/** A call made from the extension's queue: a trap stops it, an error it returns is shown */
+void runJob(Extension& e, wasmtime_component_func_t& fn, std::vector<Val> args, bool returnsResult)
+{
+    std::string trapped;
+    std::optional<std::string> failed = callExport(e, fn, std::move(args), trapped, returnsResult);
+    if (!trapped.empty()) {
+        e.state = ExtensionHost::State::Stopped;
+        report(e.host, e.id, e.stopping ? std::string() : trapped);
+    } else if (failed) {
+        e.host->toUi([host = e.host, id = e.id, message = clip(*failed, maxMessage)] {
+            if (host->services.showMessage)
+                host->services.showMessage(id, ExtensionLevel::Error, message);
+        });
+    }
 }
 
 /** The export [name] of the instance, if it has one */
@@ -525,6 +948,7 @@ std::optional<std::string> load(Extension& ext, const std::string& bytes)
     if (!exportedFunc(ext, "activate", ext.activate))
         return "it isn't a CodeMan extension (it has no activate)";
     ext.hasRunCommand = exportedFunc(ext, "run-command", ext.runCommand);
+    ext.hasOnEvent = exportedFunc(ext, "on-event", ext.onEvent);
 
     std::string trapped;
     if (std::optional<std::string> failed = callExport(ext, ext.activate, {}, trapped))
@@ -573,6 +997,18 @@ void threadMain(const std::shared_ptr<Extension>& ext, std::string bytes)
     ext->component = nullptr;
 }
 
+/** Queues [job] on [ext]'s thread, unless it's quitting */
+void queue(const std::shared_ptr<Extension>& ext, std::function<void()> job)
+{
+    {
+        std::lock_guard lock(ext->mutex);
+        if (ext->quit)
+            return;
+        ext->jobs.push_back(std::move(job));
+    }
+    ext->wake.notify_all();
+}
+
 } // namespace
 
 void ExtensionHost::Impl::stopExtension(const std::shared_ptr<Extension>& ext)
@@ -585,6 +1021,15 @@ void ExtensionHost::Impl::stopExtension(const std::shared_ptr<Extension>& ext)
     ext->wake.notify_all();
     if (ext->thread.joinable())
         ext->thread.join();
+}
+
+std::shared_ptr<Extension> ExtensionHost::Impl::find(const std::string& id) const
+{
+    std::lock_guard lock(mutex);
+    for (const auto& e : extensions)
+        if (e->id == id)
+            return e;
+    return nullptr;
 }
 
 bool ExtensionHost::available()
@@ -608,22 +1053,37 @@ ExtensionHost::ExtensionHost(ExtensionServices services, ExtensionLimits limits)
     if (wasmtime_error_t* error = wasmtime_component_linker_add_wasip2(impl_->linker))
         takeMessage(error);
     wasmtime_component_linker_instance_t* root = wasmtime_component_linker_root(impl_->linker);
-    wasmtime_component_linker_instance_t* host = nullptr;
-    if (wasmtime_error_t* error = wasmtime_component_linker_instance_add_instance(root, hostInterface.data(),
-                                                                                  hostInterface.size(), &host))
-        takeMessage(error);
-    if (host) {
-        auto add = [host](std::string_view name, wasmtime_component_func_callback_t fn) {
+    using Fn = std::pair<std::string_view, wasmtime_component_func_callback_t>;
+    auto define = [root](std::string_view name, std::initializer_list<Fn> functions) {
+        wasmtime_component_linker_instance_t* instance = nullptr;
+        if (wasmtime_error_t* error =
+                wasmtime_component_linker_instance_add_instance(root, name.data(), name.size(), &instance))
+            takeMessage(error);
+        if (!instance)
+            return;
+        for (const auto& [fn, callback] : functions)
             if (wasmtime_error_t* error =
-                    wasmtime_component_linker_instance_add_func(host, name.data(), name.size(), fn, nullptr, nullptr))
+                    wasmtime_component_linker_instance_add_func(instance, fn.data(), fn.size(), callback, nullptr, nullptr))
                 takeMessage(error);
-        };
-        add("log", hostLog);
-        add("show-message", hostShowMessage);
-        add("register-command", hostRegisterCommand);
-        add("execute-command", hostExecuteCommand);
-        wasmtime_component_linker_instance_delete(host);
-    }
+        wasmtime_component_linker_instance_delete(instance);
+    };
+    define(typesInterface, {});
+    define(hostInterface, {{"log", hostFunc<hostLog>},
+                           {"show-message", hostFunc<hostShowMessage>},
+                           {"register-command", hostFunc<hostRegisterCommand>},
+                           {"execute-command", hostFunc<hostExecuteCommand>}});
+    define(workspaceInterface, {{"root", hostFunc<hostRoot>},
+                                {"read-file", hostFunc<hostReadFile>},
+                                {"write-file", hostFunc<hostWriteFile>},
+                                {"list-dir", hostFunc<hostListDir>},
+                                {"documents", hostFunc<hostDocuments>},
+                                {"current-selection", hostFunc<hostSelection>},
+                                {"open", hostFunc<hostOpen>},
+                                {"apply-edits", hostFunc<hostApplyEdits>},
+                                {"subscribe", hostFunc<hostSubscribe>}});
+    define(windowInterface, {{"set-status", hostFunc<hostSetStatus>},
+                             {"quick-pick", hostFunc<hostQuickPick>},
+                             {"input", hostFunc<hostInput>}});
     wasmtime_component_linker_instance_delete(root);
     impl_->ticker = std::thread([impl = impl_.get()] { impl->tickLoop(); });
 }
@@ -675,59 +1135,55 @@ void ExtensionHost::start(const std::string& id, std::string component)
 
 void ExtensionHost::runCommand(const std::string& id, const std::string& command)
 {
-    std::shared_ptr<Extension> ext;
-    {
-        std::lock_guard lock(impl_->mutex);
-        for (const auto& e : impl_->extensions)
-            if (e->id == id)
-                ext = e;
-    }
+    std::shared_ptr<Extension> ext = impl_->find(id);
     if (!ext)
         return;
+    queue(ext, [raw = ext.get(), command] {
+        Extension& e = *raw;
+        if (e.state == State::Running && e.hasRunCommand)
+            runJob(e, e.runCommand, {stringVal(command)}, true);
+    });
+}
+
+void ExtensionHost::event(const ExtensionEvent& event)
+{
+    std::vector<std::shared_ptr<Extension>> all;
     {
-        std::lock_guard lock(ext->mutex);
-        if (ext->quit)
-            return;
-        ext->jobs.push_back([raw = ext.get(), command] {
+        std::lock_guard lock(impl_->mutex);
+        all = impl_->extensions;
+    }
+    const std::uint32_t bit = eventBit(event.kind);
+    for (const auto& ext : all) {
+        if (ext->state == State::Stopped || !(ext->subscribed & bit))
+            continue;
+        if (event.kind == ExtensionEvent::Kind::Changed) {
+            std::lock_guard lock(ext->mutex);
+            if (!ext->changedQueued.insert(event.path).second)
+                continue; // one is waiting already
+        }
+        queue(ext, [raw = ext.get(), event] {
             Extension& e = *raw;
-            if (e.state != State::Running || !e.hasRunCommand)
-                return;
-            std::string trapped;
-            std::optional<std::string> failed = callExport(e, e.runCommand, {stringVal(command)}, trapped);
-            if (!trapped.empty()) {
-                e.state = State::Stopped;
-                report(e.host, e.id, e.stopping ? std::string() : trapped);
-            } else if (failed) {
-                e.host->toUi([host = e.host, id = e.id, message = *failed] {
-                    if (host->services.showMessage)
-                        host->services.showMessage(id, ExtensionLevel::Error, message);
-                });
+            if (event.kind == ExtensionEvent::Kind::Changed) {
+                std::lock_guard lock(e.mutex);
+                e.changedQueued.erase(event.path);
             }
+            // Subscriptions can change between queueing and now
+            if (e.state == State::Running && e.hasOnEvent && (e.subscribed & eventBit(event.kind)))
+                runJob(e, e.onEvent, {eventVal(event)}, false);
         });
     }
-    ext->wake.notify_all();
 }
 
 void ExtensionHost::stop(const std::string& id)
 {
-    std::shared_ptr<Extension> ext;
-    {
-        std::lock_guard lock(impl_->mutex);
-        for (const auto& e : impl_->extensions)
-            if (e->id == id)
-                ext = e;
-    }
-    if (ext)
+    if (std::shared_ptr<Extension> ext = impl_->find(id))
         impl_->stopExtension(ext);
 }
 
 ExtensionHost::State ExtensionHost::state(const std::string& id) const
 {
-    std::lock_guard lock(impl_->mutex);
-    for (const auto& e : impl_->extensions)
-        if (e->id == id)
-            return e->state;
-    return State::Stopped;
+    std::shared_ptr<Extension> ext = impl_->find(id);
+    return ext ? ext->state.load() : State::Stopped;
 }
 
 std::vector<std::string> ExtensionHost::extensions() const

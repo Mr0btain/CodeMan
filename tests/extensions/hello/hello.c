@@ -7,27 +7,42 @@
 #include <stdlib.h>
 #include <string.h>
 
-static void say(codeman_extension_host_level_t level, const char* text)
+#define INFO CODEMAN_EXTENSION_TYPES_LEVEL_INFO
+#define WARNING CODEMAN_EXTENSION_TYPES_LEVEL_WARNING
+
+static extension_string_t str(const char* text)
 {
     extension_string_t s;
     extension_string_set(&s, text);
+    return s;
+}
+
+static void say(codeman_extension_host_level_t level, const char* text)
+{
+    extension_string_t s = str(text);
     codeman_extension_host_log(level, &s);
 }
 
-static bool add(const char* id, const char* title, extension_string_t* err)
+/** "<prefix><text>" in the log, for a string that isn't null-terminated */
+static void sayWith(const char* prefix, const extension_string_t* text)
 {
-    extension_string_t i, t;
-    extension_string_set(&i, id);
-    extension_string_set(&t, title);
-    codeman_extension_host_result_void_string_t result;
-    if (codeman_extension_host_register_command(&i, &t, &result.val.err)) {
-        return true;
+    size_t n = strlen(prefix);
+    char* line = malloc(n + text->len + 1);
+    memcpy(line, prefix, n);
+    memcpy(line + n, text->ptr, text->len);
+    line[n + text->len] = 0;
+    say(INFO, line);
+    free(line);
+}
+
+static void add(const char* id, const char* title)
+{
+    extension_string_t i = str(id), t = str(title), err;
+    if (!codeman_extension_host_register_command(&i, &t, &err)) {
+        // An expected refusal, said in the log
+        say(WARNING, "refused");
+        extension_string_free(&err);
     }
-    // An expected refusal, said in the log
-    say(CODEMAN_EXTENSION_HOST_LEVEL_WARNING, "refused");
-    extension_string_free(&result.val.err);
-    (void)err;
-    return false;
 }
 
 static bool is(const extension_string_t* s, const char* text)
@@ -35,30 +50,184 @@ static bool is(const extension_string_t* s, const char* text)
     return s->len == strlen(text) && memcmp(s->ptr, text, s->len) == 0;
 }
 
+/** "<root>/<relative>", or just <relative> without a project */
+static extension_string_t inRoot(const char* relative)
+{
+    extension_string_t root, out;
+    if (!codeman_extension_workspace_root(&root)) {
+        extension_string_dup(&out, relative);
+        return out;
+    }
+    size_t n = strlen(relative);
+    out.len = root.len + 1 + n;
+    out.ptr = malloc(out.len);
+    memcpy(out.ptr, root.ptr, root.len);
+    out.ptr[root.len] = '/';
+    memcpy(out.ptr + root.len + 1, relative, n);
+    extension_string_free(&root);
+    return out;
+}
+
 bool exports_extension_activate(extension_string_t* err)
 {
-    say(CODEMAN_EXTENSION_HOST_LEVEL_INFO, "activating");
+    say(INFO, "activating");
     printf("from stdout\npartial");
     fflush(stdout);
-    add("hello.greet", "Say Hello", err);
-    add("other.thing", "Not Mine", err); // refused: not under "hello."
-    add("hello.taken", "Hijacked", err); // the host allows it; the self-test's app has its own, and refuses
+    add("hello.greet", "Say Hello");
+    add("other.thing", "Not Mine"); // refused: not under "hello."
+    add("hello.taken", "Hijacked"); // the host allows it; the self-test's app has its own, and refuses
+    codeman_extension_workspace_subscribe(CODEMAN_EXTENSION_TYPES_EVENT_KINDS_SAVED |
+                                          CODEMAN_EXTENSION_TYPES_EVENT_KINDS_CHANGED |
+                                          CODEMAN_EXTENSION_TYPES_EVENT_KINDS_PROJECT);
+    (void)err;
     return true;
+}
+
+void exports_extension_on_event(extension_event_t* event)
+{
+    switch (event->tag) {
+    case CODEMAN_EXTENSION_TYPES_EVENT_SAVED: sayWith("event saved ", &event->val.saved); break;
+    case CODEMAN_EXTENSION_TYPES_EVENT_CHANGED: sayWith("event changed ", &event->val.changed); break;
+    case CODEMAN_EXTENSION_TYPES_EVENT_PROJECT_OPENED: sayWith("event project ", &event->val.project_opened); break;
+    case CODEMAN_EXTENSION_TYPES_EVENT_PROJECT_CLOSED: say(INFO, "event project closed"); break;
+    default: say(INFO, "event other"); break;
+    }
+    extension_event_free(event);
+}
+
+/** Writes hello.txt in the project, reads it back, lists the project, and tries a file outside it */
+static void files(void)
+{
+    extension_string_t path = inRoot("out/hello.txt"), text = str("written by hello\n"), err, got;
+    if (codeman_extension_workspace_write_file(&path, &text, &err))
+        say(INFO, "wrote");
+    else {
+        sayWith("write failed: ", &err);
+        extension_string_free(&err);
+    }
+    if (codeman_extension_workspace_read_file(&path, &got, &err)) {
+        sayWith("read ", &got);
+        extension_string_free(&got);
+    } else {
+        sayWith("read failed: ", &err);
+        extension_string_free(&err);
+    }
+    extension_string_free(&path);
+
+    extension_string_t dir = inRoot("out");
+    codeman_extension_workspace_list_dir_entry_t entries;
+    if (codeman_extension_workspace_list_dir(&dir, &entries, &err)) {
+        for (size_t i = 0; i < entries.len; ++i)
+            sayWith(entries.ptr[i].is_dir ? "dir " : "file ", &entries.ptr[i].name);
+        codeman_extension_workspace_list_dir_entry_free(&entries);
+    } else {
+        sayWith("list failed: ", &err);
+        extension_string_free(&err);
+    }
+    extension_string_free(&dir);
+
+    extension_string_t outside = inRoot("../outside.txt");
+    if (codeman_extension_workspace_write_file(&outside, &text, &err))
+        say(INFO, "wrote outside");
+    else {
+        sayWith("outside refused: ", &err);
+        extension_string_free(&err);
+    }
+    extension_string_free(&outside);
+}
+
+/** Puts "<<" before and ">>" after the focused editor's selection, as one edit */
+static void wrap(void)
+{
+    codeman_extension_workspace_selection_t sel;
+    if (!codeman_extension_workspace_current_selection(&sel)) {
+        say(INFO, "no selection");
+        return;
+    }
+    codeman_extension_types_position_t from = sel.anchor, to = sel.caret;
+    if (to.line < from.line || (to.line == from.line && to.column < from.column)) {
+        from = sel.caret;
+        to = sel.anchor;
+    }
+    codeman_extension_workspace_text_edit_t edits[2] = {
+        {{from, from}, str("<<")},
+        {{to, to}, str(">>")},
+    };
+    codeman_extension_workspace_list_text_edit_t list = {edits, 2};
+    extension_string_t err;
+    if (codeman_extension_workspace_apply_edits(&sel.path, &list, &err))
+        sayWith("wrapped ", &sel.path);
+    else {
+        sayWith("edit failed: ", &err);
+        extension_string_free(&err);
+    }
+    codeman_extension_workspace_selection_free(&sel);
 }
 
 bool exports_extension_run_command(extension_string_t* id, extension_string_t* err)
 {
     if (is(id, "hello.greet")) {
-        extension_string_t m;
-        extension_string_set(&m, "Hello from WebAssembly");
-        codeman_extension_host_show_message(CODEMAN_EXTENSION_HOST_LEVEL_INFO, &m);
+        extension_string_t m = str("Hello from WebAssembly");
+        codeman_extension_host_show_message(INFO, &m);
         return true;
     }
-    if (is(id, "hello.run")) {
-        extension_string_t c;
-        extension_string_set(&c, "test.command");
-        say(CODEMAN_EXTENSION_HOST_LEVEL_INFO,
-            codeman_extension_host_execute_command(&c) ? "ran test.command" : "test.command didn't run");
+    if (is(id, "hello.run") || is(id, "hello.push")) {
+        // test.command is harmless; vcs.push isn't something an extension may run
+        extension_string_t c = str(is(id, "hello.run") ? "test.command" : "vcs.push");
+        sayWith(codeman_extension_host_execute_command(&c) ? "ran " : "didn't run ", &c);
+        return true;
+    }
+    if (is(id, "hello.files")) {
+        files();
+        return true;
+    }
+    if (is(id, "hello.wrap")) {
+        wrap();
+        return true;
+    }
+    if (is(id, "hello.docs")) {
+        extension_list_string_t docs;
+        codeman_extension_workspace_documents(&docs);
+        for (size_t i = 0; i < docs.len; ++i)
+            sayWith("doc ", &docs.ptr[i]);
+        extension_list_string_free(&docs);
+        return true;
+    }
+    if (is(id, "hello.open")) {
+        extension_string_t path = inRoot("out/hello.txt"), err2;
+        uint32_t line = 0;
+        if (!codeman_extension_workspace_open(&path, &line, &err2)) {
+            sayWith("open failed: ", &err2);
+            extension_string_free(&err2);
+        } else
+            say(INFO, "opened");
+        extension_string_free(&path);
+        return true;
+    }
+    if (is(id, "hello.status")) {
+        extension_string_t sid = str("hello"), label = str("Hello!"), tip = str("From the hello extension"),
+                           cmd = str("hello.greet");
+        codeman_extension_window_set_status(&sid, &label, &tip, &cmd);
+        return true;
+    }
+    if (is(id, "hello.pick")) {
+        extension_string_t title = str("Pick a fruit");
+        extension_string_t fruit[3] = {str("Apple"), str("Banana"), str("Cherry")};
+        extension_list_string_t items = {fruit, 3};
+        uint32_t chosen;
+        if (codeman_extension_window_quick_pick(&title, &items, &chosen))
+            sayWith("picked ", &fruit[chosen]);
+        else
+            say(INFO, "picked nothing");
+        return true;
+    }
+    if (is(id, "hello.ask")) {
+        extension_string_t title = str("Name"), placeholder = str("Your name"), value = str("World"), typed;
+        if (codeman_extension_window_input(&title, &placeholder, &value, &typed)) {
+            sayWith("typed ", &typed);
+            extension_string_free(&typed);
+        } else
+            say(INFO, "typed nothing");
         return true;
     }
     if (is(id, "hello.fail")) {
@@ -67,7 +236,15 @@ bool exports_extension_run_command(extension_string_t* id, extension_string_t* e
     }
     if (is(id, "hello.spam")) {
         for (int i = 0; i < 5000; ++i)
-            say(CODEMAN_EXTENSION_HOST_LEVEL_INFO, "spam");
+            say(INFO, "spam");
+        return true;
+    }
+    if (is(id, "hello.longline")) {
+        // 100 KB without a line end
+        for (int i = 0; i < 1000; ++i)
+            fputs("0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789",
+                  stdout);
+        fflush(stdout);
         return true;
     }
     if (is(id, "hello.alloc")) {
@@ -75,7 +252,7 @@ bool exports_extension_run_command(extension_string_t* id, extension_string_t* e
         volatile char* p = malloc(256u << 20);
         if (p)
             p[(256u << 20) - 1] = 1;
-        say(CODEMAN_EXTENSION_HOST_LEVEL_INFO, p ? "allocated 256 MB" : "allocation failed");
+        say(INFO, p ? "allocated 256 MB" : "allocation failed");
         free((void*)p);
         return true;
     }
