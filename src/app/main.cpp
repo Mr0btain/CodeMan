@@ -920,6 +920,9 @@ public:
                       logged("[hello] refused: extensions can't write in .git") &&
                       logged("[hello] refused: extensions can't write to a short name like GIT~1") &&
                       logged("[hello] refused: extensions can't write settings.gradle: changing it runs the build") &&
+                      logged("[hello] refused: extensions can't write to a name with an invisible character: .g\u200Bit") &&
+                      logged("[hello] refused: extensions can't write CMakeCache.txt: changing it runs the build") &&
+                      !fs::exists(project_ / "b") &&
                       !fs::exists(project_ / "sub") && !fs::exists(project_ / "app") && !fs::exists(project_ / "x") &&
                       !fs::exists(project_ / "pom.xml") && !fs::exists(project_ / "cmake/x.cmake"));
             // An editing command works on the focused editor: only on a file the extension could write itself

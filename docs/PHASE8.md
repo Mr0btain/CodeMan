@@ -104,9 +104,14 @@ bytes of UTF-8, as the editor keeps its text.
   edit) anything in a `.git`, `.codeman`, `buildSrc`, `.mvn` or `.settings` folder at any depth, nor
   `CMakeLists.txt`, `*.cmake`, CMake's presets, Makefiles and `*.mk`, `*.gradle`, `*.gradle.kts`,
   `gradle.properties`, `gradle-wrapper.properties`, `*.versions.toml`, the Gradle and Maven wrappers, `pom.xml`,
-  `.factorypath`, `.classpath`, `.project`, jars and class files, nor any other file CMake watches. Names are
+  `.factorypath`, `.classpath`, `.project`, jars and class files, nor any other file CMake watches (by identity, so
+  another case or a link to it is the same file). Nor anything in a build folder (a profile's, or any folder with a
+  `CMakeCache.txt`, and `CMakeFiles`, `CMakeCache.txt`, `*.ninja` and `*.make` anywhere): the cache and build files
+  there run when the project next configures or builds. Names are
   compared as Windows and macOS would: in any case, without trailing dots and spaces, with any non-ASCII letter
-  taken for any letter (case folding turns `ı` into `I`), and short names like `GIT~1` refused. Changing a source
+  taken for any letter (case folding turns `ı` into `I`), and short names like `GIT~1` refused, as is a name with a
+  character a file system may ignore (HFS+ drops zero-width ones, so `.g`+U+200B+`it` is `.git` there) or that
+  isn't UTF-8. Changing a source
   file is still allowed: it runs only when the user builds, which is what an extension that edits code is for. Part
   3 lets the user grant more.
 - **Events**: `opened`, `saved`, `changed`, `closed` (by path), and `project-opened` (the folder) and

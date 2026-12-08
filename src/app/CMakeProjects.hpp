@@ -104,7 +104,7 @@ public:
     State state() const { return state_; }
     bool busy() const { return state_ == State::Configuring; }
     /** Whether a change to [file] reloads the project by itself (configures CMake, or runs make) */
-    bool watches(const std::filesystem::path& file) const { return times_.count(file.lexically_normal()) > 0; }
+    bool watches(const std::filesystem::path& file) const;
     /** The last good model; it stays while a reconfigure runs or after one fails */
     const CMakeModel& model() const { return model_; }
     /** The last run's output */

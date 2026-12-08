@@ -580,6 +580,18 @@ void CMakeProjects::recordTimes()
     }
 }
 
+bool CMakeProjects::watches(const fs::path& file) const
+{
+    if (times_.count(file.lexically_normal()))
+        return true;
+    // The same file by another name: another case where case doesn't count, or through a link
+    std::error_code ec;
+    for (const auto& [watched, time] : times_)
+        if (fs::equivalent(watched, file, ec) && !ec)
+            return true;
+    return false;
+}
+
 void CMakeProjects::foldersChanged(const std::set<fs::path>& folders)
 {
     // A compile_commands.json that came, went or moved (a build in build/, or bear)

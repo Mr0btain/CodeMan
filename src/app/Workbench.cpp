@@ -65,6 +65,37 @@ std::string foldName(const std::string& name)
     return out;
 }
 
+/** Whether [name] has a character a file system may ignore in a name (HFS+ drops zero-width ones, so ".g\u200Bit" is
+    .git there), or isn't UTF-8: such a name could be any other */
+bool hasIgnorable(const std::string& name)
+{
+    for (std::size_t i = 0; i < name.size();) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        int extra = c < 0x80 ? 0 : (c & 0xE0) == 0xC0 ? 1 : (c & 0xF0) == 0xE0 ? 2 : (c & 0xF8) == 0xF0 ? 3 : -1;
+        if (extra < 0 || i + std::size_t(extra) >= name.size() + (extra == 0 ? 1 : 0))
+            return true;
+        char32_t cp = extra == 0 ? c : c & (0x3F >> extra);
+        for (int k = 1; k <= extra; ++k) {
+            const unsigned char more = static_cast<unsigned char>(name[i + std::size_t(k)]);
+            if ((more & 0xC0) != 0x80)
+                return true;
+            cp = (cp << 6) | (more & 0x3F);
+        }
+        i += std::size_t(extra) + 1;
+        // Unicode's default-ignorable code points
+        const bool ignorable = cp == 0xAD || cp == 0x34F || cp == 0x61C || (cp >= 0x115F && cp <= 0x1160) ||
+                               (cp >= 0x17B4 && cp <= 0x17B5) || (cp >= 0x180B && cp <= 0x180F) ||
+                               (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) ||
+                               (cp >= 0x2060 && cp <= 0x206F) || cp == 0x3164 || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+                               cp == 0xFEFF || cp == 0xFFA0 || (cp >= 0xFFF0 && cp <= 0xFFF8) ||
+                               (cp >= 0x1BCA0 && cp <= 0x1BCA3) || (cp >= 0x1D173 && cp <= 0x1D17A) ||
+                               (cp >= 0xE0000 && cp <= 0xE0FFF);
+        if (ignorable)
+            return true;
+    }
+    return false;
+}
+
 /** Whether a folded name is [pattern] (lower case, a leading '*' for any start) */
 bool nameIs(const std::string& folded, std::string_view pattern)
 {
@@ -87,11 +118,12 @@ bool nameIs(const std::string& folded, std::string_view pattern)
     code without the user doing anything */
 std::string protectedForExtensions(const fs::path& relative)
 {
-    static constexpr std::string_view folders[] = {".git", ".codeman", "buildsrc", ".mvn", ".settings"};
+    static constexpr std::string_view folders[] = {".git", ".codeman", "buildsrc", ".mvn", ".settings", "cmakefiles"};
     static constexpr std::string_view files[] = {
         "cmakelists.txt", "*.cmake", "cmakepresets.json", "cmakeuserpresets.json", "makefile", "gnumakefile", "*.mk",
         "*.gradle", "*.gradle.kts", "gradle.properties", "gradle-wrapper.properties", "*.versions.toml", "gradlew",
-        "gradlew.bat", "mvnw", "mvnw.cmd", "pom.xml", ".factorypath", ".classpath", ".project", "*.jar", "*.class"};
+        "gradlew.bat", "mvnw", "mvnw.cmd", "pom.xml", ".factorypath", ".classpath", ".project", "*.jar", "*.class",
+        "cmakecache.txt", "*.ninja", "*.make"};
     for (const fs::path& part : relative) {
         const std::string name = part.string();
         // A Windows short name (GIT~1) could be any of them
@@ -102,6 +134,8 @@ std::string protectedForExtensions(const fs::path& relative)
         if (name.find(':') != std::string::npos)
             return "extensions can't write to a stream: " + name;
 #endif
+        if (hasIgnorable(name))
+            return "extensions can't write to a name with an invisible character: " + name;
         const std::string folded = foldName(name);
         for (std::string_view folder : folders)
             if (nameIs(folded, folder))
@@ -1183,6 +1217,18 @@ std::string Workbench::extensionPath(const std::string& path, fs::path& out, boo
             return error;
         if (cmake_ && cmake_->watches(file))
             return "extensions can't write " + relative.filename().string() + ": changing it runs the build";
+        // A build folder: its cache and build files run when the project next configures or builds. One CodeMan
+        // knows of, or any that has a CMakeCache.txt
+        if (cmake_)
+            for (const CMakeProfile& profile : cmake_->profiles()) {
+                const fs::path dir = fs::weakly_canonical(profile.buildDir, ec).lexically_normal();
+                const fs::path inside = file.lexically_relative(dir);
+                if (!ec && dir != root_ && !inside.empty() && *inside.begin() != "..")
+                    return "extensions can't write in the build folder " + dir.filename().string();
+            }
+        for (fs::path dir = file.parent_path(); dir != root_ && dir.has_relative_path(); dir = dir.parent_path())
+            if (fs::exists(dir / "CMakeCache.txt", ec))
+                return "extensions can't write in the build folder " + dir.filename().string();
     }
     out = file;
     return {};
