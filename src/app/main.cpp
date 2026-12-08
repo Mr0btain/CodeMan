@@ -853,7 +853,9 @@ public:
                           { "id": "hello.files", "title": "Hello Files", "menu": "tools", "key": "Ctrl+Alt+Shift+F9" },
                           { "id": "hello.wrap", "title": "Hello Wrap" }, { "id": "hello.push", "title": "Hello Push" },
                           { "id": "hello.status", "title": "Hello Status" }, { "id": "hello.pick", "title": "Hello Pick" },
-                          { "id": "hello.ask", "title": "Hello Ask" } ] })");
+                          { "id": "hello.ask", "title": "Hello Ask" },
+                          { "id": "hello.protected", "title": "Hello Protected" },
+                          { "id": "hello.edit", "title": "Hello Edit" } ] })");
             auto& host = bench_.extensionHost();
             auto& commands = bench_.commands();
             // One of the app's own, under the extension's prefix: the extension tries to add it too
@@ -897,6 +899,53 @@ public:
             check("A path out of the project is refused",
                   logged("[hello] outside refused: " + root + "/../outside.txt isn't in the project") &&
                       !fs::exists(project_.parent_path() / "outside.txt"));
+#ifndef _WIN32
+            // out/ as a link to a folder outside the project that isn't there: writing through it would create it
+            {
+                const fs::path outside = project_.parent_path() / "outside-dir";
+                fs::remove_all(project_ / "out");
+                fs::create_directory_symlink(outside, project_ / "out");
+                commands.run("hello.files");
+                check("A write through a link that leads nowhere is refused",
+                      logged("[hello] write failed: " + root + "/out/hello.txt goes through a link that leads nowhere") &&
+                          !fs::exists(outside));
+                fs::remove(project_ / "out");
+            }
+#endif
+            commands.run("hello.protected");
+            check("Files the build or git act on by themselves aren't written, in any case or depth",
+                  logged("[hello] refused: extensions can't write CMakeLists.txt: changing it runs the build") &&
+                      logged("[hello] refused: extensions can't write build.gradle.kts: changing it runs the build") &&
+                      logged("[hello] refused: extensions can't write in .GIT.") &&
+                      logged("[hello] refused: extensions can't write in .git") &&
+                      logged("[hello] refused: extensions can't write to a short name like GIT~1") &&
+                      logged("[hello] refused: extensions can't write settings.gradle: changing it runs the build") &&
+                      !fs::exists(project_ / "sub") && !fs::exists(project_ / "app") && !fs::exists(project_ / "x") &&
+                      !fs::exists(project_ / "pom.xml") && !fs::exists(project_ / "cmake/x.cmake"));
+            // An editing command works on the focused editor: only on a file the extension could write itself
+            auto editIn = [&](const fs::path& file) {
+                bench_.openAt(file, 0, 0);
+                frames(1);
+                const EditorTab* tab = bench_.editors().active();
+                const std::string was = tab ? tab->editor->buffer().text() : "";
+                const std::size_t lines = log.lineCount();
+                commands.run("hello.edit");
+                waitFor([&] { return log.lineCount() > lines; }, 5000);
+                const bool changed = tab && tab->editor->buffer().text() != was;
+                if (changed)
+                    commands.run("edit.undo");
+                return changed;
+            };
+            const fs::path outsideFile = project_.parent_path() / "outside-edit.txt";
+            writeFile(outsideFile, "one\ntwo\n");
+            const bool editsOutside = editIn(outsideFile);
+            const bool editsCMake = editIn(project_ / "CMakeLists.txt");
+            const bool editsReadme = editIn(project_ / "README.md");
+            check("An extension's editing command works only where it could write", !editsOutside && !editsCMake &&
+                                                                                        editsReadme);
+            bench_.openAt(outsideFile, 0, 0);
+            bench_.editors().closeActive();
+            fs::remove(outsideFile);
             commands.run("hello.push");
             check("An extension can't run a command like Push", logged("[hello] didn't run vcs.push") &&
                                                                      logged("[hello] may not run vcs.push"));

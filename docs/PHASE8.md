@@ -96,11 +96,19 @@ bytes of UTF-8, as the editor keeps its text.
     open. A position past a line's end, or past the last line, is an error.
   - `subscribe(kinds)`: which events reach `on-event`.
 - **Paths are checked by the app** against the project's folder, after following links, so a link in the project
-  that leads out of it is outside it. Nothing is read or written with no project open. Writing in `.git` or
-  `.codeman` is refused, even inside the project: git runs hooks and reads config from one, and CodeMan reads run
-  configurations and settings from the other, so a write there would let an extension run programs outside its
-  sandbox. The check ignores case, as macOS and Windows do (`.GIT` is `.git` there). A file over 32 MB isn't read:
-  it couldn't fit in the extension's memory anyway.
+  that leads out of it is outside it. A link that leads nowhere is refused, as there's no telling where writing
+  through it would go, and so is a write to a link. Nothing is read or written with no project open.
+- **What runs by itself isn't written.** In a trusted project a change to some files runs code with nobody asking:
+  CMake reconfigures when a CMakeLists.txt, an included `.cmake` file or a presets file changes, a Makefile project
+  runs make, the Java server re-imports Gradle and Maven builds, and git runs hooks. So extensions can't write (or
+  edit) anything in a `.git`, `.codeman`, `buildSrc`, `.mvn` or `.settings` folder at any depth, nor
+  `CMakeLists.txt`, `*.cmake`, CMake's presets, Makefiles and `*.mk`, `*.gradle`, `*.gradle.kts`,
+  `gradle.properties`, `gradle-wrapper.properties`, `*.versions.toml`, the Gradle and Maven wrappers, `pom.xml`,
+  `.factorypath`, `.classpath`, `.project`, jars and class files, nor any other file CMake watches. Names are
+  compared as Windows and macOS would: in any case, without trailing dots and spaces, with any non-ASCII letter
+  taken for any letter (case folding turns `ı` into `I`), and short names like `GIT~1` refused. Changing a source
+  file is still allowed: it runs only when the user builds, which is what an extension that edits code is for. Part
+  3 lets the user grant more.
 - **Events**: `opened`, `saved`, `changed`, `closed` (by path), and `project-opened` (the folder) and
   `project-closed`. An extension gets only the kinds it subscribed to, on its own thread, queued like its commands. A
   `changed` for a document that already has one waiting is dropped, so an extension that's busy (or slow) gets one
@@ -121,8 +129,11 @@ bytes of UTF-8, as the editor keeps its text.
   has Restart Extensions and the Extensions window, and is where extension commands are meant to go.
 - **What an extension may run.** `execute-command`, and status items, run the extension's own commands, and the
   `editor.`, `find.`, `navigate.`, `view.` and `edit.` commands, Save and Save All, Select in Project, and Reformat,
-  Auto-Indent, completion and parameter info. Not Paste (it would put the clipboard into a file the extension can
-  read), and not the view commands that change settings or open a terminal. Nothing that builds, runs, debugs,
+  Auto-Indent, completion and parameter info. An editing command (`edit.`, Reformat, Auto-Indent) acts on the
+  focused editor, which could be any file, and autosave writes it: it runs only when that file is one the extension
+  could write itself. Not Paste (it would put the clipboard into a file the extension can read), nor Copy or Cut
+  (its text on the clipboard, for the user to paste into a terminal), and not the view commands that change
+  settings or open a terminal. Nothing that builds, runs, debugs,
   changes git, downloads, trusts the project or changes settings. Part 3 lets the user grant more.
 - **Limits on what's sent.** Every host call that posts to the UI counts toward the 1,000 per call. Messages and log
   lines are cut at 8 KB, titles, status text and command ids at 200 bytes, a quick pick at 10,000 items, and a line
@@ -130,7 +141,7 @@ bytes of UTF-8, as the editor keeps its text.
 - **Values are checked.** Each host function reads records by field name and checks each value's kind; anything
   else traps the extension instead of being misread.
 
-## Self-test (266 of 266 pass)
+## Self-test (269 of 269 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
@@ -140,7 +151,8 @@ that Restart Extensions starts it again.
 
 For part 2 it declares commands in its manifest (there before it starts, with their keys), writes, reads and lists
 files in the project, is refused a path outside it and the Push command, wraps the editor's selection in one undoable
-edit, is told of a save, shows a status bar item (gone when it stops), and gets the user's choice from a quick pick,
+edit, is refused build files and `.git` at any depth and in any case, and a link that leads nowhere, runs an editing
+command only on a file it could write, is told of a save, shows a status bar item (gone when it stops), and gets the user's choice from a quick pick,
 and none when it's closed.
 
 ## Findings
@@ -167,8 +179,11 @@ and none when it's closed.
    Project, a build, Push, a terminal. Found by a security review of part 1, and fixed in part 2 (above) rather
    than waiting for permissions in part 3. The same review found that only log lines counted toward the per-call
    limit, and that a line of output with no end could grow without limit.
-8. **Writing anywhere in the project isn't harmless.** Files under `.git` and `.codeman` make git and CodeMan run
-   things, so writing there is refused.
+8. **Writing anywhere in the project isn't harmless.** A second review found what the first rule (no `.git` or
+   `.codeman` at the top) missed: a nested repository's `.git`, `.GIT.` on Windows, a link that leads nowhere
+   (`weakly_canonical` takes it for a new name, and writing follows it out of the project), and above all build
+   files, which CMake, make and the Java server act on by themselves. And an allowed editing command could change
+   whatever the focused editor had, then autosave would write it. All are closed, as above, with self-test checks.
 9. **One tool-window check failed once.** "Clicking a bar button opens its window" failed in one self-test run
    and passed in the runs before and after it, with nothing changed in between. It runs before any extension code
    does.

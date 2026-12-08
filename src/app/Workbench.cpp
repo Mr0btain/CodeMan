@@ -42,6 +42,78 @@ namespace fs = std::filesystem;
 
 namespace {
 
+/** A file's name as it's compared with the ones extensions may not write: trailing dots and spaces dropped and ASCII
+    lower-cased, as Windows does, and every other character a '?' that matches any letter, as case folding can turn
+    one into an ASCII letter (the dotless i, the Kelvin sign) */
+std::string foldName(const std::string& name)
+{
+    std::string out;
+    for (std::size_t i = 0; i < name.size();) {
+        const unsigned char c = static_cast<unsigned char>(name[i]);
+        if (c < 0x80) {
+            out += char(std::tolower(c));
+            ++i;
+        } else {
+            out += '\x01';
+            ++i;
+            while (i < name.size() && (static_cast<unsigned char>(name[i]) & 0xC0) == 0x80)
+                ++i;
+        }
+    }
+    while (!out.empty() && (out.back() == '.' || out.back() == ' '))
+        out.pop_back();
+    return out;
+}
+
+/** Whether a folded name is [pattern] (lower case, a leading '*' for any start) */
+bool nameIs(const std::string& folded, std::string_view pattern)
+{
+    const bool suffix = !pattern.empty() && pattern.front() == '*';
+    if (suffix)
+        pattern.remove_prefix(1);
+    if (folded.size() < pattern.size() || (!suffix && folded.size() != pattern.size()))
+        return false;
+    const std::size_t from = folded.size() - pattern.size();
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        const char c = folded[from + i];
+        if (c != pattern[i] && !(c == '\x01' && std::isalpha(static_cast<unsigned char>(pattern[i]))))
+            return false;
+    }
+    return true;
+}
+
+/** Why an extension may not write [relative] (to the project), or empty. Folders and files that git, CMake, make,
+    Gradle, Maven or the Java and Kotlin servers act on by themselves once the project is trusted: a change there runs
+    code without the user doing anything */
+std::string protectedForExtensions(const fs::path& relative)
+{
+    static constexpr std::string_view folders[] = {".git", ".codeman", "buildsrc", ".mvn", ".settings"};
+    static constexpr std::string_view files[] = {
+        "cmakelists.txt", "*.cmake", "cmakepresets.json", "cmakeuserpresets.json", "makefile", "gnumakefile", "*.mk",
+        "*.gradle", "*.gradle.kts", "gradle.properties", "gradle-wrapper.properties", "*.versions.toml", "gradlew",
+        "gradlew.bat", "mvnw", "mvnw.cmd", "pom.xml", ".factorypath", ".classpath", ".project", "*.jar", "*.class"};
+    for (const fs::path& part : relative) {
+        const std::string name = part.string();
+        // A Windows short name (GIT~1) could be any of them
+        for (std::size_t at = name.find('~'); at != std::string::npos; at = name.find('~', at + 1))
+            if (at + 1 < name.size() && std::isdigit(static_cast<unsigned char>(name[at + 1])))
+                return "extensions can't write to a short name like " + name;
+#ifdef _WIN32
+        if (name.find(':') != std::string::npos)
+            return "extensions can't write to a stream: " + name;
+#endif
+        const std::string folded = foldName(name);
+        for (std::string_view folder : folders)
+            if (nameIs(folded, folder))
+                return "extensions can't write in " + name;
+    }
+    const std::string folded = foldName(relative.filename().string());
+    for (std::string_view file : files)
+        if (nameIs(folded, file))
+            return "extensions can't write " + relative.filename().string() + ": changing it runs the build";
+    return {};
+}
+
 /** Commands in each menu, in order; "-" starts a new group (shown as a gap for now) */
 /** What separates the entries of a classpath: ':', or ';' on Windows */
 char pathListSeparator()
@@ -724,6 +796,12 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         }
         std::error_code ec;
         fs::create_directories(file.parent_path(), ec);
+        // Checked again now the folders are there, and never through a link at the end
+        fs::path checked;
+        if (std::string error = extensionPath(file.parent_path().generic_string(), checked, true); !error.empty())
+            return error;
+        if (fs::is_symlink(fs::symlink_status(file, ec)))
+            return "extensions can't write through a link: " + file.generic_string();
         std::ofstream out(file, std::ios::binary | std::ios::trunc);
         out << text;
         out.close();
@@ -1051,12 +1129,22 @@ bool Workbench::extensionMayRun(const std::string& ext, const std::string& id) c
 {
     if (const auto owner = extensionCommands_.find(id); owner != extensionCommands_.end())
         return owner->second == ext;
+    // A command that edits works on the focused editor, which may be any file (and autosave writes it): only one the
+    // extension could write itself
+    if (id.rfind("edit.", 0) == 0 || id == "code.reformat" || id == "code.autoIndent") {
+        const EditorTab* tab = editors_->active();
+        fs::path file;
+        if (tab && !extensionPath(tab->path.generic_string(), file, true).empty())
+            return false;
+    }
     // Commands that show, find, move or edit in the open editors: nothing that runs a program, changes git or settings,
     // trusts the project, or reads the clipboard into a file the extension could then read
     static const char* const prefixes[] = {"editor.", "find.", "navigate.", "view.", "edit."};
     static const char* const allowed[] = {"file.save", "file.saveAll", "project.reveal", "code.reformat",
                                           "code.autoIndent", "code.completion", "code.parameterInfo"};
-    static const char* const denied[] = {"edit.paste", "view.toggleDark", "view.compact", "view.mainMenuBar",
+    // Paste would put the clipboard in a file the extension reads; copy and cut, its text on the clipboard for the user
+    // to paste into a terminal
+    static const char* const denied[] = {"edit.paste", "edit.copy", "edit.cut", "view.toggleDark", "view.compact", "view.mainMenuBar",
                                          "view.toggleTerminal", "view.restoreToolButtons"};
     if (std::find(std::begin(denied), std::end(denied), id) != std::end(denied))
         return false;
@@ -1073,19 +1161,29 @@ std::string Workbench::extensionPath(const std::string& path, fs::path& out, boo
     const fs::path given(path);
     if (path.empty() || !given.is_absolute())
         return "not an absolute path: " + path;
-    // Links are followed: one in the project that leads out of it is outside it
+    // Links are followed: one in the project that leads out of it is outside it. A link that leads nowhere can't be
+    // followed to see where it would write (weakly_canonical would take it for a new name), so it's refused
     std::error_code ec;
+    fs::path prefix;
+    for (const fs::path& part : given.lexically_normal()) {
+        prefix /= part;
+        const fs::file_status status = fs::symlink_status(prefix, ec);
+        if (!ec && fs::is_symlink(status) && !fs::exists(prefix, ec))
+            return path + " goes through a link that leads nowhere";
+    }
     const fs::path file = fs::weakly_canonical(given, ec).lexically_normal();
     if (ec)
         return "can't reach " + path;
     const fs::path relative = file.lexically_relative(root_);
     if (relative.empty() || *relative.begin() == "..")
         return path + " isn't in the project";
-    // In any case: on macOS and Windows .GIT is .git
-    std::string top = relative.begin()->string();
-    std::transform(top.begin(), top.end(), top.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-    if (write && (top == ".git" || top == ".codeman"))
-        return "extensions can't write in " + relative.begin()->string();
+    // Nothing written that git or the build acts on by itself, anywhere in it (a nested repository's too)
+    if (write) {
+        if (std::string error = protectedForExtensions(relative); !error.empty())
+            return error;
+        if (cmake_ && cmake_->watches(file))
+            return "extensions can't write " + relative.filename().string() + ": changing it runs the build";
+    }
     out = file;
     return {};
 }

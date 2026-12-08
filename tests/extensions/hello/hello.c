@@ -181,6 +181,29 @@ bool exports_extension_run_command(extension_string_t* id, extension_string_t* e
         files();
         return true;
     }
+    if (is(id, "hello.protected")) {
+        // Files the build or git act on by themselves: each write is refused, and says why
+        static const char* const paths[] = {"sub/CMakeLists.txt", "cmake/x.cmake", "app/build.gradle.kts", "pom.xml",
+                                            ".GIT./config", "sub/.git/hooks/pre-commit", "GIT~1/config",
+                                            "x/settings.gradle"};
+        for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+            extension_string_t path = inRoot(paths[i]), text = str("x\n"), err;
+            if (codeman_extension_workspace_write_file(&path, &text, &err)) {
+                sayWith("wrote ", &path);
+            } else {
+                sayWith("refused: ", &err);
+                extension_string_free(&err);
+            }
+            extension_string_free(&path);
+        }
+        return true;
+    }
+    if (is(id, "hello.edit")) {
+        // An editing command, on whatever the focused editor has
+        extension_string_t c = str("edit.moveLineDown");
+        sayWith(codeman_extension_host_execute_command(&c) ? "ran " : "didn't run ", &c);
+        return true;
+    }
     if (is(id, "hello.wrap")) {
         wrap();
         return true;
