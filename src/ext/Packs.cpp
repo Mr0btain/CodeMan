@@ -185,6 +185,11 @@ void PackRegistry::addBuiltin()
 
 void PackRegistry::addFolder(const fs::path& dir)
 {
+    addFolder(dir, {});
+}
+
+void PackRegistry::addFolder(const fs::path& dir, const std::function<bool(const std::string& id)>& skip)
+{
     std::error_code ec;
     if (!fs::is_directory(dir, ec))
         return;
@@ -194,14 +199,24 @@ void PackRegistry::addFolder(const fs::path& dir)
         return;
     folders_.push_back(key);
     std::vector<fs::path> folders;
-    for (const fs::directory_entry& entry : fs::directory_iterator(dir, ec))
-        if (entry.is_directory(ec) && fs::exists(entry.path() / "codeman-extension.json", ec))
+    for (const fs::directory_entry& entry : fs::directory_iterator(dir, ec)) {
+        // Not hidden ones: the installer's half-done and on-their-way-out packs
+        const std::string name = entry.path().filename().string();
+        if (!name.empty() && name[0] != '.' && entry.is_directory(ec) &&
+            fs::exists(entry.path() / "codeman-extension.json", ec))
             folders.push_back(entry.path());
+    }
     std::sort(folders.begin(), folders.end());
     for (const fs::path& folder : folders) {
         const auto manifest = readFile(folder / "codeman-extension.json");
         if (!manifest)
             continue;
+        if (skip) {
+            const Json parsed = parseJsonc(*manifest);
+            if (parsed.is_object() && parsed.contains("id") && parsed["id"].is_string() &&
+                skip(parsed["id"].get<std::string>()))
+                continue;
+        }
         addPack(*manifest, [folder](const std::string& path) { return readFile(folder / fs::path(path)); },
                 folder.string(), folder);
     }
@@ -213,11 +228,11 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     std::string problem;
     const Json manifest = parseJsonc(manifestText, &problem);
     if (!problem.empty()) {
-        errors_.push_back(source + ": codeman-extension.json isn't valid JSON (" + problem + ")");
+        error(source, source + ": codeman-extension.json isn't valid JSON (" + problem + ")");
         return false;
     }
     if (!manifest.is_object() || !manifest.contains("id") || !manifest["id"].is_string()) {
-        errors_.push_back(source + ": codeman-extension.json needs an \"id\"");
+        error(source, source + ": codeman-extension.json needs an \"id\"");
         return false;
     }
     PackInfo info;
@@ -227,7 +242,7 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     info.description = manifest.value("description", std::string());
     info.source = source;
     info.folder = folder;
-    auto fail = [&](const std::string& what) { errors_.push_back(info.id + " (" + source + "): " + what); };
+    auto fail = [&](const std::string& what) { error(source, info.id + " (" + source + "): " + what); };
     if (manifest.contains("main")) {
         // A path in the pack's own folder, to a .wasm
         const Json& main = manifest["main"];
@@ -397,6 +412,8 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         fail(std::string("a language's manifest entry: ") + e.what());
     }
     const Json servers = manifest.value("languageServers", Json::array());
+    if (servers.is_array() && !servers.empty())
+        info.needsRestart = true;
     for (const Json& entry : servers.is_array() ? servers : Json::array()) try {
         if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
             fail("a language server needs an \"id\"");
@@ -463,6 +480,8 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         fail(std::string("a language server's manifest entry: ") + e.what());
     }
     const Json adapters = manifest.value("debugAdapters", Json::array());
+    if (adapters.is_array() && !adapters.empty())
+        info.needsRestart = true;
     for (const Json& entry : adapters.is_array() ? adapters : Json::array()) try {
         if (!entry.is_object() || !entry.contains("id") || !entry["id"].is_string()) {
             fail("a debug adapter needs an \"id\"");
@@ -483,7 +502,81 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
     } catch (const Json::exception& e) {
         fail(std::string("a debug adapter's manifest entry: ") + e.what());
     }
+    info.needsRestart = info.needsRestart || !info.languages.empty() ||
+                        (manifest.value("languages", Json::array()).is_array() && !manifest.value("languages", Json::array()).empty());
     packs_.push_back(std::move(info));
+    return true;
+}
+
+void PackRegistry::error(const std::string& source, const std::string& text)
+{
+    errors_.push_back(text);
+    errorSources_.push_back(source);
+}
+
+std::vector<std::string> PackRegistry::problems(const std::string& source) const
+{
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < errors_.size(); ++i)
+        if (errorSources_[i] == source)
+            out.push_back(errors_[i]);
+    return out;
+}
+
+std::vector<std::string> PackRegistry::failedSources() const
+{
+    std::vector<std::string> out;
+    for (const std::string& source : errorSources_)
+        if (std::none_of(packs_.begin(), packs_.end(), [&](const PackInfo& p) { return p.source == source; }) &&
+            std::find(out.begin(), out.end(), source) == out.end())
+            out.push_back(source);
+    return out;
+}
+
+bool PackRegistry::addPackFolder(const fs::path& folder)
+{
+    const auto manifest = readFile(folder / "codeman-extension.json");
+    if (!manifest) {
+        error(folder.string(), folder.string() + ": there's no codeman-extension.json");
+        return false;
+    }
+    // Its old problems go: these are the new ones
+    for (std::size_t i = errors_.size(); i-- > 0;)
+        if (errorSources_[i] == folder.string()) {
+            errors_.erase(errors_.begin() + std::ptrdiff_t(i));
+            errorSources_.erase(errorSources_.begin() + std::ptrdiff_t(i));
+        }
+    std::string problem;
+    const Json parsed = parseJsonc(*manifest, &problem);
+    if (problem.empty() && parsed.is_object() && parsed.contains("id") && parsed["id"].is_string()) {
+        const std::string id = parsed["id"].get<std::string>();
+        const auto old = std::find_if(packs_.begin(), packs_.end(), [&](const PackInfo& p) { return p.id == id; });
+        const bool declares = !parsed.value("languages", Json::array()).empty() ||
+                              !parsed.value("languageServers", Json::array()).empty() ||
+                              !parsed.value("debugAdapters", Json::array()).empty();
+        if (declares || (old != packs_.end() && old->needsRestart)) {
+            error(folder.string(), id + " (" + folder.string() + "): it has languages, servers or adapters, which take a restart");
+            return false;
+        }
+        if (old != packs_.end())
+            packs_.erase(old);
+    }
+    return addPack(*manifest, [folder](const std::string& path) { return readFile(folder / fs::path(path)); },
+                   folder.string(), folder);
+}
+
+bool PackRegistry::removeCodePack(const std::string& id)
+{
+    const auto it = std::find_if(packs_.begin(), packs_.end(), [&](const PackInfo& p) { return p.id == id; });
+    if (it == packs_.end() || it->needsRestart)
+        return false;
+    // Its problems go with it
+    for (std::size_t i = errors_.size(); i-- > 0;)
+        if (errorSources_[i] == it->source) {
+            errors_.erase(errors_.begin() + std::ptrdiff_t(i));
+            errorSources_.erase(errorSources_.begin() + std::ptrdiff_t(i));
+        }
+    packs_.erase(it);
     return true;
 }
 

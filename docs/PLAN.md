@@ -453,7 +453,9 @@ commands and a few harmless ones. Part 3, permissions, is done: `files`, `proces
 manifest and granted by the user once (kept in their own settings, never a project's, and changed with Extension
 Permissions); running programs, HTTP requests, and language servers and debug adapters that extensions start. Part 4, tool windows, is done: declared in the manifest, filled with markup of CodeMan's own
 elements (each a kit component; not RML, which would let an extension draw over the app) and JSON data, with events
-back to the extension.
+back to the extension. Part 5, the extension manager, is done: the Extensions window lists the packs with what's wrong
+with them, and installs from a folder, a `.cmx` archive or a git URL, asking first; turns them on and off, updates and
+removes them, live for code extensions and after a restart for languages.
 
 - wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
 - The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.

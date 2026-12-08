@@ -906,3 +906,15 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-panel-tone-success { color: var(--tm-success); }
 .cm-panel-tone-accent { color: var(--tm-accent); }
 .cm-panel-separator { height: 1dp; background-color: var(--tm-outline); flex-shrink: 0; }
+
+/* The extension manager: the Extensions window's Installed view */
+.cm-ext-manager { display: flex; flex-direction: column; gap: var(--tm-space-xs); padding: var(--tm-space-sm); height: 100%; box-sizing: border-box; overflow-y: auto; }
+.cm-ext-bar { display: flex; flex-direction: row; align-items: center; gap: var(--tm-space-sm); flex-shrink: 0; }
+.cm-ext-installing { flex: 1; }
+.cm-ext-section { margin-top: var(--tm-space-sm); flex-shrink: 0; }
+.cm-ext-list { display: flex; flex-direction: column; flex-shrink: 0; }
+.cm-ext-entry { display: flex; flex-direction: column; }
+.cm-ext-entry tm-list-row { gap: var(--tm-space-sm); }
+.cm-ext-details { display: flex; flex-direction: column; padding-left: var(--tm-space-xl); padding-bottom: var(--tm-space-xs); }
+.cm-ext-empty { padding: var(--tm-space-sm) 0; }
+.cm-ext-confirm { display: flex; flex-direction: column; gap: var(--tm-space-xs); }

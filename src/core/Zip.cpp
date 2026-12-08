@@ -31,6 +31,12 @@ bool safeZipName(const std::string& name)
 bool extractZip(const fs::path& zipPath, const fs::path& dest, std::string& error,
                 const std::function<bool()>& cancelled)
 {
+    return extractZip(zipPath, dest, error, cancelled, {});
+}
+
+bool extractZip(const fs::path& zipPath, const fs::path& dest, std::string& error,
+                const std::function<bool()>& cancelled, const ZipLimits& limits)
+{
     mz_zip_archive zip{};
     if (!mz_zip_reader_init_file(&zip, zipPath.string().c_str(), 0)) {
         error = "it isn't a zip archive";
@@ -42,7 +48,12 @@ bool extractZip(const fs::path& zipPath, const fs::path& dest, std::string& erro
     } closer{&zip};
 
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    if (limits.entries && count > limits.entries) {
+        error = "it holds more than " + std::to_string(limits.entries) + " files";
+        return false;
+    }
     std::vector<mz_zip_archive_file_stat> stats(count);
+    std::uintmax_t declared = 0;
     // Every name first: a bad one means nothing gets written
     for (mz_uint i = 0; i < count; ++i) {
         if (!mz_zip_reader_file_stat(&zip, i, &stats[i])) {
@@ -59,7 +70,19 @@ bool extractZip(const fs::path& zipPath, const fs::path& dest, std::string& erro
             error = std::string("it holds a symbolic link: ") + stats[i].m_filename;
             return false;
         }
+        declared += stats[i].m_uncomp_size;
+        if (limits.bytes && declared > limits.bytes) {
+            error = "it unpacks to more than " + std::to_string(limits.bytes / (1024 * 1024)) + " MB";
+            return false;
+        }
     }
+    // What's really written, in case an entry's header lies about its size
+    struct Sink {
+        std::ofstream* stream;
+        std::uintmax_t* written;
+        std::uintmax_t limit;
+    };
+    std::uintmax_t written = 0;
     std::error_code ec;
     fs::create_directories(dest, ec);
     if (ec) {
@@ -84,11 +107,19 @@ bool extractZip(const fs::path& zipPath, const fs::path& dest, std::string& erro
             return false;
         }
         auto write = [](void* opaque, mz_uint64, const void* data, size_t size) -> size_t {
-            auto* stream = static_cast<std::ofstream*>(opaque);
-            stream->write(static_cast<const char*>(data), std::streamsize(size));
-            return *stream ? size : 0;
+            auto* sink = static_cast<Sink*>(opaque);
+            *sink->written += size;
+            if (sink->limit && *sink->written > sink->limit)
+                return 0;
+            sink->stream->write(static_cast<const char*>(data), std::streamsize(size));
+            return *sink->stream ? size : 0;
         };
-        if (!mz_zip_reader_extract_to_callback(&zip, i, write, &out, 0) || !out.flush()) {
+        Sink sink{&out, &written, limits.bytes};
+        if (!mz_zip_reader_extract_to_callback(&zip, i, write, &sink, 0) || !out.flush()) {
+            if (limits.bytes && written > limits.bytes) {
+                error = "it unpacks to more than " + std::to_string(limits.bytes / (1024 * 1024)) + " MB";
+                return false;
+            }
             error = std::string("couldn't extract ") + stat.m_filename + " (" +
                     mz_zip_get_error_string(mz_zip_get_last_error(&zip)) + ")";
             return false;

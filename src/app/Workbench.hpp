@@ -40,6 +40,7 @@
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
 #include "ExtensionPanel.hpp"
+#include "ext/Installer.hpp"
 #include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
 #include "project/FileTree.hpp"
@@ -70,6 +71,9 @@ class Element;
 
 namespace cm {
 
+/** What extension permission [name] lets an extension do, for the user deciding */
+std::string permissionMeaning(const std::string& name);
+
 class Workbench {
 public:
     /** [dataDir] holds settings.json, the recent projects and each project's session */
@@ -92,6 +96,12 @@ public:
     EditorArea& editors() { return *editors_; }
     ProjectView& project() { return *project_; }
     QuickOpen& quickOpen() { return quick_; }
+    /** Where the user's packs are installed */
+    const std::filesystem::path& extensionsFolder() const { return extensionsDir_; }
+    /** Installs from [origin] as the Install menu would: copied in on a thread, then the user is asked */
+    void installExtensionFrom(const InstallOrigin& origin) { installExtension(origin); }
+    bool installingExtension() const { return installJob_ != nullptr; }
+    void showExtensionsView(const std::string& view) { setExtensionsView(view); }
     /** A code extension's tool window's content, or null */
     ExtensionPanel* extensionPanel(const std::string& id)
     {
@@ -378,6 +388,44 @@ private:
     void extensionPanelsMessage(const std::string& ext, const std::string& title, const std::string& text);
     /** Tool windows were shown or hidden: their extensions hear of it */
     void extensionWindowsChanged();
+
+    // Part 5: the extension manager (ExtensionManager.cpp)
+    /** The user's packs: <data>/extensions */
+    std::filesystem::path extensionsDir_;
+    /** What waits for CodeMan to restart: pack id to what happened ("installed", "removed", "turned off"...) */
+    std::map<std::string, std::string> restartNeeded_;
+    /** Why each extension last stopped, when it wasn't asked to; until it starts again */
+    std::map<std::string, std::string> extensionTrouble_;
+    /** The install in progress: where from, and the job to cancel. Its thread posts the result */
+    std::shared_ptr<InstallJob> installJob_;
+    std::string installingFrom_;
+    std::thread installThread_;
+    /** "Installed" or "Log": what the Extensions window shows */
+    std::string extensionsView_ = "Installed";
+    /** Off in the user's own settings (extensions.<id>.enabled: false); never the project's */
+    bool extensionEnabled(const std::string& id) const;
+    /** The Extensions window's list of packs, made again */
+    void renderExtensionManager();
+    void setExtensionsView(const std::string& view);
+    /** Install from a folder, a .cmx archive or a git URL: a menu under [anchor], or a quick pick */
+    void showInstallChoices(Rml::Element* anchor);
+    void pickExtensionFolder();
+    void pickExtensionArchive();
+    void askExtensionGitUrl();
+    /** Copies the pack from [origin] in beside the others, on a thread, then asks the user. [updating]: its id */
+    void installExtension(const InstallOrigin& origin, const std::string& updating = {});
+    /** What's staged and what it does, to install or not */
+    void confirmExtensionInstall(StagedPack staged, const std::string& updating);
+    void finishExtensionInstall(const StagedPack& staged);
+    void updateExtension(const std::string& id);
+    void setExtensionEnabled(const std::string& id, bool enabled);
+    /** Asks, then takes the pack in [folder] out; [id] empty for one that doesn't load */
+    void removeExtension(const std::string& id, const std::filesystem::path& folder);
+    /** Loads the code extension in [folder] while CodeMan runs: its commands, windows, and starts it. False if it can't */
+    bool loadCodeExtensionNow(const std::filesystem::path& folder);
+    /** Forgets what the user allowed extension [id] to do (a different pack has its id now, or it's gone) */
+    void forgetPermissionAnswers(const std::string& id);
+    void showExtensionMenu(Rml::Element* anchor, const std::string& id, const std::filesystem::path& folder);
     std::unique_ptr<Runs> runs_;
     std::unique_ptr<OutputView> runView_;
     std::unique_ptr<Tests> tests_;

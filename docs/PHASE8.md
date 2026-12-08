@@ -1,6 +1,6 @@
 # Phase 8: Extensions v2 and the SDK
 
-Status: **in progress**. Parts 1 to 4 are done.
+Status: **in progress**. Parts 1 to 5 are done.
 
 The goal is Tier 2 from the plan: extensions with code, for what a manifest can't say. They're WebAssembly
 components run in wasmtime, each in a sandbox of its own, against an API written in WIT (`sdk/wit/`). Then an
@@ -223,7 +223,41 @@ reference.
   it back, with what's typed in it, unless the extension's data changed that field's value.
 - **While it isn't running**, its windows say so: starting, stopped (and why), or turned off in the settings.
 
-## Self-test (282 of 282 pass)
+## The extension manager (part 5)
+
+The Extensions window has two views: **Installed**, the packs in `<data>/extensions` and the built-in ones, and
+**Log**, what it had before. Each pack is a row with its version, where it came from, a badge (Code, Off, Restart,
+Problem) and a menu: Turn Off/On, Update, Permissions, Show Log, Remove. Under it, what's wrong: what the registry
+said loading it, why it stopped, or that its manifest can't be read (it's listed anyway, and can be removed).
+
+- **Installing is two steps** (`ext/Installer`, with no UI, unit-tested on its own). `stage()` copies the pack into
+  a hidden folder beside the others (`.staging-<random>`, which the registry skips) on a thread of its own, and checks
+  its manifest without loading anything from it: no grammar library is opened, no server started. Then the user sees
+  what it is, where it's from, what it'll ask to do, and what it brings that runs outside the sandbox (grammar
+  libraries, language servers, debug adapters), and chooses. `commit()` moves the one installed aside, the new one
+  in, and records where it came from in `.codeman-origin.json`; anything left by a crash or a locked file goes at the
+  next start (`cleanUp()`).
+- **From a folder**, copied file by file, without its `.git`; **from a `.cmx` archive**, a zip, through the zip code
+  language servers are downloaded with, which already refused names outside the folder and links, and now has limits
+  too (the size each entry says, and what it really writes); **from git**, `git clone --depth 1
+  --no-recurse-submodules` with only https and ssh allowed (`protocol.allow=never`), no prompts
+  (`GIT_TERMINAL_PROMPT=0`, ssh in batch mode), links checked out as files, no hooks or templates, five minutes at
+  most, and cancellable. The pack can be at the top or in the one folder there. Links, more than 20,000 files or
+  512 MB, an id that can't be a folder's name, a `main` that isn't there, or a permission there isn't are refused,
+  and leave nothing.
+- **Live where it can be.** A code extension is loaded (`PackRegistry::addPackFolder`), its commands and windows added,
+  and started, at once; turned off, it stops; removed, it's forgotten (`removeCodePack`). Languages, servers and
+  debug adapters can't be taken out of a running CodeMan (open editors point at them), so a pack with them waits for
+  a restart, which the list says ("Restart CodeMan to finish: ..."). The same goes for a removed code extension's
+  commands and windows, which stay, unusable, until then.
+- **Turned off** is `extensions.<id>.enabled: false` in the user's settings, never a project's: a project could
+  otherwise turn on what the user turned off. A pack turned off isn't loaded at the next start.
+- **Permissions follow the pack, not the id.** What the user allowed is forgotten when a pack is removed, or when one
+  with its id is installed from somewhere else; Update, from the same place, keeps it.
+- **Update** stages from where it came from, and asks again, saying which version it replaces. A pack put in the
+  folder by hand has no origin, so it can't be updated, only replaced.
+
+## Self-test (295 of 295 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
@@ -249,7 +283,14 @@ For part 4 its manifest declares a tool window, which is on the right bar with a
 it tells the extension, which fills it: a button, a field and list rows, as kit components. A click on the button
 comes back as new data that shows; typing "an" in the field filters the list to Banana while the field keeps its text
 and the focus; clicking the row sends its value; hiding the window tells the extension; and once it stops, the
-window says it isn't running. The unit tests parse and render the markup (bindings, loops in loops, conditions,
+window says it isn't running. For part 5 it installs, through the Extensions window and its dialogs, a code extension from a
+folder (asked first; then started at once, listed with its version and where it came from, and without what its id
+was allowed before), turns it off and on, updates it from its folder, installs a language pack from a `.cmx` archive
+(the list says it needs a restart), lists a pack whose manifest can't be read and removes it, cancels an install
+(nothing left), removes the extension (stopped, folder gone), and refuses a `file://` git URL in the dialog. The unit
+tests cover staging, replacing a pack in a folder of another name, archives with the pack in a folder, every refusal
+(links, limits, ids, a missing `main`, unknown permissions, zip bombs, the extensions folder itself, a git URL that
+doesn't answer), removal by folder, and loading and forgetting code extensions while running. The unit tests parse and render the markup (bindings, loops in loops, conditions,
 dropdown options, every error, the limits), and check that typing while the extension is busy reaches it once with
 the latest text while clicks don't merge.
 
@@ -302,3 +343,10 @@ the latest text while clicks don't merge.
     visited and every turn of a loop is a step (200,000 at most), text filled in is counted (8 MB at most), a
     dropdown's options count as elements, paths are looked up without copying, and an index that doesn't fit is
     past the end.
+15. **Installing could unpack a zip bomb, or run what a pack brings, before the user said yes.** The zip code had no
+    limits; now it has, on what each entry says and on what's written. And checking a staged pack doesn't load it:
+    the registry would open its grammar libraries, so `stage()` reads the manifest itself.
+16. **A pack replacing another with its id inherited what that one was allowed to do.** Now the answers are
+    forgotten unless it comes from the same place.
+17. **A project's settings could turn on an extension the user had turned off.** `enabled` is read from the user's
+    settings only.

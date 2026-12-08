@@ -1108,6 +1108,197 @@ public:
             check("Its status bar item goes when it stops",
                   waitFor([&] { return document_->GetElementById("status-extensions")->GetNumChildren() == 0; }, 5000));
             fs::remove_all(project_ / "out");
+
+            // Part 5: the extension manager, installing into the data folder's extensions
+            {
+                const fs::path installed = bench_.extensionsFolder();
+                auto menuItem = [&](const std::string& text) -> Rml::Element* {
+                    for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                        Rml::ElementList items;
+                        app_.context()->GetDocument(d)->QuerySelectorAll(items, ".tm-menu-item");
+                        for (Rml::Element* item : items)
+                            if (item->GetInnerRML().find(text) != std::string::npos && item->IsVisible())
+                                return item;
+                    }
+                    return nullptr;
+                };
+                auto row = [&](const std::string& id) -> Rml::Element* {
+                    Rml::Element* manager = document_->GetElementById("extensions-manager");
+                    return manager ? manager->QuerySelector("[data-extension=\"" + id + "\"]") : nullptr;
+                };
+                auto rowSays = [&](const std::string& id, const std::string& text) {
+                    Rml::Element* r = row(id);
+                    return r && r->GetInnerRML().find(text) != std::string::npos;
+                };
+                // Picks [item] in the menu of [id]'s row
+                auto fromMenu = [&](const std::string& id, const std::string& item) {
+                    Rml::Element* r = row(id);
+                    if (Rml::Element* more = r ? r->QuerySelector(".cm-ext-more") : nullptr) {
+                        // The list can be taller than the window
+                        more->ScrollIntoView(false);
+                        frames(2);
+                        click(more);
+                        frames(2);
+                        if (Rml::Element* choice = menuItem(item)) {
+                            click(choice);
+                            frames(2);
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                // A button in the dialog that's open, not the window's own Install
+                auto dialogButton = [&](const std::string& text) -> Rml::Element* {
+                    for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                        Rml::ElementList buttons;
+                        app_.context()->GetDocument(d)->QuerySelectorAll(buttons, ".tm-dialog tm-button");
+                        for (Rml::Element* b : buttons)
+                            if (b->GetInnerRML().find(text) != std::string::npos && b->IsVisible())
+                                return b;
+                    }
+                    return nullptr;
+                };
+                auto confirm = [&](const std::string& verb) {
+                    if (!waitFor([&] { return dialogButton(verb) != nullptr && !bench_.installingExtension(); }, 10000))
+                        return false;
+                    frames(2);
+                    click(dialogButton(verb));
+                    frames(2);
+                    return true;
+                };
+                bench_.toolWindows().show("extensions", false);
+                bench_.showExtensionsView("Installed");
+                frames(1);
+
+                // A code extension, from a folder: the tests' hello component under another id
+                const fs::path greetSource = project_.parent_path() / "greet-src";
+                fs::create_directories(greetSource);
+                fs::copy_file(wasm, greetSource / "greet.wasm", fs::copy_options::overwrite_existing);
+                writeFile(greetSource / "codeman-extension.json",
+                          R"({ "id": "greet", "name": "Greet", "version": "1.0", "main": "greet.wasm",
+                               "description": "Says hello" })");
+                // What a pack with its id from somewhere else was allowed: the new one doesn't get it
+                bench_.settings().set("extensions.permissions", {{"greet", {{"process", true}}}});
+                std::string error;
+                bench_.installExtensionFrom(*cm::originOf(greetSource.string(), error));
+                const bool asked = waitFor([&] { return dialogButton("Install") && !bench_.installingExtension(); }, 10000);
+                check("Installing from a folder asks first, saying what it is",
+                      asked && [&] {
+                          for (int d = 0; d < app_.context()->GetNumDocuments(); ++d)
+                              if (app_.context()->GetDocument(d)->GetInnerRML().find("Install Greet?") != std::string::npos)
+                                  return true;
+                          return false;
+                      }() && !fs::exists(installed / "greet"));
+                confirm("Install");
+                check("Then it's in the extensions folder, with where it came from, and starts without a restart",
+                      fs::is_regular_file(installed / "greet/greet.wasm") &&
+                          fs::is_regular_file(installed / "greet/.codeman-origin.json") &&
+                          waitFor([&] { return host.state("greet") == cm::ExtensionHost::State::Running; }, 10000) &&
+                          logged("[greet] started"));
+                check("It's listed, with its version, where it came from, and no problems",
+                      waitFor([&] { return rowSays("greet", "Greet 1.0") && rowSays("greet", "from " + greetSource.string()) &&
+                                           rowSays("greet", "Code"); }, 3000));
+                check("What its id was allowed before is forgotten",
+                      bench_.settings().userValue("extensions.permissions").value("greet", nlohmann::json()).is_null());
+
+                fromMenu("greet", "Turn Off");
+                check("Turning it off stops it, and says so in the list",
+                      waitFor([&] { return host.state("greet") == cm::ExtensionHost::State::Stopped && rowSays("greet", "Off"); }, 5000) &&
+                          bench_.settings().userValue("extensions.greet.enabled") == false);
+                fromMenu("greet", "Turn On");
+                check("Turning it on starts it again",
+                      waitFor([&] { return host.state("greet") == cm::ExtensionHost::State::Running; }, 10000));
+
+                // A new version where it came from
+                writeFile(greetSource / "codeman-extension.json",
+                          R"({ "id": "greet", "name": "Greet", "version": "1.1", "main": "greet.wasm" })");
+                fromMenu("greet", "Update");
+                const bool updateAsked = waitFor([&] { return dialogButton("Update") && !bench_.installingExtension(); }, 10000);
+                confirm("Update");
+                check("Update installs it again from where it came from, and restarts it",
+                      updateAsked && waitFor([&] { return rowSays("greet", "Greet 1.1"); }, 5000) &&
+                          waitFor([&] { return host.state("greet") == cm::ExtensionHost::State::Running; }, 10000));
+
+                // A language pack, from an archive: it waits for a restart
+                cm::writeZip(project_.parent_path() / "lang.cmx",
+                             {{"lang/codeman-extension.json",
+                               R"({ "id": "selftest-lang", "name": "Self-Test Language", "version": "0.1",
+                                    "languages": [{ "id": "selftestlang", "name": "STL", "extensions": [".stl1"] }] })"}});
+                bench_.installExtensionFrom(*cm::originOf((project_.parent_path() / "lang.cmx").string(), error));
+                confirm("Install");
+                frames(2);
+                snap("extension-manager.png");
+                check("A language pack from a .cmx archive is installed, and the list says it needs a restart",
+                      fs::is_regular_file(installed / "selftest-lang/codeman-extension.json") &&
+                          waitFor([&] { return rowSays("selftest-lang", "Restart") &&
+                                               document_->GetElementById("extensions-manager")->GetInnerRML().find(
+                                                   "Restart CodeMan to finish") != std::string::npos; }, 3000));
+
+                // One that's broken, put there by hand
+                writeFile(installed / "broken/codeman-extension.json", "{ nope");
+                commands.run("extensions.manage");
+                check("A pack that can't be read is listed, with why",
+                      waitFor([&] { return rowSays("broken", "can't be read"); }, 3000));
+                fromMenu("broken", "Remove");
+                confirm("Remove");
+                check("And can be removed", !fs::exists(installed / "broken") && !row("broken"));
+
+                // Cancelling an install leaves nothing
+                bench_.installExtensionFrom(*cm::originOf(greetSource.string(), error));
+                waitFor([&] { return dialogButton("Replace") != nullptr; }, 10000);
+                frames(2);
+                click(dialogButton("Cancel"));
+                frames(2);
+                bool leftovers = false;
+                for (const auto& entry : fs::directory_iterator(installed))
+                    leftovers = leftovers || entry.path().filename().string()[0] == '.';
+                check("Cancelling an install leaves nothing behind", !leftovers);
+
+                fromMenu("greet", "Remove");
+                confirm("Remove");
+                check("Removing it stops it and deletes its folder",
+                      waitFor([&] { return host.state("greet") == cm::ExtensionHost::State::Stopped; }, 5000) &&
+                          !fs::exists(installed / "greet") && !row("greet"));
+
+                // A git URL that isn't one git may clone
+                commands.run("extensions.install");
+                frames(2);
+                if (Rml::Element* git = [&]() -> Rml::Element* {
+                        Rml::ElementList items;
+                        for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                            app_.context()->GetDocument(d)->QuerySelectorAll(items, ".cm-quick-item, .tm-list-row, tm-list-row");
+                            for (Rml::Element* e : items)
+                                if (e->GetInnerRML().find("From Git URL") != std::string::npos && e->IsVisible())
+                                    return e;
+                        }
+                        return nullptr;
+                    }())
+                    click(git);
+                frames(2);
+                if (Rml::Element* url = app_.context()->GetFocusElement()) {
+                    (void)url;
+                    text("file:///etc");
+                    frames(1);
+                    if (Rml::Element* install = dialogButton("Install"))
+                        click(install);
+                    frames(2);
+                }
+                Rml::Element* urlField = nullptr;
+                for (int d = 0; d < app_.context()->GetNumDocuments() && !urlField; ++d)
+                    urlField = app_.context()->GetDocument(d)->GetElementById("extension-git-url");
+                check("A file:// URL isn't cloned: the dialog says why",
+                      urlField && urlField->GetInnerRML().find("not unencrypted or local ones") != std::string::npos &&
+                          !bench_.installingExtension());
+                if (Rml::Element* cancel = dialogButton("Cancel"))
+                    click(cancel);
+                frames(2);
+                // Nothing left open for what follows
+                for (int i = 0; i < 3; ++i) {
+                    key(SDLK_ESCAPE);
+                    frames(1);
+                }
+                bench_.toolWindows().hide("extensions");
+            }
         }
 
         // Phase 4: the project as CMake sees it, when cmake is installed

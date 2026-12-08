@@ -188,7 +188,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
              "view.toggleDebug", "view.toggleTests"}},
     {"git", {"vcs.commit", "vcs.push", "vcs.pull", "vcs.fetch", "vcs.cancelNetwork", "vcs.branches", "vcs.newBranch",
              "vcs.annotate", "vcs.showDiff", "vcs.refresh", "view.toggleCommit", "view.toggleGit"}},
-    {"tools", {"extensions.restart", "extensions.permissions", "view.tool.extensions"}},
+    {"tools", {"extensions.install", "extensions.restart", "extensions.permissions", "view.tool.extensions"}},
     {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
 };
 
@@ -962,6 +962,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         field->focus();
     };
     services.started = [this](const std::string& ext) {
+        if (extensionTrouble_.erase(ext))
+            renderExtensionManager();
         extensionLog_->addLine("[" + ext + "] started", -1, "success", false);
     };
     services.registerLanguageServer = [this](const std::string& ext, const ExtensionLanguageServer& s) -> std::string {
@@ -1050,17 +1052,27 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
     services.stopped = [this](const std::string& ext, const std::string& why) {
         removeExtensionStatus(ext);
+        if (!why.empty()) {
+            extensionTrouble_[ext] = why;
+            renderExtensionManager();
+        }
         extensionPanelsMessage(ext, extensionName(ext) + " isn't running",
                                why.empty() ? "It was stopped. Restart Extensions starts it again." : why);
         removeExtensionServers(ext);
         extensionLog_->addLine("[" + ext + "] stopped" + (why.empty() ? "" : ": " + why), -1, why.empty() ? "" : "error",
                                false);
         if (!why.empty())
-            message(extensionName(ext) + " stopped: " + why, "Show Log", [this] { tools_->show("extensions"); });
+            message(extensionName(ext) + " stopped: " + why, "Show Log", [this] {
+            setExtensionsView("Log");
+            tools_->show("extensions");
+        });
     };
     extensions_ = std::make_unique<ExtensionHost>(std::move(services));
-    // The user's packs, after the built-in ones
-    loadExtensions(dataDir_ / "extensions");
+    // The user's packs, after the built-in ones; first what an install or a removal left half done
+    extensionsDir_ = dataDir_ / "extensions";
+    cleanUp(extensionsDir_);
+    loadExtensions(extensionsDir_);
+    renderExtensionManager();
     settings_.onChange([this] { applySettings(); });
     addCommands();
     applySettings();
@@ -1150,6 +1162,11 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
 Workbench::~Workbench()
 {
     alive_.reset();
+    // An install's git or copy stops: its thread posts to what's going
+    if (installJob_)
+        installJob_->cancel();
+    if (installThread_.joinable())
+        installThread_.join();
     // Extensions stop first: what they ask for reaches into everything else
     extensions_.reset();
     // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
@@ -1175,9 +1192,12 @@ void Workbench::loadExtensions(const fs::path& dir)
     PackRegistry& packs = packRegistry();
     const std::size_t knownErrors = packs.errors().size();
     const std::size_t known = packs.packs().size();
-    packs.addFolder(dir);
+    packs.addFolder(dir, [this](const std::string& id) { return !extensionEnabled(id); });
     for (std::size_t i = knownErrors; i < packs.errors().size(); ++i) {
-        message("Extension: " + packs.errors()[i], "Show Log", [this] { tools_->show("extensions"); });
+        message("Extension: " + packs.errors()[i], "Show Log", [this] {
+            setExtensionsView("Log");
+            tools_->show("extensions");
+        });
         extensionLog_->addLine(packs.errors()[i], -1, "error", false);
     }
     // Copied: starting one can't change the list, but the ids are kept apart from it anyway
@@ -1203,7 +1223,7 @@ void Workbench::startCodeExtension(const std::string& id)
             pack = &p; // the last one wins, as for languages
     if (!pack || pack->main.empty())
         return;
-    if (!settings_.get("extensions." + id + ".enabled", true)) {
+    if (!extensionEnabled(id)) {
         extensions_->stop(id);
         extensionPanelsMessage(id, pack->name + " is off", "extensions." + id + ".enabled is false in the settings.");
         extensionLog_->addLine("[" + id + "] off in settings (extensions." + id + ".enabled)", -1, "", false);
@@ -1213,7 +1233,10 @@ void Workbench::startCodeExtension(const std::string& id)
     std::ifstream in(file, std::ios::binary);
     std::string bytes(std::istreambuf_iterator<char>(in), {});
     if (!in.good() && !in.eof()) {
-        message(pack->name + ": can't read " + file.string(), "Show Log", [this] { tools_->show("extensions"); });
+        message(pack->name + ": can't read " + file.string(), "Show Log", [this] {
+            setExtensionsView("Log");
+            tools_->show("extensions");
+        });
         return;
     }
     // What it asks for and the user hasn't answered: asked first, and it starts after
@@ -1339,8 +1362,6 @@ std::uint32_t Workbench::grantedPermissions(const PackInfo& pack) const
     return bits;
 }
 
-namespace {
-
 /** What a permission lets an extension do, for the user deciding */
 std::string permissionMeaning(const std::string& name)
 {
@@ -1355,8 +1376,6 @@ std::string permissionMeaning(const std::string& name)
         return "Run any of CodeMan's commands, such as Build, Push and Trust Project";
     return name;
 }
-
-} // namespace
 
 void Workbench::askExtensionPermissions(const std::string& id, std::vector<std::string> names)
 {
@@ -2170,6 +2189,14 @@ void Workbench::addCommands()
     commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
     commands_.add({"extensions.permissions", "Extension Permissions\u2026", "Extensions",
                    [this] { showExtensionPermissions(); }, {}, "lock"});
+    commands_.add({"extensions.install", "Install Extension\u2026", "Extensions", [this] { showInstallChoices(nullptr); },
+                   {}, "plus"});
+    commands_.add({"extensions.manage", "Manage Extensions", "Extensions",
+                   [this] {
+                       setExtensionsView("Installed");
+                       tools_->show("extensions");
+                   },
+                   {}, "codeman://icons/extensions.svg"});
     commands_.add({"extensions.restart", "Restart Extensions", "Extensions",
                    [this] {
                        for (const PackInfo& pack : packRegistry().packs())
@@ -5943,10 +5970,22 @@ void Workbench::addToolWindows()
                  .title = "Extensions",
                  .icon = "codeman://icons/extensions.svg",
                  .dock = Dock::Bottom,
-                 .create = [](Rml::Element* content) { content->SetInnerRML("<div id=\"extensions-log\"/>"); },
-                 .focus = [this] { extensionLog_->focus(); },
-                 .actions = {{"refresh-cw", "Restart Extensions", [this] { commands_.run("extensions.restart"); }},
-                             {"trash-2", "Clear", [this] { extensionLog_->clear(); }}},
+                 .create =
+                     [](Rml::Element* content) {
+                         // The packs, and what they say: one shows at a time
+                         content->SetInnerRML("<div id=\"extensions-manager\" class=\"cm-ext-manager\"/>"
+                                              "<div id=\"extensions-log\" style=\"display: none\"/>");
+                     },
+                 .focus = [this] {
+                     if (extensionsView_ == "Log")
+                         extensionLog_->focus();
+                 },
+                 .actions = {{"plus", "Install Extension", [this] { showInstallChoices(nullptr); }},
+                             {"refresh-cw", "Restart Extensions", [this] { commands_.run("extensions.restart"); }},
+                             {"trash-2", "Clear Log", [this] { extensionLog_->clear(); }}},
+                 .views = {"Installed", "Log"},
+                 .view = [this] { return extensionsView_; },
+                 .setView = [this](const std::string& view) { setExtensionsView(view); },
                  .restore = false});
     tools_->add({.id = "run",
                  .title = "Run",

@@ -3,6 +3,7 @@
 // Zip archives, through miniz: extracting the ones language servers are downloaded in, and writing small ones for
 // tests
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -17,6 +18,15 @@ namespace cm {
  */
 bool extractZip(const std::filesystem::path& zip, const std::filesystem::path& dest, std::string& error,
                 const std::function<bool()>& cancelled = {});
+
+struct ZipLimits {
+    /** Unpacked, in all; what the archive says and what's really written are both held to it */
+    std::uintmax_t bytes = 0;
+    std::size_t entries = 0;
+};
+/** As above, failing an archive that holds more than [limits] (0: no limit) */
+bool extractZip(const std::filesystem::path& zip, const std::filesystem::path& dest, std::string& error,
+                const std::function<bool()>& cancelled, const ZipLimits& limits);
 
 /** An entry name that stays inside the folder it's extracted to: relative, no "..", no drive or backslash tricks */
 bool safeZipName(const std::string& name);

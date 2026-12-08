@@ -163,6 +163,8 @@ struct PackInfo {
     std::vector<std::string> permissions;
     /** Its tool windows, from the manifest's "toolWindows" (only with a [main]) */
     std::vector<PackToolWindow> toolWindows;
+    /** Languages, servers or adapters: what CodeMan only takes in when it starts, and can't take out while it runs */
+    bool needsRestart = false;
 };
 
 class PackRegistry {
@@ -174,6 +176,8 @@ public:
     void addBuiltin();
     /** Each folder in [dir] that has a codeman-extension.json. A missing [dir] is fine */
     void addFolder(const std::filesystem::path& dir);
+    /** The same, leaving out the packs whose id [skip] says to (ones turned off) */
+    void addFolder(const std::filesystem::path& dir, const std::function<bool(const std::string& id)>& skip);
     /**
      * One pack. [folder] is where a grammar library's path starts (empty for built-in packs). False, with the
      * reason in errors(), if the manifest is unusable; a language whose grammar or query fails still loads, without it
@@ -204,6 +208,18 @@ public:
     const std::vector<PackInfo>& packs() const { return packs_; }
     /** What went wrong loading packs, one line each */
     const std::vector<std::string>& errors() const { return errors_; }
+    /** What went wrong loading the pack from [source] (its folder), one line each */
+    std::vector<std::string> problems(const std::string& source) const;
+    /** The sources (folders) of packs that failed to load at all, with no PackInfo */
+    std::vector<std::string> failedSources() const;
+
+    /**
+     * Loads the one pack in [folder] while CodeMan runs. A code extension already loaded with its id is replaced;
+     * packs with languages, servers or adapters wait for a restart. False with the reason in errors()
+     */
+    bool addPackFolder(const std::filesystem::path& folder);
+    /** Forgets the code extension [id] (not a pack with languages, which stay until a restart) */
+    bool removeCodePack(const std::string& id);
 
 private:
     // Pointers stay valid: a replaced language is overwritten in place
@@ -212,7 +228,10 @@ private:
     std::vector<std::unique_ptr<DebugAdapterDef>> debugAdapters_;
     std::vector<PackInfo> packs_;
     std::vector<std::string> errors_;
+    /** errors_'s sources, one each */
+    std::vector<std::string> errorSources_;
     std::vector<std::filesystem::path> folders_;
+    void error(const std::string& source, const std::string& text);
 };
 
 /** The registry the app uses. It has the built-in packs from the start; the app adds the user's */

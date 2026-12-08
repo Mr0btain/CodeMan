@@ -134,6 +134,27 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
   ```json
   "toolWindows": [{ "id": "hello.panel", "title": "Hello", "icon": "info", "dock": "right" }]
   ```
-- `extensions.<id>.enabled: false` in settings keeps it from starting.
+- `extensions.<id>.enabled: false` in the user's settings (not a project's) turns it off: Turn Off in the Extensions
+  window writes it.
 
 See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.
+
+## Installing
+
+The Extensions window's Installed view lists the packs in `<data folder>/extensions/` and the built-in ones, with
+what's wrong with each. **Install** takes a pack from:
+
+- **a folder**, which is copied (not its `.git`);
+- **a `.cmx` archive**: a zip with the pack at its top, or in the one folder in it
+  (`cd my-pack/.. && zip -r my-pack.cmx my-pack`);
+- **a git URL**: `https://`, `ssh://` or `user@host:path`, cloned with git (depth 1, no submodules, no prompts).
+
+CodeMan copies it in beside the others and checks its manifest without loading anything, then says what it is, what
+it'll ask to do, and what it brings that runs outside the sandbox (grammar libraries, language servers, debug
+adapters), before it's installed. A pack can't hold symbolic links or more than 20,000 files or 512 MB, and its id
+must be lowercase letters, digits, `.`, `-` and `_`. Installing a pack with the id of one installed replaces it.
+
+A code extension starts at once, and goes at once when it's turned off or removed. Languages, servers and debug
+adapters are read when CodeMan starts, so a pack with those waits for a restart, and the list says so. **Update**
+installs it again from where it came from (kept in `.codeman-origin.json` in its folder). What a pack was allowed to
+do is forgotten when it's removed, or replaced by one from somewhere else.
