@@ -55,6 +55,9 @@ const char* const defaults = R"({
     "terminal": { "shell": [], "scrollback": 10000 },
     // Git. "path" picks the program (empty: git on PATH); only your own settings can set it
     "git": { "path": "" },
+    // Language servers, debuggers, JDKs and build tools CodeMan can get for you. "download": "automatic" gets one
+    // the first time a project needs it, "ask" asks first, "never" doesn't offer. Only your own settings can set it
+    "tools": { "download": "automatic" },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one

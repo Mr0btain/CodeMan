@@ -246,9 +246,17 @@ std::string findServerProgram(const LanguageServerDef& def, const std::string& c
 /** Where downloaded servers go: <data folder>/servers, set by the app. Empty: nothing is downloaded */
 void setServerInstallRoot(const std::filesystem::path& root);
 const std::filesystem::path& serverInstallRoot();
+/**
+ * Where tools shipped with the app are: <app>/tools (Contents/Resources/tools on macOS), laid out as the install
+ * root is (<id>/<version>). Read-only: they're used, never written. Empty: none
+ */
+void setBundledToolsRoot(const std::filesystem::path& root);
+const std::filesystem::path& bundledToolsRoot();
+/** The bundled tools folder for an app whose executable is in [executableFolder] */
+std::filesystem::path defaultBundledToolsRoot(const std::filesystem::path& executableFolder);
 /** The folder [def]'s download is installed in (<root>/<id>/<version>), or empty if it has none */
 std::filesystem::path serverInstallFolder(const LanguageServerDef& def);
-/** The downloaded program for [def], if it's been installed; else empty */
+/** The downloaded program for [def], if it's been installed (or is bundled with the app); else empty */
 std::string installedServerProgram(const LanguageServerDef& def);
 /** The same for any download, by the id it's installed under: debug adapters go beside the servers */
 std::filesystem::path installFolder(const std::string& id, const std::optional<PackDownload>& download);

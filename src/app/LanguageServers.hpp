@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <thread>
@@ -187,6 +188,8 @@ private:
         std::string progress;
     };
     std::map<std::string, Install> installs_;
+    /** Downloads that failed or were cancelled: not started again on their own until CodeMan restarts */
+    std::set<std::string> downloadFailed_;
     void finishInstall(const std::string& id, bool ok, const std::string& program, const std::string& error);
     std::shared_ptr<char> alive_ = std::make_shared<char>(0);
 };

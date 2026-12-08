@@ -117,6 +117,8 @@ public:
     int run()
     {
         using cm::EditorTab;
+        // Nothing real is downloaded on its own here: the checks that download say when
+        bench_.settings().set("tools.download", "ask");
         frames(3);
         snap("welcome.png");
         check("Starts on the welcome screen", visible("welcome") && !visible("workspace"));
@@ -833,6 +835,29 @@ public:
                   started && fs::is_regular_file(installed) && stateOf() == cm::LanguageServers::State::Starting);
             if (!started || stateOf() != cm::LanguageServers::State::Starting)
                 std::printf("       state %d, installed %d\n", int(stateOf()), int(fs::is_regular_file(installed)));
+            servers.stop("fakels");
+            // With tools.download "automatic" (the default), a missing server downloads without a click
+            fs::remove_all(cm::serverInstallRoot() / "fakels");
+            bench_.settings().set("tools.download", "automatic");
+            servers.restart("fakels");
+            const bool fetched = stateOf() == cm::LanguageServers::State::Downloading &&
+                                 waitFor([&] { return !servers.downloading("fakels"); }, 15000);
+            check("A missing server downloads on its own, then starts", fetched && fs::is_regular_file(installed) &&
+                                                                            stateOf() == cm::LanguageServers::State::Starting);
+            // A copy that comes with the app is used, and nothing is downloaded
+            servers.stop("fakels");
+            const fs::path bundled = cm::bundledToolsRoot();
+            const fs::path tools = project_.parent_path() / "app-tools";
+            fs::create_directories(tools / "fakels/1.0/fakels-1.0/bin");
+            fs::copy_file(installed, tools / "fakels/1.0/fakels-1.0/bin/fakels");
+            fs::remove_all(cm::serverInstallRoot() / "fakels");
+            cm::setBundledToolsRoot(tools);
+            servers.restart("fakels");
+            check("A server that comes with the app is used without a download",
+                  !servers.downloading("fakels") && stateOf() == cm::LanguageServers::State::Starting &&
+                      !fs::exists(cm::serverInstallRoot() / "fakels"));
+            cm::setBundledToolsRoot(bundled);
+            bench_.settings().set("tools.download", "ask");
             servers.stop("fakels");
             bench_.commands().run("editor.close");
             frames(1);

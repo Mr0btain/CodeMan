@@ -1,4 +1,6 @@
 #include "core/Sha256.hpp"
+#include "core/Process.hpp"
+#include "core/Settings.hpp"
 #include "core/Zip.hpp"
 #include "dap/Debugger.hpp"
 #include "ext/Packs.hpp"
@@ -239,6 +241,23 @@ TEST_CASE("a debug adapter's download: from a pack, installed and found")
     REQUIRE(found->command.size() == 3);
     CHECK(found->command[1] == "--liblldb");
     CHECK(fs::path(found->command[2]) == dir.path / "servers/codelldb/1.12.3" / library);
+
+    // A copy shipped with the app (the full installer's) wins over a download, and only the pinned version counts
+    const fs::path bundled = dir.path / "app/tools/codelldb/1.12.3/extension/adapter";
+    fs::create_directories(bundled);
+    cm::writeFileAtomically(bundled / ("codelldb" + std::string(fs::path(result.program).extension().string())), "x");
+    fs::create_directories(dir.path / "app/tools/codelldb/1.0.0/extension/adapter");
+    cm::setBundledToolsRoot(dir.path / "app/tools");
+    CHECK(fs::path(cm::installedProgram(def->id, def->download)).parent_path() == bundled);
+    fs::remove_all(dir.path / "app/tools/codelldb/1.12.3");
+    CHECK(cm::installedProgram(def->id, def->download) == result.program);
+    cm::setBundledToolsRoot({});
+    CHECK(cm::defaultBundledToolsRoot("/opt/codeman/bin") == fs::path("/opt/codeman/bin/tools"));
+#ifdef __APPLE__
+    CHECK(cm::defaultBundledToolsRoot("/Applications/CodeMan.app/Contents/MacOS") ==
+          fs::path("/Applications/CodeMan.app/Contents/Resources/tools"));
+#endif
+    CHECK_FALSE(cm::executableFolder().empty());
 }
 
 TEST_CASE("the cpp pack offers CodeLLDB")

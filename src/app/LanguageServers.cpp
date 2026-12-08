@@ -90,7 +90,17 @@ void LanguageServers::start(Server& server)
     if (program.empty()) {
         server.state = installs_.count(def.id) ? State::Downloading : State::Missing;
         server.detail = def.install.empty() ? def.name + " wasn't found" : def.install;
-        const std::string offer = downloadable(def.id);
+        // tools.download: "automatic" gets it now, "ask" offers it, "never" only says what's missing. The user's own
+        // setting: a project can't make CodeMan download
+        const std::string mode = settings_.getFromUser("tools.download", std::string("automatic"));
+        const std::string offer = mode == "never" ? std::string() : downloadable(def.id);
+        if (server.state == State::Missing && !offer.empty() && mode != "ask" && !downloadFailed_.count(def.id)) {
+            if (onMessage)
+                onMessage("Downloading " + offer + " for " + def.name + "'s features. (tools.download in your "
+                          "settings: \"ask\" to be asked first)");
+            download(def.id);
+            return;
+        }
         if (onMessage && server.state == State::Missing)
             onMessage(def.name + " wasn't found, so " + def.name + "'s features are off. " +
                       (offer.empty() ? def.install
@@ -566,6 +576,8 @@ void LanguageServers::finishInstall(const std::string& id, bool ok, const std::s
     it->second.thread.join(); // it's done: this was its last word
     const bool cancelled = *it->second.cancel;
     installs_.erase(it);
+    if (!ok)
+        downloadFailed_.insert(id);
     const LanguageServerDef* def = packRegistry().server(id);
     const std::string name = def ? def->name : id;
     if (onMessage) {

@@ -24,6 +24,7 @@
 #include "syntax/Syntax.hpp"
 #include "lsp/Positions.hpp"
 #include "core/Process.hpp"
+#include <cstdlib>
 #include "core/Processes.hpp"
 #include "core/TextFile.hpp"
 
@@ -219,8 +220,13 @@ void setText(Rml::Element* element, const std::string& text)
 Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path dataDir)
     : app_(app), document_(document), dataDir_(std::move(dataDir)), recent_(dataDir_ / "recent-projects.json"), quick_(app)
 {
-    // Language servers CodeMan downloads go in the data folder
+    // Language servers CodeMan downloads go in the data folder; the full installer's come with the app
+    // (CODEMAN_TOOLS points elsewhere, for tests and packagers)
     setServerInstallRoot(dataDir_ / "servers");
+    if (const char* tools = std::getenv("CODEMAN_TOOLS"); tools && *tools)
+        setBundledToolsRoot(tools);
+    else
+        setBundledToolsRoot(defaultBundledToolsRoot(executableFolder()));
     timers_ = std::make_unique<Timers>(app_);
     tooltips_ = std::make_unique<Tooltips>(*timers_, document_);
     tools_ = std::make_unique<ToolWindows>(app_, *tooltips_, document_);
@@ -594,6 +600,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             message(text);
             return;
         }
+        // tools.download (the user's own setting): "automatic" gets it, and debugging starts once it's there
+        const std::string mode = settings_.getFromUser("tools.download", std::string("automatic"));
+        if (mode == "automatic" && !debugDownloadFailed_) {
+            message("No debugger was found, so CodeMan is downloading " + offer + ".");
+            commands_.run("debug.downloadDebugger");
+            return;
+        }
         message(text, "Download", [this] { commands_.run("debug.downloadDebugger"); });
     };
     debugs_->onDownloaded = [this](bool ok, const std::string& error) {
@@ -604,8 +617,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
             message("Downloaded " + (found ? found->id : std::string("the debugger")) + ".");
             if (retry)
                 retry();
-        } else if (!error.empty()) {
-            message("Couldn't download the debugger: " + error);
+        } else {
+            debugDownloadFailed_ = true;
+            if (!error.empty())
+                message("Couldn't download the debugger: " + error);
         }
     };
     debugs_->onChange = [this] {

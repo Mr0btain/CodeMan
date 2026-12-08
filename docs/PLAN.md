@@ -463,6 +463,12 @@ removes them, live for code extensions and after a restart for languages.
 - SDK: templates for Rust and C++ extensions, a sample language pack (Rust, Go or Zig as a test that the system
   works for a language we didn't plan for), and documentation.
 
+### Between Phase 8's parts 5 and 6: tools included
+
+Status: **in progress** ([TOOLS.md](TOOLS.md)). Language servers, debuggers, a JDK (Temurin by default, any other
+from the foojay Disco API), Gradle and Maven, without the user installing them: downloaded on first use, or shipped
+in the full installer. File > New Project for C++ (CMake), Java (Gradle or Maven) and Kotlin (Gradle).
+
 ### Phase 9: Packaging, CI and release (2–3 weeks, partly earlier)
 
 - Installers: MSI or MSIX on Windows, a signed and notarized `.dmg` on macOS, AppImage and `.tar.gz` on Linux
@@ -482,7 +488,7 @@ removes them, live for code extensions and after a restart for languages.
 | Language servers differ in quality | A server per language is a setting, so users can switch. Protocol tests against recorded sessions |
 | Debugging MSVC-built code on Windows | Decided in Phase 5: LLDB (lldb-dap or CodeLLDB) with its own PDB reader. No `.natvis`, so standard library types show raw. Not yet tried on Windows |
 | wasmtime is a Rust project | Its prebuilt C API release artifacts (Phase 8: they cover components, WASI 0.2 and every target; about 20 MB linked). If that's a problem on a target, use WAMR (pure C) for extensions, and native grammars |
-| Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Download servers on first use, with pinned versions and checksums. The system's copy works too |
+| Bundling clangd, JDT LS and kotlin-lsp makes downloads large | Two installers ([TOOLS.md](TOOLS.md)): a small one that downloads servers, a JDK and build tools on first use without a click (pinned versions, checksums), and a full one with them inside. The system's copy works too |
 | Scope: JetBrains has hundreds of people | Protocols over custom engines; C++ first; M1 is the bar before anything else |
 | Rounded clipping doesn't apply to the editor's own drawing | Check it first in Phase 2.5. Otherwise keep the editor inset from the panel's corners |
 | Kit changes break CodeMan | Pin the kit at a tag; work on both side by side through `../Tm-UI-Kit-Cpp` |

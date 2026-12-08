@@ -493,6 +493,8 @@ private:
     DebugToolchain debugToolchain() const;
     /** What Debug or Attach was doing when no debugger was found: done again once one is downloaded */
     std::function<void()> debugRetry_;
+    /** The debugger download failed or was cancelled: it isn't started again on its own */
+    bool debugDownloadFailed_ = false;
     /** Toggles a breakpoint on [line] of [file] (from 0) */
     void toggleBreakpoint(const std::filesystem::path& file, std::size_t line);
     /** Edits the breakpoint on [line] of [file]: its condition, hit count and log message; adds one if there's none */

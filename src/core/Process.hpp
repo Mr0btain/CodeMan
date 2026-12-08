@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -69,5 +70,8 @@ private:
 
 /** The full path of [program] on PATH (adding .exe on Windows), or empty */
 std::string findOnPath(std::string_view program);
+
+/** The folder this program's executable is in (links resolved), or empty if the system won't say */
+std::filesystem::path executableFolder();
 
 } // namespace cm

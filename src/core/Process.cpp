@@ -21,12 +21,40 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <cstdint>
+#include <mach-o/dyld.h>
+#endif
 extern char** environ;
 #endif
 
 namespace cm {
 
 namespace fs = std::filesystem;
+
+fs::path executableFolder()
+{
+    std::error_code ec;
+#ifdef _WIN32
+    std::wstring buffer(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, buffer.data(), DWORD(buffer.size()));
+    if (n == 0 || n >= buffer.size())
+        return {};
+    buffer.resize(n);
+    return fs::path(buffer).parent_path();
+#elif defined(__APPLE__)
+    std::uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string buffer(size, '\0');
+    if (_NSGetExecutablePath(buffer.data(), &size) != 0)
+        return {};
+    const fs::path exe = fs::canonical(buffer.c_str(), ec);
+    return ec ? fs::path() : exe.parent_path();
+#else
+    const fs::path exe = fs::read_symlink("/proc/self/exe", ec);
+    return ec ? fs::path() : exe.parent_path();
+#endif
+}
 
 std::string findOnPath(std::string_view program)
 {

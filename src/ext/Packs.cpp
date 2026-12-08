@@ -667,6 +667,42 @@ const char* const programSuffix = ".exe";
 const char* const programSuffix = "";
 #endif
 
+fs::path& bundledRoot()
+{
+    static fs::path root;
+    return root;
+}
+
+} // namespace
+
+void setBundledToolsRoot(const fs::path& root) { bundledRoot() = root; }
+
+const fs::path& bundledToolsRoot() { return bundledRoot(); }
+
+fs::path defaultBundledToolsRoot(const fs::path& executableFolder)
+{
+    if (executableFolder.empty())
+        return {};
+#ifdef __APPLE__
+    // CodeMan.app/Contents/MacOS/codeman: the tools are resources
+    if (executableFolder.filename() == "MacOS")
+        return executableFolder.parent_path() / "Resources" / "tools";
+#endif
+    return executableFolder / "tools";
+}
+
+namespace {
+
+/** [download]'s program in [folder], if it's there */
+std::string programIn(const fs::path& folder, const PackDownload& download)
+{
+    std::error_code ec;
+    // A program named with its extension (a .jar) is that file; a native one gets .exe on Windows
+    const fs::path named(download.program);
+    const fs::path program = folder / (named.has_extension() ? named : fs::path(download.program + programSuffix));
+    return fs::is_regular_file(program, ec) ? program.string() : std::string();
+}
+
 } // namespace
 
 void setServerInstallRoot(const fs::path& root) { installRoot() = root; }
@@ -682,14 +718,14 @@ fs::path installFolder(const std::string& id, const std::optional<PackDownload>&
 
 std::string installedProgram(const std::string& id, const std::optional<PackDownload>& download)
 {
-    const fs::path folder = installFolder(id, download);
-    if (folder.empty())
+    if (!download)
         return {};
-    std::error_code ec;
-    // A program named with its extension (a .jar) is that file; a native one gets .exe on Windows
-    const fs::path named(download->program);
-    const fs::path program = folder / (named.has_extension() ? named : fs::path(download->program + programSuffix));
-    return fs::is_regular_file(program, ec) ? program.string() : std::string();
+    // The app's own copy first: it's the version the pack pins, and the full installer has it
+    if (!bundledRoot().empty())
+        if (std::string program = programIn(bundledRoot() / id / download->version, *download); !program.empty())
+            return program;
+    const fs::path folder = installFolder(id, download);
+    return folder.empty() ? std::string() : programIn(folder, *download);
 }
 
 fs::path serverInstallFolder(const LanguageServerDef& def) { return installFolder(def.id, def.download); }
