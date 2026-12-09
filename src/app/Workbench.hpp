@@ -46,6 +46,9 @@
 #include "project/FileTree.hpp"
 #include "project/JavaProject.hpp"
 #include "project/JdkDownload.hpp"
+#include "project/NewProject.hpp"
+
+#include <tmui/components/Dialog.hpp>
 #include "project/Jdks.hpp"
 #include "project/Session.hpp"
 #include "syntax/SymbolIndex.hpp"
@@ -195,6 +198,17 @@ public:
     void setJdkSource(const std::string& base, bool allowFile);
     /** As when a project or a server needs Java [minimum] and there's none; for the self-test */
     void needJdkForTest(int minimum) { needJdk(minimum); }
+    /** The New Project dialog */
+    void showNewProject();
+    /**
+     * Writes [project], opens it, trusts it, gives it [jdkHome] (empty: downloads Temurin) and opens its main file;
+     * then adds its build's wrapper once there's a Gradle or Maven and a JDK to run. False with [error] if it couldn't
+     */
+    bool createNewProject(const NewProject& project, const std::filesystem::path& jdkHome, std::string& error);
+    /** The New Project dialog is open */
+    bool newProjectOpen() const { return newProjectDialog_.isOpen(); }
+    /** A new project's wrapper is waiting for its build tool or JDK, or being made */
+    bool wrapperPending() const { return pendingWrapper_.has_value(); }
     /** Downloads the Gradle or Maven the project's build needs (the java pack's pinned one) */
     void downloadBuildTool(bool automatic = false);
     bool downloadingBuildTool() const { return buildToolCancel_ != nullptr; }
@@ -618,6 +632,14 @@ private:
     /** "Downloading Gradle 9.9.3: 40%" while it is */
     std::string buildToolProgress_;
     bool buildToolDownloadFailed_ = false;
+    // New projects (NewProjectDialog.cpp)
+    std::filesystem::path defaultProjectLocation() const;
+    /** Runs Gradle or Maven to add the new project's wrapper, if both it and a JDK are there; else waits */
+    void makeWrapperWhenReady();
+    std::optional<NewProject> pendingWrapper_;
+    tmui::Dialog newProjectDialog_;
+    std::thread wrapperThread_;
+    std::shared_ptr<std::atomic<bool>> wrapperCancel_;
     std::string discoBase_ = disco::defaultBase();
     bool discoAllowFile_ = false;
     bool projectTrusted_ = false;

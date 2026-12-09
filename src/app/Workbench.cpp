@@ -161,7 +161,7 @@ char pathListSeparator()
 }
 
 const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
-    {"file", {"file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
+    {"file", {"file.newProject", "file.openFolder", "file.openRecent", "file.newFile", "file.newFolder", "file.save", "file.saveAll",
               "file.reload", "file.toggleReadOnly", "editor.close", "file.closeProject", "project.trust", "java.chooseJdk", "app.settings",
               "app.openSettingsFile", "app.quit"}},
     {"edit", {"edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.selectAll", "find.find",
@@ -1170,6 +1170,7 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
                       Tooltips::Side::Below);
     showBuildTarget();
     listen(document_->GetElementById("open-folder"), Rml::EventId::Click, [this](Rml::Event&) { pickFolder(); });
+    listen(document_->GetElementById("new-project"), Rml::EventId::Click, [this](Rml::Event&) { showNewProject(); });
     listen(document_->GetElementById("status-breadcrumb"), Rml::EventId::Click, [this](Rml::Event& event) {
         for (Rml::Element* e = event.GetTargetElement(); e; e = e->GetParentNode())
             if (const Rml::Variant* path = e->GetAttribute("data-path")) {
@@ -1208,6 +1209,10 @@ Workbench::~Workbench()
         *buildToolCancel_ = true;
     if (buildToolThread_.joinable())
         buildToolThread_.join();
+    if (wrapperCancel_)
+        *wrapperCancel_ = true;
+    if (wrapperThread_.joinable())
+        wrapperThread_.join();
     // Extensions stop first: what they ask for reaches into everything else
     extensions_.reset();
     // The servers go first, before the tabs they follow and before what asked them things: stopping a server fails
@@ -1752,6 +1757,7 @@ void Workbench::addCommands()
     auto haveEditor = [this] { return editors_->active() != nullptr; };
     auto haveProject = [this] { return hasProject(); };
 
+    commands_.add({"file.newProject", "New Project…", "File", [this] { showNewProject(); }, {}, "plus"});
     commands_.add({"file.openFolder", "Open Folder…", "File", [this] { pickFolder(); }, {}, "folder"});
     commands_.add({"file.openRecent", "Open Recent…", "File",
                    [this] {

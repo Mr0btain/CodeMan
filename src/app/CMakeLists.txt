@@ -4,6 +4,7 @@ add_executable(codeman
     EditorArea.cpp
     ExtensionManager.cpp
     JdkManager.cpp
+    NewProjectDialog.cpp
     ExtensionPanel.cpp
     FindBar.cpp
     FindInFilesView.cpp

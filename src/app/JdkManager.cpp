@@ -224,6 +224,7 @@ void Workbench::finishJdkDownload(const JdkInstallResult& result, const std::str
     // What waited for a JDK can start now
     servers_->restartMissing();
     reloadJavaBuild();
+    makeWrapperWhenReady();
 }
 
 // --- Gradle and Maven ---
@@ -315,6 +316,7 @@ void Workbench::downloadBuildTool(bool automatic)
             message("Downloaded " + label + " to " + fs::path(result.program).parent_path().parent_path().string());
             // Its tasks can be listed now, and JDT LS imports with it
             reloadJavaBuild();
+            makeWrapperWhenReady();
             if (servers_->clientById("jdtls"))
                 servers_->restart("jdtls");
         });

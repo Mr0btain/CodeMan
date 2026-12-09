@@ -12,6 +12,7 @@
 #include "dap/Debugger.hpp"
 #include "core/Sha256.hpp"
 #include "project/JdkDownload.hpp"
+#include "project/NewProject.hpp"
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
@@ -24,6 +25,8 @@
 #include "vcs/Git.hpp"
 #include "ui/TerminalElement.hpp"
 
+#include <tmui/components/Inputs.hpp>
+#include <tmui/components/Selection.hpp>
 #include <tmui/components/Snackbar.hpp>
 
 #include <tmui/tmui.hpp>
@@ -3580,6 +3583,126 @@ public:
         snap("islands-light.png");
         bench_.settings().set("theme.dark", true);
         frames(1);
+
+        // Tools included, part 4: File > New Project, last because it leaves the sample project
+        {
+            // In a document that's shown: a closed dialog's lingers, hidden, until it's unloaded
+            auto anywhere = [&](const char* id) -> Rml::Element* {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d)
+                    if (Rml::ElementDocument* document = app_.context()->GetDocument(d); document->IsVisible())
+                        if (Rml::Element* e = document->GetElementById(id))
+                            return e;
+                return nullptr;
+            };
+            auto dialogButton = [&](const std::string& text) -> Rml::Element* {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementList buttons;
+                    app_.context()->GetDocument(d)->QuerySelectorAll(buttons, ".tm-dialog tm-button");
+                    for (Rml::Element* b : buttons)
+                        if (b->GetInnerRML().find(text) != std::string::npos && b->IsVisible())
+                            return b;
+                }
+                return nullptr;
+            };
+            const fs::path where = project_.parent_path() / "new-projects";
+            bench_.commands().run("file.newProject");
+            frames(3);
+            Rml::Element* jvm = anywhere("new-project-jvm");
+            check("New Project opens its dialog, C++ first: no package or JDK to ask for",
+                  anywhere("new-project") && anywhere("new-project-name") && jvm && jvm->IsClassSet("cm-hidden") &&
+                      tmui::Segmented(anywhere("new-project-build")).value() == "cmake");
+            // Java: Gradle or Maven, a package and a JDK
+            if (Rml::Element* language = anywhere("new-project-language")) {
+                Rml::Dictionary parameters;
+                parameters["value"] = "java";
+                tmui::Segmented(language).setValue("java"); // as a click would
+                language->DispatchEvent("change", parameters);
+            }
+            frames(3);
+            Rml::Element* build = anywhere("new-project-build");
+            check("Java asks for Gradle or Maven, a package and a JDK",
+                  jvm && !jvm->IsClassSet("cm-hidden") && build && build->GetInnerRML().find("Maven") != std::string::npos &&
+                      anywhere("new-project-jdk"));
+            snap("new-project.png");
+            // Back to C++, made with the dialog's own Create
+            if (Rml::Element* language = anywhere("new-project-language")) {
+                Rml::Dictionary parameters;
+                parameters["value"] = "cpp";
+                tmui::Segmented(language).setValue("cpp"); // as a click would
+                language->DispatchEvent("change", parameters);
+            }
+            if (Rml::Element* name = anywhere("new-project-name"))
+                tmui::TextField(name).setValue("bad name");
+            if (Rml::Element* location = anywhere("new-project-location"))
+                tmui::TextField(location).setValue(where.string());
+            frames(2);
+            if (Rml::Element* create = dialogButton("Create"))
+                create->Click();
+            frames(2);
+            check("A name that can't be a folder's is refused, in the dialog",
+                  bench_.newProjectOpen() && !fs::exists(where / "bad name"));
+            if (Rml::Element* name = anywhere("new-project-name"))
+                tmui::TextField(name).setValue("hello-cpp");
+            frames(1);
+            if (Rml::Element* create = dialogButton("Create"))
+                create->Click();
+            // The dialog goes once it's faded out
+            waitFor([&] { return !bench_.newProjectOpen(); }, 3000);
+            frames(1);
+            const cm::EditorTab* tab = bench_.editors().active();
+            std::error_code same;
+            const bool opened = fs::equivalent(bench_.root(), where / "hello-cpp", same);
+            const bool shown = tab && fs::equivalent(tab->path, where / "hello-cpp/src/main.cpp", same);
+            check("Create writes a CMake project, opens it trusted, and shows its main.cpp",
+                  !bench_.newProjectOpen() && opened && bench_.projectTrusted() &&
+                      fs::is_regular_file(where / "hello-cpp/CMakeLists.txt") && shown);
+            if (!opened || !shown || bench_.newProjectOpen())
+                std::printf("       dialog %d, root %s, tab %s\n", int(bench_.newProjectOpen()),
+                            bench_.root().string().c_str(), tab ? tab->path.string().c_str() : "none");
+            snap("new-project-cpp.png");
+
+            // Kotlin with Gradle: the wrapper comes from the java pack's Gradle (here a stand-in, "downloaded")
+            const cm::Jdk* jdk = cm::pickJdk(bench_.jdks(), {}, 17);
+            if (!jdk || !jdk->compiler) {
+                std::printf("[skip] no JDK 17 or newer, so the Kotlin project checks didn't run\n");
+            } else {
+                const fs::path zip = project_.parent_path() / "fake-gradle.zip";
+                cm::writeZip(zip, {{"gradle-0.1/bin/gradle",
+                                    "#!/bin/sh\n[ \"$1\" = wrapper ] || exit 1\n[ -f settings.gradle.kts ] || exit 2\n"
+                                    "mkdir -p gradle/wrapper && echo x > gradle/wrapper/gradle-wrapper.properties\n"
+                                    "printf '#!/bin/sh\\n' > gradlew && chmod +x gradlew && echo x > gradlew.bat\n"}});
+                cm::packRegistry().addPack(
+                    R"({ "id": "selftest-gradle", "buildTools": [{ "id": "gradle", "name": "Gradle", "download": {
+                        "version": "0.1", "program": "gradle-0.1/bin/gradle", "files": { "any": { "url": ")" +
+                        cm::LspClient::fileUri(zip.string()) + R"(", "sha256": ")" + cm::sha256File(zip).value_or("") +
+                        R"(" }}}}]})",
+                    [](const std::string&) { return std::nullopt; }, "self-test");
+                bench_.settings().set("lsp.kotlin-lsp.enabled", false);
+                bench_.settings().set("tools.download", "automatic");
+                cm::NewProject kotlin;
+                kotlin.language = cm::NewProjectLanguage::Kotlin;
+                kotlin.build = cm::NewProjectBuild::Gradle;
+                kotlin.name = "hello-kotlin";
+                kotlin.location = where;
+                kotlin.package = "demo.app";
+                kotlin.javaRelease = jdk->feature;
+                std::string error;
+                const fs::path home = jdk->home;
+                const bool made = bench_.createNewProject(kotlin, home, error);
+                waitFor([&] { return !bench_.wrapperPending(); }, 20000);
+                frames(2);
+                check("A Kotlin project gets its JDK, and a Gradle wrapper from the java pack's Gradle",
+                      made && bench_.projectJdk() && bench_.projectJdk()->home == home &&
+                          fs::is_regular_file(where / "hello-kotlin/gradlew") &&
+                          fs::is_regular_file(where / "hello-kotlin/gradle/wrapper/gradle-wrapper.properties") &&
+                          !fs::exists(where / "hello-kotlin/.codeman-wrapper") && !bench_.javaBuild().wrapper.empty() &&
+                          bench_.editors().active() && bench_.editors().active()->path.filename() == "Main.kt");
+                if (!made)
+                    std::printf("       %s\n", error.c_str());
+                bench_.settings().set("tools.download", "ask");
+                bench_.settings().set("lsp.kotlin-lsp.enabled", true);
+            }
+        }
 
         return finish();
     }

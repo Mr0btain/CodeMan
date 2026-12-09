@@ -465,7 +465,7 @@ removes them, live for code extensions and after a restart for languages.
 
 ### Between Phase 8's parts 5 and 6: tools included
 
-Status: **in progress** ([TOOLS.md](TOOLS.md)). Language servers, debuggers, a JDK (Temurin by default, any other
+Status: **done** ([TOOLS.md](TOOLS.md)). Language servers, debuggers, a JDK (Temurin by default, any other
 from the foojay Disco API), Gradle and Maven, without the user installing them: downloaded on first use, or shipped
 in the full installer. File > New Project for C++ (CMake), Java (Gradle or Maven) and Kotlin (Gradle).
 

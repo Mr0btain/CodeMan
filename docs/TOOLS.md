@@ -1,6 +1,6 @@
 # Tools included (between Phase 8's parts 5 and 6)
 
-Status: **in progress**. Parts 1 to 3 are done.
+Status: **done**. Parts 1 to 4 are done.
 
 A user who opens a Java, Kotlin or C++ project shouldn't have to install anything first: not the language server,
 not a JDK, not Gradle or Maven. CodeMan gets what it needs: from inside itself in the full installer, or by
@@ -32,7 +32,8 @@ Decisions (December 2026):
   downloads (also bundled in the full installer) and runs it.
 - **Part 4: New Project.** File > New Project… and a button on the welcome screen: the language, the build tool
   (for Java), a name, a folder, a package and a JDK. It writes a hello-world project that builds, runs and tests,
-  with a Gradle or Maven wrapper, a `.gitignore` and a run configuration, then opens it, trusted.
+  with a Gradle or Maven wrapper and a `.gitignore`, then opens it, trusted (its run configurations are the ones
+  CodeMan makes from any project).
 
 ## Servers without a click (part 1)
 
@@ -108,3 +109,31 @@ Tried for real: BundleTools put Gradle and Maven in a tools folder, and both ran
 `mvn -v` on the Temurin from part 2). The self-test runs a Maven build with no mvnw against a stand-in Maven
 download, offered (`"ask"`) and then fetched by itself (`"automatic"`). Not tried: a real Gradle or Maven
 download through the app (the same code as servers), or Windows' scripts.
+
+## New Project (part 4)
+
+- **File > New Project…**, and the first button on the welcome screen. The dialog asks for the language (C++, Java,
+  Kotlin), the build (CMake; Gradle or Maven; Gradle), a name (it's the folder's: letters, digits, `-`, `_`, `.`),
+  where it goes (beside the last project, else `~/CodeManProjects`; typed or picked), and for Java and Kotlin a
+  package and a JDK: a full JDK 17 or newer that's found, or Temurin 21 to download. Mistakes show on their field;
+  a folder that's there and not empty is refused.
+- **What's made** (`src/project/NewProject.cpp`; the versions in `templateVersions`):
+  - C++: `CMakeLists.txt` (C++20, compile_commands.json), a `greeting` library, the program, and a CTest test.
+  - Java: `App` with `main` and a JUnit 6.1.3 test; Gradle (`build.gradle.kts`, the `application` plugin) or Maven
+    (`pom.xml` with `maven.compiler.release`, Surefire 3.6.1).
+  - Kotlin: `Main.kt` with `main` and a `kotlin.test` test; Gradle with the Kotlin 2.5.0 plugin.
+  - The release they compile for is the chosen JDK's (`sourceCompatibility`, Kotlin's `jvmTarget`), not a toolchain,
+    so the build never goes looking for a JDK of its own. A `.gitignore` and a README.
+- **Then** it's opened and trusted (CodeMan wrote its build), gets its JDK (or Temurin starts downloading), and its
+  main file opens. A Gradle or Maven project then gets its wrapper (Gradle 9.9.3, or Maven 3.9.16 through
+  maven-wrapper-plugin 3.3.4), made by running the java pack's pinned Gradle or Maven, downloaded first if need be
+  (unless `tools.download` is `"never"`: then whatever's installed), on that JDK. Not the PATH's: a system Gradle
+  can be years old (this machine's is 4.4.1) and can't read a Gradle 9 build. It runs in an empty folder holding only
+  a settings file, so no build script is read and nothing else is downloaded, and its files are moved in.
+
+Tried for real (December 2026, linux-arm64, Temurin 21): each of the four templates built, ran and passed its test.
+C++ with CMake and CTest; Java with Gradle (`gradlew run`, `gradlew test`), Java with Maven (`mvnw package`, its
+tests, then `java -cp`), and Kotlin with Gradle, each with its wrapper made as above. The self-test goes through the
+dialog (C++ by its Create button, a bad name refused, Java's fields) and makes a Kotlin project whose wrapper comes
+from a stand-in Gradle "download". Not tried: Windows and macOS; Java 17 or 25 builds (the templates only set the
+release).

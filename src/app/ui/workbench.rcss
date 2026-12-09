@@ -85,6 +85,11 @@ body {
     border-radius: var(--tm-radius-panel);
 }
 #welcome-actions { display: flex; flex-direction: row; gap: 8dp; margin: 8dp 0; }
+
+/* --- New Project --- */
+.cm-new-project, .cm-new-project-jvm { display: flex; flex-direction: column; gap: 12dp; }
+.cm-new-project-row { display: flex; flex-direction: row; align-items: flex-end; gap: 4dp; }
+.cm-new-project-row tm-field { flex: 1 1 0; }
 #recent-heading { margin-top: 8dp; }
 #recent-list { display: flex; flex-direction: column; gap: 2dp; max-height: 360dp; }
 .cm-recent-empty { padding: 8dp 0; }

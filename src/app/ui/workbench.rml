@@ -40,9 +40,10 @@
         <div id="welcome">
             <div id="welcome-panel" class="tm-surface">
                 <div class="tm-display">CodeMan</div>
-                <div class="tm-body tm-muted">Open a folder to start. CodeMan remembers your projects and the files you had open.</div>
+                <div class="tm-body tm-muted">Start a new project, or open a folder. CodeMan remembers your projects and the files you had open.</div>
                 <div id="welcome-actions">
-                    <tm-button id="open-folder" icon="folder">Open Folder…</tm-button>
+                    <tm-button id="new-project" icon="plus">New Project…</tm-button>
+                    <tm-button id="open-folder" icon="folder" variant="secondary">Open Folder…</tm-button>
                 </div>
                 <div class="tm-label tm-muted" id="recent-heading">Recent projects</div>
                 <div id="recent-list" class="tm-scroll"/>
