@@ -42,7 +42,8 @@ add_executable(codeman
 target_link_libraries(codeman PRIVATE codeman-ui codeman-ext RmlUi::Debugger SDL3::SDL3-static)
 target_include_directories(codeman PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 # The self-test loads the tests' own code extension
-target_compile_definitions(codeman PRIVATE CM_TEST_EXTENSIONS="${PROJECT_SOURCE_DIR}/tests/extensions")
+target_compile_definitions(codeman PRIVATE CM_TEST_EXTENSIONS="${PROJECT_SOURCE_DIR}/tests/extensions"
+                                           CM_SDK_SAMPLES="${PROJECT_SOURCE_DIR}/sdk/samples")
 
 file(GLOB_RECURSE CM_APP_UI CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ui/*")
 tmui_embed_resources(codeman NAME codeman ROOT "${CMAKE_CURRENT_SOURCE_DIR}/ui" FILES ${CM_APP_UI})

@@ -4,7 +4,7 @@ include(FetchContent)
 # --- tree-sitter: incremental parsing for highlighting, folding and outline ---
 FetchContent_Declare(treesitter
     GIT_REPOSITORY https://github.com/tree-sitter/tree-sitter.git
-    GIT_TAG v0.25.9
+    GIT_TAG v0.27.2   # the first written for wasmtime 48, which WASM grammars run in
     GIT_SHALLOW TRUE
     SOURCE_SUBDIR do-not-build   # only the sources; the library is built below
 )
@@ -204,3 +204,9 @@ if(CODEMAN_BUILD_TESTS AND NOT TARGET doctest::doctest)
 endif()
 
 include(${CMAKE_CURRENT_LIST_DIR}/Wasmtime.cmake)
+
+# Grammars built to WebAssembly (a pack's "grammar": {"wasm": ...}) run in the same wasmtime
+if(TARGET cm_wasmtime)
+    target_compile_definitions(cm_treesitter PRIVATE TREE_SITTER_FEATURE_WASM)
+    target_link_libraries(cm_treesitter PUBLIC cm_wasmtime)
+endif()

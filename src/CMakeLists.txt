@@ -39,6 +39,7 @@ add_library(codeman-core STATIC
     project/Session.cpp
     syntax/Syntax.cpp
     syntax/SymbolIndex.cpp
+    syntax/WasmGrammars.cpp
     terminal/Links.cpp
     terminal/Pty.cpp
     terminal/TerminalScreen.cpp
@@ -49,6 +50,10 @@ add_library(codeman-core STATIC
 target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
                                    PRIVATE cm_grammar_cpp cm_grammar_cmake cm_grammar_java cm_grammar_kotlin cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
+if(TARGET cm_wasmtime)
+    # Grammars built to WebAssembly run in tree-sitter's Wasm store (cm_treesitter links wasmtime for it)
+    target_compile_definitions(codeman-core PRIVATE CM_WASM_GRAMMARS)
+endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(codeman-core PRIVATE util) # forkpty
 endif()

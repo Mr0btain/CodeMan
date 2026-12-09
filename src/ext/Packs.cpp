@@ -3,8 +3,10 @@
 #include "core/Process.hpp"
 #include "core/Settings.hpp"
 #include "core/Zip.hpp"
+#include "syntax/WasmGrammars.hpp"
 
 #include <nlohmann/json.hpp>
+#include <tree_sitter/api.h>
 
 #include <algorithm>
 #include <cctype>
@@ -83,6 +85,53 @@ const TSLanguage* loadLibraryGrammar(const fs::path& library, const std::string&
         return nullptr;
     }
     return entry();
+}
+
+/** One query file's place in the text of its kind's files joined */
+struct QueryPart {
+    std::string path;
+    std::size_t start = 0;
+};
+
+/**
+ * Why [source] doesn't compile for [language], with the file, line and column, or empty if it does. Only for packs
+ * from a folder: the built-in ones are checked by tests, and compiling them all again would slow every start
+ */
+std::string queryError(const TSLanguage* language, const std::string& source, const std::vector<QueryPart>& parts)
+{
+    std::uint32_t offset = 0;
+    TSQueryError error = TSQueryErrorNone;
+    TSQuery* query = ts_query_new(language, source.data(), std::uint32_t(source.size()), &offset, &error);
+    if (query) {
+        ts_query_delete(query);
+        return {};
+    }
+    const char* what = error == TSQueryErrorSyntax      ? "a syntax error"
+                       : error == TSQueryErrorNodeType  ? "a node type the grammar doesn't have"
+                       : error == TSQueryErrorField     ? "a field the grammar doesn't have"
+                       : error == TSQueryErrorCapture   ? "a capture that isn't in the pattern"
+                       : error == TSQueryErrorStructure ? "a pattern the grammar can't match"
+                                                        : "an error";
+    const QueryPart* part = nullptr;
+    for (const QueryPart& p : parts)
+        if (p.start <= offset)
+            part = &p;
+    if (!part)
+        return what;
+    std::size_t line = 1;
+    std::size_t lineStart = part->start;
+    for (std::size_t i = part->start; i < offset && i < source.size(); ++i)
+        if (source[i] == '\n') {
+            ++line;
+            lineStart = i + 1;
+        }
+    std::size_t end = offset;
+    while (end < source.size() && end - offset < 40 && source[end] != '\n')
+        ++end;
+    while (end > offset && end < source.size() && (static_cast<unsigned char>(source[end]) & 0xC0) == 0x80)
+        --end; // not in the middle of a character
+    return part->path + ":" + std::to_string(line) + ":" + std::to_string(offset - lineStart + 1) + ": " + what +
+           (end > offset ? ", at \"" + source.substr(offset, end - offset) + "\"" : std::string());
 }
 
 std::vector<std::string> stringList(const Json& value)
@@ -373,6 +422,23 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
                 def.spec.language = builtinGrammar(name.substr(8));
             if (!def.spec.language)
                 fail("no built-in grammar \"" + name + "\"");
+        } else if (grammar.is_object() && grammar.contains("wasm")) {
+            // A grammar built to WebAssembly, in the pack's own folder
+            const Json& wasm = grammar["wasm"];
+            const fs::path path = wasm.is_string() ? fs::path(wasm.get<std::string>()) : fs::path();
+            const bool inside = !path.empty() && path.is_relative() && !path.has_root_name() &&
+                                std::none_of(path.begin(), path.end(), [](const fs::path& part) { return part == ".."; });
+            const std::string name = grammar.value("name", def.id);
+            if (folder.empty()) {
+                fail("a Wasm grammar needs a pack folder");
+            } else if (!inside || path.extension() != ".wasm") {
+                fail("\"wasm\" must be a .wasm file in the pack's folder");
+            } else {
+                std::string error;
+                def.spec.language = loadWasmGrammar(folder / path, name, error);
+                if (!def.spec.language)
+                    fail(error);
+            }
         } else if (grammar.is_object()) {
             const std::string library = grammar.value("library", std::string());
             const std::string symbol = grammar.value("symbol", "tree_sitter_" + def.id);
@@ -390,14 +456,22 @@ bool PackRegistry::addPack(const std::string& manifestText, const Reader& read, 
         const Json queries = entry.value("queries", Json::object());
         auto query = [&](const char* kind) {
             std::string text;
+            std::vector<QueryPart> parts;
             for (const std::string& path : stringList(queries.is_object() ? queries.value(kind, Json()) : Json())) {
                 const auto file = read(path);
                 if (!file) {
                     fail(std::string("no ") + kind + " query " + path);
                     continue;
                 }
+                parts.push_back({path, text.size()});
                 text += *file;
                 text += '\n';
+            }
+            if (def.spec.language && !folder.empty() && !text.empty()) {
+                if (const std::string error = queryError(def.spec.language, text, parts); !error.empty()) {
+                    fail(std::string("the ") + kind + " query doesn't compile: " + error);
+                    text.clear(); // left out, as a missing one is
+                }
             }
             return text;
         };

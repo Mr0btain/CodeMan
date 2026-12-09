@@ -1,6 +1,6 @@
 # Phase 8: Extensions v2 and the SDK
 
-Status: **in progress**. Parts 1 to 5 are done.
+Status: **done**. All six parts are in.
 
 The goal is Tier 2 from the plan: extensions with code, for what a manifest can't say. They're WebAssembly
 components run in wasmtime, each in a sandbox of its own, against an API written in WIT (`sdk/wit/`). Then an
@@ -257,7 +257,50 @@ said loading it, why it stopped, or that its manifest can't be read (it's listed
 - **Update** stages from where it came from, and asks again, saying which version it replaces. A pack put in the
   folder by hand has no origin, so it can't be updated, only replaced.
 
-## Self-test (295 of 295 pass)
+## The SDK (part 6)
+
+`sdk/` is what someone outside needs to add to CodeMan: [GUIDE.md](../sdk/GUIDE.md), which covers writing a
+language pack and a code extension, building, trying and sharing them, two templates, a sample language pack, and
+the API (`wit/`, `panels.md`).
+
+- **WebAssembly grammars.** A language's `grammar` can be `{ "wasm": "grammar/tree-sitter-x.wasm", "name": "x" }`:
+  a tree-sitter grammar built to WebAssembly, one file for every platform, whose code runs in a sandbox, where a
+  native grammar library runs with all of CodeMan's rights. It uses tree-sitter's own Wasm support, which runs on
+  wasmtime, so tree-sitter goes from 0.25.9 to **0.27.2**, the first release written for wasmtime 48, with
+  `TREE_SITTER_FEATURE_WASM` on and linked to the same wasmtime extensions use (`cmake/Dependencies.cmake`).
+  `syntax/WasmGrammars` keeps one engine; languages load through one store, under a lock, and stay loaded, as a
+  grammar library does. A store is for one thread at a time, so each parser gets its own. Making a store takes 2 to
+  5 ms here (tree-sitter compiles its small C library into each), against 0.05 ms to parse a short file again, and
+  every background parse makes a parser, so stores are kept for reuse (up to 8). Loading the Zig grammar (693 KB)
+  takes 11 ms. The `.wasm` must be in the pack's folder, at most 64 MB. Without wasmtime (`-DCODEMAN_WASM=OFF`), the
+  language loads without its grammar and says why.
+- **What a grammar can't do**: reach memory beyond its own (tree-sitter caps it at 128 MB), or anything outside it.
+  **What it still can**: run forever. tree-sitter calls a grammar's lexer and scanner directly, with no deadline,
+  and an editor parses a file it opens on the UI thread, so a grammar that loops (a broken external scanner) hangs
+  CodeMan, as a native one would. The wasmtime store is tree-sitter's own, out of reach of the epoch deadlines
+  extensions have; a limit would mean changing tree-sitter, or parsing on a thread that can be abandoned.
+- **Query errors are shown.** A pack from a folder has each kind of query compiled as it loads; one that doesn't
+  compile is an error in the Extensions log, with its file, line and column and what's wrong ("b.scm:2:4: a node
+  type the grammar doesn't have, at "nope) @x""), and is left out. Before, it was a line on stderr, and a broken
+  highlights query meant no highlighting with no reason given. Built-in packs aren't compiled again (their tests
+  compile them), so starting takes no longer.
+- **The Zig sample** (`sdk/samples/zig`): Zig, a language CodeMan has nothing for, added from outside: highlighting,
+  folding, Structure, indentation, and Go to Class and Symbol through the outline. The grammar is
+  [tree-sitter-zig](https://github.com/tree-sitter-grammars/tree-sitter-zig) v1.1.2 built with the WASI SDK 34 and
+  the flags of tree-sitter's own `build --wasm` (`build-grammar.sh`, which makes the checked-in file byte for byte),
+  with its highlights and folds queries as they are, and outline and indents queries of CodeMan's own.
+- **Templates** (`sdk/templates/cpp` and `rust`): the same extension in each, Word Count: the focused document's
+  words in the status bar, following its changes, and a Count Words command (Tools menu, Ctrl+Alt+W) for the
+  selection. Between them they use the manifest's commands, events, reading files, the status bar, messages and
+  errors. The C++ one is a CMake project for the WASI SDK's toolchain that makes its bindings with wit-bindgen's
+  C++ generator as it builds (C++23: `std::expected`, `std::optional`, `std::variant`); the Rust one uses the
+  `wit-bindgen` crate. Each has a copy of `wit/extension.wit`, so a copy of the template builds anywhere, and a
+  test checks the copies match the SDK's. `tests/extensions/build.sh` builds both templates too, and the C++ one's
+  component (53 KB) is checked in, as `hello.wasm` is, for a test that runs it in the host. The Rust one is
+  checked with `cargo check` here, but not built to WebAssembly: this machine's Rust has no `wasm32-wasip2`
+  target, so its test is skipped (with a note) until `wordcount-rust.wasm` is built.
+
+## Self-test (307 of 307 pass)
 
 On this machine (Linux arm64), without JDT LS, Gradle or kotlin-lsp set up, so their checks were skipped. The
 self-test loads the test extension as a pack from a folder and checks that it starts and adds its command, that it
@@ -354,3 +397,18 @@ the latest text while clicks don't merge.
     with anything before an `@` in its host, or an ssh one with a password, is refused: git's credential helper gives
     git what it needs. And a clone's size was only checked after git finished, so a huge repository could fill the
     disk first; now a watchdog looks at the folder four times a second and stops git once it passes the limits.
+19. **tree-sitter 0.25 couldn't use our wasmtime.** Its Wasm support was written for an older wasmtime: with 48's
+    headers the one kind of error was function references in raw values (now a pointer, not a 32-bit index).
+    tree-sitter 0.27.2 is written for 48, and nothing else in CodeMan needed changing for it.
+20. **A Wasm store costs more than a parse.** Each new store compiles tree-sitter's C library into itself: 2 to 5 ms,
+    for a parse of 0.05 ms, and a parser is made for every background parse, so it would have been most of the work
+    on every keystroke. Stores are reused now.
+21. **A broken query was invisible to the person who wrote it.** It went to stderr, and a broken highlights query
+    turned the language's grammar off. With packs written outside CodeMan, that's where authors look first, so a
+    folder pack's queries are compiled as it loads, and the error goes to the Extensions log with its place.
+22. **A language from outside gets more than it asks for.** Zig's struct showed up in Go to Class with no code for
+    it: the symbol index works from any pack's outline query. The self-test noticed (a search for `Point` found three
+    instead of two), which is how this was found.
+23. **A full rebuild at ninja's default parallelism froze the development machine** (8 cores, 14 GB, with a browser
+    open): changing tree-sitter rebuilds nearly everything, ten compiles at once ran it out of memory, and it
+    thrashed until it was restarted. Builds here use `-j4` (in CLAUDE.md).

@@ -1,0 +1,23 @@
+{
+    "id": "zig",
+    "name": "Zig",
+    "version": "0.1.0",
+    "description": "Zig: highlighting, folding, structure and indentation, with a grammar built to WebAssembly.",
+    "languages": [
+        {
+            "id": "zig",
+            "name": "Zig",
+            "extensions": [".zig", ".zon"],
+            "grammar": { "wasm": "grammar/tree-sitter-zig.wasm", "name": "zig" },
+            "queries": {
+                "highlights": ["queries/highlights.scm"],
+                "folds": ["queries/folds.scm"],
+                "outline": ["queries/outline.scm"],
+                "indents": ["queries/indents.scm"]
+            },
+            "lineComment": "//",
+            "brackets": "()[]{}",
+            "quotes": "\"'"
+        }
+    ]
+}

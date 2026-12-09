@@ -31,6 +31,10 @@ The outline and indents queries, and the C++ folds, are CodeMan's own.
 - `grammar`: `builtin:<name>` for one built into CodeMan (`cpp`, `cmake`), or
   `{ "library": "grammars/libtree-sitter-x.so", "symbol": "tree_sitter_x" }` for a grammar built as a shared
   library. The library's path is relative to the pack. On Windows it's a `.dll`, and on macOS a `.dylib`.
+  Or `{ "wasm": "grammar/tree-sitter-x.wasm", "name": "x" }` for one built to WebAssembly, which works on every
+  platform and runs in a sandbox (see [sdk/samples/zig](../sdk/samples/zig), and building one in
+  [sdk/GUIDE.md](../sdk/GUIDE.md#a-language-pack)). `name` is the grammar's (its function is `tree_sitter_<name>`),
+  the language's `id` if left out; the `.wasm` must be in the pack's folder. Prefer this to a library.
 - `queries`: each kind takes one or more files, joined in order.
   - `highlights` uses tree-sitter's capture names (`@keyword`, `@function.call`, ...). Captures starting with `_`
     are for predicates only.
@@ -152,7 +156,8 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
 - `extensions.<id>.enabled: false` in the user's settings (not a project's) turns it off: Turn Off in the Extensions
   window writes it.
 
-See [docs/PHASE8.md](../docs/PHASE8.md) for how it works, and `tests/extensions/hello` for an extension in C.
+See [sdk/GUIDE.md](../sdk/GUIDE.md) for writing one, with templates for C++ and Rust, and
+[docs/PHASE8.md](../docs/PHASE8.md) for how it works.
 
 ## Installing
 

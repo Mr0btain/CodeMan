@@ -16,6 +16,7 @@
 #include "core/Zip.hpp"
 #include "ext/Packs.hpp"
 #include "ext/WasmHost.hpp"
+#include "syntax/WasmGrammars.hpp"
 #include "CodeCompletion.hpp"
 #include "Refactoring.hpp"
 
@@ -426,6 +427,34 @@ public:
         waitFor([&] { return structure.itemCount() == 2; }, 3000);
         check("CMakeLists.txt is CMake, with its targets in Structure",
               tab && tab->language == "CMake" && tab->editor->syntax() && structure.itemCount() == 2);
+
+        // Zig, a language CodeMan doesn't know: the SDK's sample pack, its grammar in WebAssembly
+        if (cm::wasmGrammarsSupported()) {
+            writeFile(project_ / "src/main.zig", "const std = @import(\"std\");\n"
+                                                 "const Pair = struct {\n"
+                                                 "    x: i32,\n"
+                                                 "};\n"
+                                                 "pub fn main() void {\n"
+                                                 "    std.debug.print(\"hi\\n\", .{});\n"
+                                                 "}\n");
+            bench_.openAt(project_ / "src/main.zig", 0, 0);
+            frames(2);
+            tab = bench_.editors().active();
+            waitFor([&] { return structure.itemCount() == 3; }, 5000);
+            std::string first;
+            if (tab && tab->editor->syntax()) {
+                const cm::Syntax& syntax = *tab->editor->syntax();
+                for (const cm::HighlightSpan& span : syntax.highlights(tab->editor->buffer(), 0, 5))
+                    if (span.start == 0)
+                        first = syntax.kinds()[span.kind];
+            }
+            check("A .zig file is Zig, from the SDK's sample pack: highlighted, with its Structure, by a Wasm grammar",
+                  tab && tab->language == "Zig" && first == "keyword" && structure.itemCount() == 3);
+            if (first != "keyword")
+                std::printf("       language: %s, first: %s, items: %zu\n", tab ? tab->language.c_str() : "-",
+                            first.c_str(), structure.itemCount());
+            snap("zig.png");
+        }
         tools.hide("structure");
         frames(1);
 
@@ -3977,6 +4006,12 @@ int main(int argc, char** argv)
         std::random_device random;
         scratch = fs::temp_directory_path() / ("codeman-selftest-" + std::to_string(random()));
         fs::create_directories(scratch);
+    }
+    // The SDK's Zig sample, installed before the app starts, as a language pack is
+    if (options.selftest) {
+        std::error_code ec;
+        fs::create_directories(scratch / "data/extensions", ec);
+        fs::copy(fs::path(CM_SDK_SAMPLES) / "zig", scratch / "data/extensions/zig", fs::copy_options::recursive, ec);
     }
 
     tmui::AppOptions appOptions{.window = {.title = "CodeMan", .width = 1280, .height = 820},

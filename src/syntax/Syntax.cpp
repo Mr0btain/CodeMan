@@ -1,5 +1,6 @@
 #include "Syntax.hpp"
 
+#include "WasmGrammars.hpp"
 #include "core/TextBuffer.hpp"
 
 #include <tree_sitter/api.h>
@@ -401,8 +402,7 @@ struct Syntax::Impl {
             worker.join();
         if (tree)
             ts_tree_delete(tree);
-        if (parser)
-            ts_parser_delete(parser);
+        deleteParser(parser);
     }
 };
 
@@ -418,13 +418,13 @@ void Syntax::Impl::startJob()
                           outlineQuery = wantOutline ? outline : nullptr, alive = std::weak_ptr<char>(this->alive), post = this->post] {
         const auto start = Clock::now();
         TSParser* parser = ts_parser_new();
-        ts_parser_set_language(parser, language);
+        setParserLanguage(parser, language);
         TSInput input{const_cast<TextSnapshot*>(&snapshot), readSnapshot, TSInputEncodingUTF8, nullptr};
         TSParseOptions options{const_cast<std::atomic<bool>*>(&cancel), [](TSParseState* state) {
                                    return static_cast<std::atomic<bool>*>(state->payload)->load();
                                }};
         TSTree* result = ts_parser_parse_with_options(parser, old, input, options);
-        ts_parser_delete(parser);
+        deleteParser(parser);
         if (old)
             ts_tree_delete(old);
         const double ms = msSince(start);
@@ -497,7 +497,7 @@ std::unique_ptr<Syntax> Syntax::create(const LanguageSpec& spec)
     auto impl = std::make_unique<Impl>();
     impl->spec = spec;
     impl->parser = ts_parser_new();
-    if (!ts_parser_set_language(impl->parser, spec.language)) {
+    if (!setParserLanguage(impl->parser, spec.language)) {
         std::fprintf(stderr, "syntax: grammar %s has an ABI this tree-sitter can't load\n", spec.id.c_str());
         return nullptr;
     }

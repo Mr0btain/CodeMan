@@ -716,3 +716,41 @@ TEST_CASE("a tool window takes only CodeMan's markup, and only one the extension
     CHECK(r.ui.logged("panel refused: line 2: there's no element <img>"));
     CHECK(r.ui.panelMarkup == nullptr);
 }
+
+TEST_CASE("the SDK's templates run: Word Count counts the document, and the selection")
+{
+    if (!cm::ExtensionHost::available())
+        return;
+    for (const char* file : {"wordcount-cpp.wasm", "wordcount-rust.wasm"}) {
+        const std::filesystem::path path = std::filesystem::path(CM_TEST_EXTENSIONS) / file;
+        if (!std::filesystem::exists(path)) {
+            MESSAGE("not built: " << std::string(file)); // the Rust one needs cargo's wasm32-wasip2 target (tests/extensions/build.sh)
+            continue;
+        }
+        CAPTURE(file);
+        FakeUi ui;
+        ui.files["/proj/a.txt"] = "one two  three\nfour\n"; // the selection is (0,3) back to (0,1): "ne"
+        cm::ExtensionHost host(ui.services());
+        host.start("wordcount", readAll(path));
+        REQUIRE(ui.pumpUntil([&] { return !ui.started.empty(); }));
+        // Activate shows the focused document's count
+        REQUIRE(ui.pumpUntil([&] { return !ui.status.empty(); }));
+        CHECK(ui.status.back() ==
+              "wordcount/wordcount.status 4 words (Words in this document; click to count the selection) wordcount.count");
+
+        host.runCommand("wordcount", "wordcount.count");
+        REQUIRE(ui.pumpUntil([&] { return !ui.messages.empty(); }));
+        CHECK(ui.messages.back() == "1 word selected");
+
+        // It subscribed to changes: the status follows the text
+        ui.files["/proj/a.txt"] = "just one";
+        host.event({cm::ExtensionEvent::Kind::Changed, "/proj/a.txt"});
+        REQUIRE(ui.pumpUntil([&] { return ui.status.back().find(" 2 words ") != std::string::npos; }));
+
+        host.runCommand("wordcount", "wordcount.nope");
+        REQUIRE(ui.pumpUntil([&] { return ui.messages.size() == 2; }));
+        CHECK(ui.messages.back() == "no command wordcount.nope");
+        CHECK(host.state("wordcount") == cm::ExtensionHost::State::Running);
+        CHECK(ui.stopped.empty());
+    }
+}

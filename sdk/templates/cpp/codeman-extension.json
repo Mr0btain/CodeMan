@@ -1,0 +1,8 @@
+{
+    "id": "wordcount",
+    "name": "Word Count",
+    "version": "0.1.0",
+    "description": "The focused document's words in the status bar, and Count Words for the selection.",
+    "main": "extension.wasm",
+    "commands": [{ "id": "wordcount.count", "title": "Count Words", "key": "Ctrl+Alt+W", "menu": "tools" }]
+}

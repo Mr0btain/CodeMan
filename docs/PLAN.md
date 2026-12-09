@@ -443,7 +443,7 @@ servers told of files created, deleted or saved (`workspace/didChangeWatchedFile
 
 ### Phase 8: Extensions v2 and the SDK (4–6 weeks)
 
-Status: **in progress** ([PHASE8.md](PHASE8.md)). Part 1, the runtime, is done: wasmtime 48 built in from its C API
+Status: **done** ([PHASE8.md](PHASE8.md)). Part 1, the runtime, is done: wasmtime 48 built in from its C API
 release, the first WIT world (`sdk/wit/extension.wit`: log, messages, commands), packs with a `"main"` component,
 and a sandbox per extension (its own thread and store, 64 MB, 2 s a call; a trap or timeout stops only it), with
 its log in an Extensions window. Part 2, the host API, is done: the project's files (kept inside its folder, and out of
@@ -455,7 +455,10 @@ Permissions); running programs, HTTP requests, and language servers and debug ad
 elements (each a kit component; not RML, which would let an extension draw over the app) and JSON data, with events
 back to the extension. Part 5, the extension manager, is done: the Extensions window lists the packs with what's wrong
 with them, and installs from a folder, a `.cmx` archive or a git URL, asking first; turns them on and off, updates and
-removes them, live for code extensions and after a restart for languages.
+removes them, live for code extensions and after a restart for languages. Part 6, the SDK, is done: a guide
+(`sdk/GUIDE.md`), Word Count as templates in C++ and Rust, and Zig as a sample language pack with its tree-sitter
+grammar built to WebAssembly, which packs can now use (tree-sitter 0.27.2, on the same wasmtime), one file for
+every platform and run in a sandbox.
 
 - wasmtime embedded (C API, through prebuilt release artifacts so the build doesn't need a Rust toolchain).
 - The WIT host API, the permission model, and per-extension sandboxes with time and memory limits.
