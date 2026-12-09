@@ -8,6 +8,7 @@
 //   codeman --version                      prints the version and exits
 
 #include "Workbench.hpp"
+#include "core/CrashReports.hpp"
 #include "core/Process.hpp"
 #include "core/Processes.hpp"
 #include "dap/Debugger.hpp"
@@ -217,6 +218,37 @@ public:
             check("Check for Updates says when this is the newest",
                   waitFor([&] { return said("is the newest version"); }, 5000) && !bench_.availableUpdate());
             bench_.setUpdateSource(cm::kUpdateUrl, false);
+        }
+
+        // Phase 9, part 3: a crash report from last time is shown once, and Don't Send keeps it unsent
+        {
+            const fs::path crashes = bench_.dataDir() / "crashes";
+            writeFile(crashes / "crash-1800000000-42.txt",
+                      std::string("CodeMan ") + cm::kVersion + "\nSystem: test\nSignal: SIGSEGV (a bad memory access)\nStack:\n");
+            bench_.showCrashReports();
+            auto button = [&](const std::string& text) -> Rml::Element* {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                    if (!doc->IsVisible() || doc->GetInnerRML().find("CodeMan quit unexpectedly") == std::string::npos)
+                        continue;
+                    Rml::ElementList buttons;
+                    doc->QuerySelectorAll(buttons, ".tm-dialog tm-button");
+                    for (Rml::Element* b : buttons)
+                        if (b->GetInnerRML().find(text) != std::string::npos)
+                            return b;
+                }
+                return nullptr;
+            };
+            waitFor([&] { return button("Don't Send") != nullptr; }, 3000);
+            waitFor([] { return false; }, 800); // its opening animation
+            snap("crash-report.png");
+            check("A crash report from last time is offered, to report on GitHub or not",
+                  button("Report on GitHub") && button("Open Report") && button("Don't Send"));
+            click(button("Don't Send"));
+            check("Don't Send closes it and marks the report shown",
+                  waitFor([&] { return !button("Don't Send"); }, 3000) && fs::exists(crashes / "crash-1800000000-42.seen.txt") &&
+                      cm::unseenCrashReports(crashes).empty());
+            waitFor([] { return false; }, 800);
         }
 
         check("Opens the project", bench_.openProject(project_));
@@ -4111,6 +4143,11 @@ int main(int argc, char** argv)
         fs::copy(fs::path(CM_SDK_SAMPLES) / "zig", scratch / "data/extensions/zig", fs::copy_options::recursive, ec);
     }
 
+    const fs::path dataDir = !scratch.empty() ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
+    // From here on, a crash leaves a report, shown at the next start (Workbench::showCrashReports)
+    cm::installCrashHandler(dataDir / "crashes", std::string("CodeMan ") + cm::kVersion + (*cm::kBuildId ? std::string(" (") + cm::kBuildId + ")" : "") +
+                                                 "\nSystem: " + cm::systemDescription() + "\n");
+
     tmui::AppOptions appOptions{.window = {.title = "CodeMan", .width = 1280, .height = 820},
                                 .organization = "CodeMan",
                                 .appName = "CodeMan",
@@ -4139,7 +4176,6 @@ int main(int argc, char** argv)
     if (!document)
         return 1;
 
-    const fs::path dataDir = !scratch.empty() ? scratch / "data" : !options.dataDir.empty() ? fs::path(options.dataDir) : userDataDir();
     int result = 0;
     {
         cm::Workbench workbench(*app, document, dataDir);
@@ -4166,6 +4202,9 @@ int main(int argc, char** argv)
                 if (!recent.all().empty() && fs::is_directory(recent.all().front().path))
                     workbench.openProject(recent.all().front().path);
             }
+
+            // A report from last time, if CodeMan crashed
+            workbench.showCrashReports();
 
             if (!options.screenshot.empty()) {
                 for (int i = 0; i < 4; ++i) {

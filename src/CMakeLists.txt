@@ -10,6 +10,7 @@ add_library(codeman-core STATIC
     core/Settings.cpp
     core/Socket.cpp
     core/TextBuffer.cpp
+    core/CrashReports.cpp
     core/TextFile.cpp
     core/Updates.cpp
     editor/EditModel.cpp

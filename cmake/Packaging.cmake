@@ -25,8 +25,6 @@ set(CODEMAN_TOOLS_ONLY "" CACHE STRING "Only these tools in the full package (a 
 set(CODEMAN_TOOLS_JDK "21" CACHE STRING "The Temurin version the full package carries; OFF for none")
 option(CODEMAN_STATIC_RUNTIME "Link libstdc++ and libgcc statically, so a Linux package runs where the compiler's are older" OFF)
 
-set(CODEMAN_HOMEPAGE "https://github.com/Mr0btain/CodeMan" CACHE STRING "Where CodeMan's home page and releases are")
-
 set(CM_APP_ID com.mr0btain.CodeMan)
 
 # --- The icon: drawn from packaging/codeman.svg at every size, as PNGs, an .ico and an .icns ---
@@ -55,6 +53,13 @@ if(WIN32)
     target_sources(codeman PRIVATE "${CMAKE_BINARY_DIR}/codeman.rc")
     set_source_files_properties("${CMAKE_BINARY_DIR}/codeman.rc" PROPERTIES OBJECT_DEPENDS "${CM_ICONS_DIR}/codeman.ico")
     add_dependencies(codeman codeman-icons)
+endif()
+
+# A crash report's stack is module offsets (core/CrashReports): a release build keeps a PDB beside codeman.exe, which
+# the package doesn't carry, for reading them
+if(MSVC)
+    target_compile_options(codeman PRIVATE "$<$<CONFIG:Release>:/Zi>")
+    target_link_options(codeman PRIVATE "$<$<CONFIG:Release>:/DEBUG;/OPT:REF;/OPT:ICF>")
 endif()
 
 if(CODEMAN_STATIC_RUNTIME AND NOT APPLE AND NOT MSVC)

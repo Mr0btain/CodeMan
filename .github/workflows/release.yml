@@ -150,6 +150,18 @@ jobs:
             fi
           fi
 
+      # The unstripped program (and the PDB on Windows), to read a crash report's stack with: addr2line -e codeman
+      # 0x<offset> on Linux, atos on macOS. The packages carry it stripped
+      - uses: actions/upload-artifact@v4
+        with:
+          name: symbols-${{ matrix.preset }}-${{ runner.arch }}
+          path: |
+            ${{ env.BUILD }}/src/app/codeman
+            ${{ env.BUILD }}/src/app/Release/codeman.exe
+            ${{ env.BUILD }}/src/app/Release/codeman.pdb
+          if-no-files-found: error
+          retention-days: 90
+
       # The tools' archives, kept between releases: they're pinned, so the same versions are the same files
       - uses: actions/cache@v4
         with:
@@ -221,6 +233,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: packages-*
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS

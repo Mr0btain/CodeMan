@@ -207,6 +207,11 @@ public:
     bool checkingForUpdates() const { return updateThread_.joinable(); }
     /** The newer release the last check found, if any */
     const std::optional<Release>& availableUpdate() const { return availableUpdate_; }
+    /**
+     * If CodeMan crashed since it was last shown, says so and offers to report it as a GitHub issue the user reads
+     * and sends (CrashReporter.cpp). Every report there is marked shown either way
+     */
+    void showCrashReports();
     /** Where settings, sessions and downloads are kept */
     const std::filesystem::path& dataDir() const { return dataDir_; }
     /** As when a project or a server needs Java [minimum] and there's none; for the self-test */

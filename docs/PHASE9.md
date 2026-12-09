@@ -1,6 +1,6 @@
 # Phase 9: Packaging, CI and release
 
-Status: **in progress**. Parts 1 and 2 are in.
+Status: **in progress**. Parts 1 to 3 are in.
 
 The goal is a CodeMan someone can download and install like any other app, that tells them when there's a newer
 one, keeps a record when it crashes, and has CI watching how fast it starts and types.
@@ -21,7 +21,7 @@ Decisions (December 2026):
 - **Part 2: Update checks.** Asking, now and then, whether there's a newer release, and saying so; never
   downloading or installing on its own.
 - **Part 3: Crash reports.** A crash is written to a file in the data folder; at the next start the user sees it and
-  chooses whether to send it.
+  chooses whether to report it, as a GitHub issue filled in for them (decided December 2026: no server of our own).
 - **Part 4: Benchmarks in CI.** Startup time and typing latency measured in CI, so a regression shows up.
 - **Part 5: Docs for users.** Getting started, keymaps, and writing an extension (the SDK's guide, linked).
 
@@ -101,6 +101,34 @@ against a feed file standing in for GitHub's (a newer version, said once; then t
 real feed answers 404 until the first release is published, so until then Check for Updates says it couldn't reach
 it. The self-test and benchmark turn the daily check off, so they never ask the real feed.
 
+## Crash reports (part 3)
+
+- **Writing one** (`src/core/CrashReports.cpp`, installed first thing in `main`, before the window): on Linux and
+  macOS, handlers for SIGSEGV, SIGBUS, SIGFPE, SIGILL and SIGABRT, on a stack of their own (so a stack overflow is
+  reported too); on Windows an unhandled-exception filter, and abort. An exception nobody caught goes through a
+  terminate handler that keeps what it said, then aborts. The report is
+  `<data folder>/crashes/crash-<time>-<pid>.txt`, readable by the user only: the version (and build id), the system,
+  the signal or exception (and the faulting address, for a fault the kernel raised), the exception's message, and
+  the stack. The POSIX handler only does what's safe in one: everything is prepared at start, it writes with
+  `write()`, and `backtrace()` is called once at start so it doesn't load libgcc mid-crash. Then the default action
+  runs, so the system still sees the crash (exit status, core file).
+- **The stack** is each frame's module and offset (`codeman(+0x8b4090)` on Linux, `codeman.exe+0x…` on Windows).
+  Packages are stripped, so the release workflow keeps each platform's unstripped program (and on Windows a PDB,
+  from `/Zi` in release builds) as a CI artifact for 90 days, to read them with: `addr2line -f -C -e codeman 0x…`
+  on Linux, `atos` on macOS.
+- **At the next start**, after the project opens: "CodeMan quit unexpectedly", with **Report on GitHub**, **Open
+  Report** and **Don't Send**. Reporting opens a new issue at `CODEMAN_ISSUES_URL` (the homepage's `/issues/new`)
+  in the browser, its title the signal and its body the report, with a line for what the user was doing. The user's
+  home folder is written as `~`, and the URL is kept under 8,000 characters by cutting the stack from its far end,
+  saying so. Nothing is sent by CodeMan: the user reads, changes and submits the issue on GitHub. Any choice (or
+  closing it) marks every unshown report shown (`.seen.txt`); the newest 10 are kept.
+
+Tested: unit tests crash a forked child for real (SIGSEGV, and an exception thrown on a thread) and read its report,
+and check the issue URL (encoding, `~`, the cut). By hand: the real app, sent SIGSEGV, wrote its report and died of
+it; its offsets resolved to source lines with addr2line; at the next start it offered the report. The self-test
+offers a planted report and checks Don't Send. Not tried: macOS and Windows (the Windows handler hasn't been
+compiled yet), and a report through Report on GitHub in a browser.
+
 ## Findings
 
 - **About's OK button never closed it**, since Phase 1: a kit dialog's actions don't close it themselves (the kit's
@@ -108,3 +136,6 @@ it. The self-test and benchmark turn the daily check off, so they never ask the 
   self-test's new check.
 - **The kit's dialog sizes its height short** for a description of more than two lines: the actions are clipped and
   a scroll bar shows. About is kept to two lines; the fix belongs in the kit.
+- **A flaky self-test check**: "Resume runs to the end" failed once in two runs here, with the exit code in the
+  debugger's console but not yet the program's output ("area 12"): gdb's output can come after its exit event. It
+  waits for the session to end, not for the output; it predates Phase 9.

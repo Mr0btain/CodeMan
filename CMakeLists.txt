@@ -21,6 +21,9 @@ include(cmake/EmbedText.cmake)
 
 # The version, for the app to show (codeman/Version.hpp)
 set(CODEMAN_BUILD_ID "" CACHE STRING "What this build is beyond its version (CI gives a commit); empty for a release")
+set(CODEMAN_HOMEPAGE "https://github.com/Mr0btain/CodeMan" CACHE STRING "Where CodeMan's home page and releases are")
+set(CODEMAN_ISSUES_URL "${CODEMAN_HOMEPAGE}/issues/new" CACHE STRING
+    "Where a crash report becomes an issue (a GitHub repository's issues/new); empty for nowhere")
 set(CODEMAN_UPDATE_URL "https://api.github.com/repos/Mr0btain/CodeMan/releases/latest" CACHE STRING
     "Where the update check asks for the newest release: GitHub's latest-release API, or the same JSON; empty for none")
 configure_file(cmake/Version.hpp.in "${CMAKE_BINARY_DIR}/generated/codeman/Version.hpp" @ONLY)

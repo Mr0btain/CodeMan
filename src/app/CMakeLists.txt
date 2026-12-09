@@ -5,6 +5,7 @@ add_executable(codeman
     ExtensionManager.cpp
     JdkManager.cpp
     UpdateCheck.cpp
+    CrashReporter.cpp
     NewProjectDialog.cpp
     ExtensionPanel.cpp
     FindBar.cpp
