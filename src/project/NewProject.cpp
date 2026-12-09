@@ -462,6 +462,10 @@ bool createProject(const NewProject& project, std::string& error, fs::path* main
             fs::permissions(path, fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
                             fs::perm_options::add, ec);
     }
+    // Maven looks upward for a .mvn folder, and runs what's in the first one's jvm.config: this one stops it at the
+    // project, so nothing in the folders around it is read (Gradle stops at settings.gradle.kts)
+    if (project.build == NewProjectBuild::Maven)
+        fs::create_directories(folder / ".mvn", ec);
     if (mainFile) {
         const std::string dir = packagePath(project.package);
         switch (project.language) {

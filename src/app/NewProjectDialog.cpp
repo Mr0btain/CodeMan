@@ -262,8 +262,11 @@ void Workbench::makeWrapperWhenReady()
     std::error_code ec;
     fs::remove_all(work, ec);
     fs::create_directories(work, ec);
+    // Each stops its tool's search upward for a build to read: Gradle's for settings, Maven's for .mvn (jvm.config)
     if (gradle)
         writeFileAtomically(work / "settings.gradle.kts", "rootProject.name = \"" + pendingWrapper_->name + "\"\n");
+    else
+        fs::create_directories(work / ".mvn", ec);
     if (wrapperThread_.joinable())
         wrapperThread_.join();
     wrapperCancel_ = std::make_shared<std::atomic<bool>>(false);
@@ -306,6 +309,9 @@ void Workbench::makeWrapperWhenReady()
         if (moved)
             for (const char* name : {"gradlew", "gradlew.bat", "gradle", "mvnw", "mvnw.cmd", ".mvn"}) {
                 std::error_code ec;
+                // The project's own .mvn is there from the start, empty
+                if (fs::is_directory(folder / name, ec) && fs::is_empty(folder / name, ec))
+                    fs::remove(folder / name, ec);
                 if (fs::exists(work / name, ec) && !fs::exists(folder / name, ec)) {
                     fs::rename(work / name, folder / name, ec);
                     moved = moved && !ec;

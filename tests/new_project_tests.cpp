@@ -136,6 +136,9 @@ TEST_CASE("new Java and Kotlin projects")
     CHECK(build.kind == cm::JavaBuildKind::Maven);
     CHECK(build.javaRelease == 25);
     CHECK(read(dir.path / "m/pom.xml").find("<artifactId>m</artifactId>") != std::string::npos);
+    // So Maven reads no .mvn from the folders around it
+    CHECK(fs::is_directory(dir.path / "m/.mvn"));
+    CHECK(!fs::exists(dir.path / "g/.mvn"));
     CHECK(cm::newProjectWrapperCommand(maven, "mvn")[0] == "mvn");
 
     auto kotlin = project(cm::NewProjectLanguage::Kotlin, cm::NewProjectBuild::Gradle, dir.path, "k");

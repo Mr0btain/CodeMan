@@ -130,6 +130,11 @@ download through the app (the same code as servers), or Windows' scripts.
   (unless `tools.download` is `"never"`: then whatever's installed), on that JDK. Not the PATH's: a system Gradle
   can be years old (this machine's is 4.4.1) and can't read a Gradle 9 build. It runs in an empty folder holding only
   a settings file, so no build script is read and nothing else is downloaded, and its files are moved in.
+- **Nothing around it is read.** Gradle looks upward for a settings file and Maven for a `.mvn` folder, whose
+  `jvm.config` it runs the JVM with, so a project made inside someone else's folder could take up theirs. A Gradle
+  project has its own `settings.gradle.kts`, and a Maven project its own `.mvn` (empty until the wrapper fills it),
+  as does the folder the wrapper is made in. Found by a security review; with a `.mvn/jvm.config` planted one folder
+  up, Maven 3.9.16 failed to start in a folder without one, and didn't read it in a folder with one.
 
 Tried for real (December 2026, linux-arm64, Temurin 21): each of the four templates built, ran and passed its test.
 C++ with CMake and CTest; Java with Gradle (`gradlew run`, `gradlew test`), Java with Maven (`mvnw package`, its
