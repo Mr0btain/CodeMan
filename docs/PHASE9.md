@@ -1,6 +1,6 @@
 # Phase 9: Packaging, CI and release
 
-Status: **in progress**. Part 1 is in.
+Status: **in progress**. Parts 1 and 2 are in.
 
 The goal is a CodeMan someone can download and install like any other app, that tells them when there's a newer
 one, keeps a record when it crashes, and has CI watching how fast it starts and types.
@@ -77,6 +77,29 @@ CodeLLDB and java-debug bundled into `lib/codeman/tools`, and an AppImage that s
 The icons were checked by reading them back (7 sizes in the `.ico`, 11 entries in the `.icns`). The self-test opens
 About and checks the version and that OK closes it (309 of 309 pass). Not tried: the macOS and Windows packages, signing,
 notarization, and the release workflow itself, which needs a push to run; nor a full package with every tool.
+
+## Update checks (part 2)
+
+- **Where the answer comes from**: the release feed, `CODEMAN_UPDATE_URL` at configure time (in
+  `codeman/Version.hpp`), by default GitHub's latest release for `Mr0btain/CodeMan`. Its JSON gives the tag
+  (`v0.2.0`) and the release's page. Drafts and prereleases aren't latest releases, and are refused anyway. A tag that
+  isn't a plain version, or a page that isn't https, is refused, as the version is shown and the page is opened.
+  Fetched with the system's curl, as JDK lists are (`fetchText`), on a thread of its own.
+- **When**: 10 s after starting, if a day has passed since the feed last answered (`<data folder>/updates.json`; a
+  clock set back counts as a day), and whenever the user picks **Help > Check for Updates…**. `updates.check` (on
+  by default; only the user's own settings can set it, like `tools.download`) turns off the daily check, not the
+  command.
+- **What's said**: "CodeMan 0.2.0 is out (this is 0.1.0)." with **Download**, which opens the release's page in the
+  browser; nothing is downloaded or installed. A daily check says a version once (`updates.json` remembers it);
+  Check for Updates always answers, with the newest, "is the newest version", or why it couldn't check. A daily
+  check that fails says nothing and is tried at the next start.
+- **Versions** compare by their numbers (0.10 after 0.9, 1.0 the same as 1.0.0), and a version with a suffix
+  (1.0.0-rc1) comes before the same one without.
+
+Tested: unit tests for the feed's JSON, versions and the remembered state; the self-test runs Check for Updates
+against a feed file standing in for GitHub's (a newer version, said once; then the same version as this one). The
+real feed answers 404 until the first release is published, so until then Check for Updates says it couldn't reach
+it. The self-test and benchmark turn the daily check off, so they never ask the real feed.
 
 ## Findings
 

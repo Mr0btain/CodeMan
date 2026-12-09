@@ -7,5 +7,7 @@ namespace cm {
 inline constexpr const char* kVersion = "@PROJECT_VERSION@";
 /** What this build is, beyond its version: empty for a release, else what CI or the packager says (a commit) */
 inline constexpr const char* kBuildId = "@CODEMAN_BUILD_ID@";
+/** Where the update check asks for the newest release (src/core/Updates.hpp) */
+inline constexpr const char* kUpdateUrl = "@CODEMAN_UPDATE_URL@";
 
 } // namespace cm

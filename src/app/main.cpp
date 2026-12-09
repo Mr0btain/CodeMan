@@ -190,6 +190,35 @@ public:
             waitFor([] { return false; }, 800);
         }
 
+        // Phase 9, part 2: Check for Updates, against a feed standing in for GitHub's
+        {
+            const fs::path feed = project_.parent_path() / "latest-release.json";
+            auto release = [&](const std::string& version) {
+                writeFile(feed, R"({"tag_name": "v)" + version + R"(", "draft": false, "prerelease": false, "html_url": ")" +
+                                    cm::LspClient::fileUri((project_.parent_path() / "release.html").string()) + R"("})");
+            };
+            auto said = [&](const std::string& text) {
+                return !bench_.notifications().empty() && bench_.notifications().front().second.find(text) != std::string::npos;
+            };
+            bench_.setUpdateSource(cm::LspClient::fileUri(feed.string()), true);
+            release("99.0.0");
+            bench_.commands().run("help.checkForUpdates");
+            check("Check for Updates says a newer version is out, and remembers the check",
+                  waitFor([&] { return said("CodeMan 99.0.0 is out"); }, 5000) && bench_.availableUpdate() &&
+                      bench_.availableUpdate()->version == "99.0.0" &&
+                      cm::UpdateState::load(bench_.dataDir() / "updates.json").notified == "99.0.0");
+            // On its own, a version already told about isn't said again
+            const std::size_t before = bench_.notifications().size();
+            bench_.checkForUpdates(false);
+            waitFor([&] { return !bench_.checkingForUpdates(); }, 5000);
+            check("A check on its own doesn't say the same version twice", bench_.notifications().size() == before);
+            release(cm::kVersion);
+            bench_.commands().run("help.checkForUpdates");
+            check("Check for Updates says when this is the newest",
+                  waitFor([&] { return said("is the newest version"); }, 5000) && !bench_.availableUpdate());
+            bench_.setUpdateSource(cm::kUpdateUrl, false);
+        }
+
         check("Opens the project", bench_.openProject(project_));
         frames(3);
         check("The workspace replaces the welcome screen", !visible("welcome") && visible("workspace"));
@@ -4116,6 +4145,9 @@ int main(int argc, char** argv)
         cm::Workbench workbench(*app, document, dataDir);
         if (options.light)
             workbench.settings().set("theme.dark", false);
+        // Tests never ask the real release feed: the self-test stands one in where it checks
+        if (options.selftest || options.bench)
+            workbench.settings().set("updates.check", false);
 
         if (options.bench) {
             result = runBench(*app, workbench, makeSampleProject(scratch), options.benchLines);

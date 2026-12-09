@@ -474,7 +474,7 @@ in the full installer. File > New Project for C++ (CMake), Java (Gradle or Maven
 
 ### Phase 9: Packaging, CI and release (2–3 weeks, partly earlier)
 
-Status: **in progress** ([PHASE9.md](PHASE9.md)). Part 1, the packages, is in.
+Status: **in progress** ([PHASE9.md](PHASE9.md)). Parts 1 and 2, the packages and update checks, are in.
 
 - Installers: MSI or MSIX on Windows, a signed and notarized `.dmg` on macOS, AppImage and `.tar.gz` on Linux
   (Flatpak later).

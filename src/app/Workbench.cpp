@@ -192,7 +192,7 @@ const std::vector<std::pair<std::string, std::vector<std::string>>> menus = {
     {"git", {"vcs.commit", "vcs.push", "vcs.pull", "vcs.fetch", "vcs.cancelNetwork", "vcs.branches", "vcs.newBranch",
              "vcs.annotate", "vcs.showDiff", "vcs.refresh", "view.toggleCommit", "view.toggleGit"}},
     {"tools", {"extensions.install", "extensions.restart", "extensions.permissions", "view.tool.extensions"}},
-    {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.about"}},
+    {"help", {"help.quickDocumentation", "app.showDefaultSettings", "help.checkForUpdates", "help.about"}},
 };
 
 /** [text] without the spaces around it */
@@ -795,6 +795,13 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     };
 
     settings_.loadUser(dataDir_ / "settings.json");
+    // Once a day at most, a little after starting, so it never slows the start (UpdateCheck.cpp)
+    updateUrl_ = kUpdateUrl;
+    timers_->after(std::chrono::seconds(10), [this] {
+        if (settings_.getFromUser("updates.check", true) &&
+            updateCheckDue(UpdateState::load(dataDir_ / "updates.json"), std::int64_t(std::time(nullptr))))
+            checkForUpdates(false);
+    });
     // Code extensions run in a sandbox each; what they ask for happens here, on the UI thread
     ExtensionServices services;
     services.post = [this](std::function<void()> task) { app_.post(std::move(task)); };
@@ -1207,6 +1214,10 @@ Workbench::~Workbench()
         jdkThread_.join();
     if (jdkListThread_.joinable())
         jdkListThread_.join();
+    if (updateCancel_)
+        *updateCancel_ = true;
+    if (updateThread_.joinable())
+        updateThread_.join();
     if (buildToolCancel_)
         *buildToolCancel_ = true;
     if (buildToolThread_.joinable())
@@ -2236,6 +2247,8 @@ void Workbench::addCommands()
                    [this] { return hasProject() && editors_->active(); }});
 
     commands_.add({"help.about", "About CodeMan", "Help", [this] { showAbout(); }, {}, "info"});
+    commands_.add({"help.checkForUpdates", "Check for Updates…", "Help", [this] { checkForUpdates(true); },
+                   [this] { return !checkingForUpdates(); }});
     commands_.add({"extensions.permissions", "Extension Permissions\u2026", "Extensions",
                    [this] { showExtensionPermissions(); }, {}, "lock"});
     commands_.add({"extensions.install", "Install Extension\u2026", "Extensions", [this] { showInstallChoices(nullptr); },

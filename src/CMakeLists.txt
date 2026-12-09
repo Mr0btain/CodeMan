@@ -11,6 +11,7 @@ add_library(codeman-core STATIC
     core/Socket.cpp
     core/TextBuffer.cpp
     core/TextFile.cpp
+    core/Updates.cpp
     editor/EditModel.cpp
     ext/Installer.cpp
     ext/Packs.cpp

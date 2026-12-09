@@ -39,6 +39,7 @@
 #include "core/Commands.hpp"
 #include "core/FileWatcher.hpp"
 #include "core/Settings.hpp"
+#include "core/Updates.hpp"
 #include "ExtensionPanel.hpp"
 #include "ext/Installer.hpp"
 #include "ext/Packs.hpp"
@@ -196,6 +197,18 @@ public:
     void cancelJdkDownload();
     /** Where the JDK list comes from (the Disco API); [allowFile] lets a file:// stand-in serve it, for the self-test */
     void setJdkSource(const std::string& base, bool allowFile);
+    /** Where the update check asks (kUpdateUrl; a file:// URL with [allowFile], for the self-test) */
+    void setUpdateSource(const std::string& url, bool allowFile);
+    /**
+     * Asks the release feed whether there's a newer CodeMan (UpdateCheck.cpp). [asked]: the user chose Check for
+     * Updates, so the answer is always said; on its own, only a new version is, once
+     */
+    void checkForUpdates(bool asked);
+    bool checkingForUpdates() const { return updateThread_.joinable(); }
+    /** The newer release the last check found, if any */
+    const std::optional<Release>& availableUpdate() const { return availableUpdate_; }
+    /** Where settings, sessions and downloads are kept */
+    const std::filesystem::path& dataDir() const { return dataDir_; }
     /** As when a project or a server needs Java [minimum] and there's none; for the self-test */
     void needJdkForTest(int minimum) { needJdk(minimum); }
     /** The New Project dialog */
@@ -640,6 +653,13 @@ private:
     tmui::Dialog newProjectDialog_;
     std::thread wrapperThread_;
     std::shared_ptr<std::atomic<bool>> wrapperCancel_;
+    // Update checks (UpdateCheck.cpp)
+    void finishUpdateCheck(const std::optional<std::string>& text, const std::string& error, bool asked);
+    std::thread updateThread_;
+    std::shared_ptr<std::atomic<bool>> updateCancel_;
+    std::string updateUrl_;
+    bool updateAllowFile_ = false;
+    std::optional<Release> availableUpdate_;
     std::string discoBase_ = disco::defaultBase();
     bool discoAllowFile_ = false;
     bool projectTrusted_ = false;

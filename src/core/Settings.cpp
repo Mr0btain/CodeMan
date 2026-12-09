@@ -58,6 +58,9 @@ const char* const defaults = R"({
     // Language servers, debuggers, JDKs and build tools CodeMan can get for you. "download": "automatic" gets one
     // the first time a project needs it, "ask" asks first, "never" doesn't offer. Only your own settings can set it
     "tools": { "download": "automatic" },
+    // Once a day, ask CodeMan's releases whether there's a newer version, and say so once. Nothing is downloaded or
+    // installed; Help > Check for Updates asks at any time. Only your own settings can set it
+    "updates": { "check": true },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
     // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one
