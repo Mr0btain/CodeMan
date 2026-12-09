@@ -47,7 +47,8 @@ Decisions (December 2026):
   - `"never"`: only what's missing and how to install it.
   - One that fails or is cancelled isn't tried again on its own until CodeMan restarts; clicking still does.
 - **Tools that come with the app** are in `<app>/tools/<id>/<version>`, beside the executable
-  (`Contents/Resources/tools` in a macOS bundle; `CODEMAN_TOOLS` points elsewhere). They're used before a download
+  (`Contents/Resources/tools` in a macOS bundle, `<prefix>/lib/codeman/tools` when it's in `<prefix>/bin` on Linux, as
+  Phase 9's packages are laid out; `CODEMAN_TOOLS` points elsewhere). They're used before a download
   and never written to; only the version the pack pins counts, so an app update that pins a newer one downloads it
   rather than run the old one. A server on the PATH or set in `lsp.<id>.path` still comes first, as before.
 - **`cmake/BundleTools.cmake`** fills that folder for the full installer: every pinned download in `extensions/`

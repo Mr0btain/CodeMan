@@ -1,0 +1,87 @@
+# Phase 9: Packaging, CI and release
+
+Status: **in progress**. Part 1 is in.
+
+The goal is a CodeMan someone can download and install like any other app, that tells them when there's a newer
+one, keeps a record when it crashes, and has CI watching how fast it starts and types.
+
+Decisions (December 2026):
+
+- **CodeMan is MIT licensed**, like the kit (`LICENSE`). What it builds in is listed in `THIRD_PARTY_NOTICES.md`,
+  and each package carries both, with the full license texts.
+- **Two of each package**, as [TOOLS.md](TOOLS.md) decided: a small one that downloads tools on first use, and a
+  full one (`codeman-full-…`) with the language servers, debug adapters, Gradle, Maven and a JDK inside.
+
+## Parts
+
+- **Part 1: Packages.** A version, an icon and an About box; what's installed where on each platform; a `.tar.gz`
+  and an AppImage for Linux, an app bundle in a `.dmg` for macOS (signed and notarized when CI has the keys), an
+  MSI and a `.zip` for Windows; the full variants; a CI job that builds them all from a `v*` tag and makes a
+  release.
+- **Part 2: Update checks.** Asking, now and then, whether there's a newer release, and saying so; never
+  downloading or installing on its own.
+- **Part 3: Crash reports.** A crash is written to a file in the data folder; at the next start the user sees it and
+  chooses whether to send it.
+- **Part 4: Benchmarks in CI.** Startup time and typing latency measured in CI, so a regression shows up.
+- **Part 5: Docs for users.** Getting started, keymaps, and writing an extension (the SDK's guide, linked).
+
+## Packages (part 1)
+
+- **The version** is `project(CodeMan VERSION …)` in `CMakeLists.txt`, now 0.1.0, generated into
+  `codeman/Version.hpp`. `codeman --version` prints it (not on Windows, where it's a GUI program with no console to print to), and Help >
+  About shows it with the renderer. CI's packages
+  between releases add the commit (`CODEMAN_BUILD_ID`). A release tag must be `v` and that version, or the release
+  workflow stops.
+- **The icon** (`packaging/codeman.svg`: a C around a text caret) is drawn at build time by `cm-make-icons`, with
+  the lunasvg and miniz the build already has, into PNGs from 16 to 1024 px, an `.ico` (PNG entries) and an `.icns`
+  (PNG entries), so no runner needs image tools. The window's own icon is drawn from the same SVG, built in, at
+  start (Linux and Windows show it in the taskbar). On Linux the app id is `com.mr0btain.CodeMan`
+  (`SDL_SetAppMetadata`), which the desktop entry is named for, so the window is matched to it. On Windows the
+  `.ico` and the version are in the executable's resources.
+- **What's installed where** (`cmake/Packaging.cmake`, all in the `codeman` install component: the dependencies have
+  install rules of their own, headers and static libraries, that a package mustn't carry):
+  - Linux, laid out as `/usr` is: `bin/codeman`, the desktop entry, icons (hicolor, every size and the SVG) and
+    AppStream metadata under `share/`, the licenses in `share/doc/codeman`, and the full package's tools in
+    `lib/codeman/tools`. The app looks there when it's in a `bin` folder (`defaultBundledToolsRoot`).
+  - macOS: `CodeMan.app`, made at install from the plain executable (so the build folder, the self-test and CI keep
+    `src/app/codeman`), with `Info.plist`, the `.icns`, the licenses and the tools in `Contents/Resources`.
+  - Windows: `codeman.exe` with the licenses and `tools\` beside it.
+- **Licenses.** CodeMan is MIT (`LICENSE`). `THIRD_PARTY_NOTICES.md` lists what's built in, and each package carries
+  every project's own license text in `licenses/`, taken from its source at configure time; a missing one fails the
+  configure rather than ship without it.
+- **The packages** (`cpack` in the build folder):
+  - Linux: a `.tar.gz` (CPack), and an AppImage from the same install tree (`packaging/linux/make-appimage.sh`,
+    with appimagetool 1.9.1 and the type2 runtime 20251108, pinned by SHA-256). Linux packages link libstdc++ and
+    libgcc statically (`CODEMAN_STATIC_RUNTIME`) and are built on Ubuntu 22.04, so they need glibc 2.35 or newer
+    and nothing else but the system's OpenGL, X11 or Wayland libraries, which SDL loads when it starts.
+  - macOS: a `.dmg` with the app and a link to Applications.
+  - Windows: an MSI (WiX 5; a Start menu shortcut, and an upgrade code that never changes, so a newer CodeMan
+    replaces the one installed) and a `.zip`.
+- **Small and full.** `-DCODEMAN_BUNDLE_TOOLS=ON` makes install run `cmake/BundleTools.cmake` into the tools folder,
+  for `CODEMAN_TOOLS_PLATFORM`, so the package is `codeman-full-<version>-<platform>`. A macOS app is universal, but
+  its tools aren't: there are two full `.dmg`s, one per architecture. `CODEMAN_TOOLS_ONLY` and `CODEMAN_TOOLS_JDK`
+  narrow it down, for trying it out.
+- **Signing** (`packaging/sign.cmake`, run by CPack between installing and packing) happens only when the
+  environment holds the keys: on macOS every Mach-O file in the bundle (the full package's tools too) and then the
+  bundle are signed with the hardened runtime and `packaging/macos/entitlements.plist` (JIT, which wasmtime and the
+  JDK need); on Windows `codeman.exe` is signed with signtool. CI then signs the `.dmg` and notarizes and staples
+  it, and signs the MSI.
+- **The release workflow** (`.github/workflows/release.yml`): from a `v*` tag, or by hand to try it, builds each
+  platform once, packs the small package, re-configures with the tools and packs the full one (the binary is the
+  same), and for a tag makes a GitHub release with every package and a `SHA256SUMS`. The tools' downloads are cached
+  between runs.
+
+Tried for real (December 2026, linux-arm64): the install tree (desktop entry and AppStream metadata pass
+`desktop-file-validate` and `appstreamcli validate`), the `.tar.gz`, which unpacked and ran, a full install with
+CodeLLDB and java-debug bundled into `lib/codeman/tools`, and an AppImage that started and drew the welcome screen.
+The icons were checked by reading them back (7 sizes in the `.ico`, 11 entries in the `.icns`). The self-test opens
+About and checks the version and that OK closes it (309 of 309 pass). Not tried: the macOS and Windows packages, signing,
+notarization, and the release workflow itself, which needs a push to run; nor a full package with every tool.
+
+## Findings
+
+- **About's OK button never closed it**, since Phase 1: a kit dialog's actions don't close it themselves (the kit's
+  own `confirm()` closes in each action), and About's did nothing. Escape and a click outside did. Found by the
+  self-test's new check.
+- **The kit's dialog sizes its height short** for a description of more than two lines: the actions are clipped and
+  a scroll bar shows. About is kept to two lines; the fix belongs in the kit.

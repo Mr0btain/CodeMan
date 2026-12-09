@@ -6,7 +6,7 @@
 #
 # PLATFORM is a download key: linux-x86_64, linux-arm64, macos-x86_64, macos-arm64, windows-x86_64, windows-arm64
 # (default: this machine's). JDK is the Temurin version put in <OUT>/jdks (default 21; OFF for none), from the foojay
-# Disco API, checked against its SHA-256. DOWNLOADS keeps the archives between runs. ONLY limits it to some ids (a ;-list), PACKS
+# Disco API, checked against its SHA-256. DOWNLOADS keeps the archives between runs. ONLY limits it to some ids (a ;- or ,-list), PACKS
 # reads other packs than extensions/. Needs CMake 3.19 (string(JSON)).
 cmake_minimum_required(VERSION 3.19)
 
@@ -14,6 +14,7 @@ if(NOT OUT)
     message(FATAL_ERROR "Say where: -DOUT=<folder>")
 endif()
 get_filename_component(OUT "${OUT}" ABSOLUTE)
+string(REPLACE "," ";" ONLY "${ONLY}")
 if(NOT PACKS)
     get_filename_component(PACKS "${CMAKE_CURRENT_LIST_DIR}/../extensions" ABSOLUTE)
 endif()

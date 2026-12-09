@@ -265,7 +265,8 @@ std::string findServerProgram(const LanguageServerDef& def, const std::string& c
 void setServerInstallRoot(const std::filesystem::path& root);
 const std::filesystem::path& serverInstallRoot();
 /**
- * Where tools shipped with the app are: <app>/tools (Contents/Resources/tools on macOS), laid out as the install
+ * Where tools shipped with the app are: <app>/tools (Contents/Resources/tools on macOS, <prefix>/lib/codeman/tools
+ * when the executable is in a bin folder on Linux), laid out as the install
  * root is (<id>/<version>). Read-only: they're used, never written. Empty: none
  */
 void setBundledToolsRoot(const std::filesystem::path& root);

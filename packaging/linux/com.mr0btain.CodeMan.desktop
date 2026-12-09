@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=CodeMan
+GenericName=Integrated Development Environment
+Comment=An IDE for C, C++, Java and Kotlin
+Exec=codeman %F
+Icon=com.mr0btain.CodeMan
+Terminal=false
+Categories=Development;IDE;
+Keywords=C;C++;CMake;Java;Kotlin;IDE;Editor;
+MimeType=inode/directory;text/x-c;text/x-c++;text/x-chdr;text/x-c++hdr;text/x-cmake;text/x-java;text/x-kotlin;
+StartupWMClass=com.mr0btain.CodeMan
+StartupNotify=true

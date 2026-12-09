@@ -5,6 +5,7 @@
 //   codeman --screenshot out.png [folder]  renders one frame to a PNG and exits
 //   codeman --selftest [dir]               drives the app with SDL events, checks what happens, exits 0 if all pass
 //   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
+//   codeman --version                      prints the version and exits
 
 #include "Workbench.hpp"
 #include "core/Process.hpp"
@@ -32,6 +33,9 @@
 
 #include <tmui/tmui.hpp>
 
+#include <codeman/Version.hpp>
+#include <lunasvg.h>
+
 #include <RmlUi/Core.h>
 #include <RmlUi/Debugger.h>
 #include <SDL3/SDL.h>
@@ -49,6 +53,9 @@
 
 TMUI_DECLARE_RESOURCES(codeman)
 
+// packaging/codeman.svg, built in (cmake/Packaging.cmake)
+extern "C" const char cm_text_app_icon[];
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -62,6 +69,7 @@ struct Options {
     std::size_t benchLines = 1'000'000;
     std::string selftestDir;
     bool light = false;
+    bool version = false;
 };
 
 Options parseArgs(int argc, char** argv)
@@ -80,6 +88,8 @@ Options parseArgs(int argc, char** argv)
                 options.benchLines = std::stoul(next());
         } else if (arg == "--light")
             options.light = true;
+        else if (arg == "--version")
+            options.version = true;
         else if (arg == "--selftest") {
             options.selftest = true;
             if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -88,6 +98,22 @@ Options parseArgs(int argc, char** argv)
             options.folder = arg;
     }
     return options;
+}
+
+/** The window's icon, drawn from the app's SVG: what the taskbar and the window switcher show on Linux and Windows */
+void setWindowIcon(SDL_Window* window)
+{
+    std::unique_ptr<lunasvg::Document> svg = lunasvg::Document::loadFromData(cm_text_app_icon);
+    if (!svg)
+        return;
+    lunasvg::Bitmap bitmap = svg->renderToBitmap(256, 256);
+    if (bitmap.isNull())
+        return;
+    bitmap.convertToRGBA();
+    if (SDL_Surface* surface = SDL_CreateSurfaceFrom(bitmap.width(), bitmap.height(), SDL_PIXELFORMAT_RGBA32, bitmap.data(), bitmap.stride())) {
+        SDL_SetWindowIcon(window, surface);
+        SDL_DestroySurface(surface);
+    }
 }
 
 fs::path userDataDir()
@@ -127,6 +153,42 @@ public:
         frames(3);
         snap("welcome.png");
         check("Starts on the welcome screen", visible("welcome") && !visible("workspace"));
+
+        // Phase 9: Help > About says which version this is
+        {
+            // The About dialog's text and its OK button, while it's shown
+            auto about = [&](Rml::Element** ok) {
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    // A closed dialog's document lingers, hidden, until it's unloaded
+                    Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                    if (!doc->IsVisible())
+                        continue;
+                    Rml::ElementList dialogs;
+                    doc->QuerySelectorAll(dialogs, ".tm-dialog");
+                    for (Rml::Element* dialog : dialogs) {
+                        if (!dialog->IsVisible() || dialog->GetInnerRML().find("An IDE for C, C++, Java and Kotlin") == std::string::npos)
+                            continue;
+                        Rml::ElementList buttons;
+                        dialog->QuerySelectorAll(buttons, "tm-button");
+                        for (Rml::Element* b : buttons)
+                            if (b->GetInnerRML().find("OK") != std::string::npos)
+                                *ok = b;
+                        return dialog->GetInnerRML();
+                    }
+                }
+                return std::string();
+            };
+            bench_.commands().run("help.about");
+            Rml::Element* ok = nullptr;
+            waitFor([&] { return !about(&ok).empty(); }, 3000);
+            waitFor([] { return false; }, 800); // its opening animation, which runs on the clock
+            snap("about.png");
+            check("About shows CodeMan's version", about(&ok).find(std::string("Version ") + cm::kVersion) != std::string::npos && ok);
+            click(ok);
+            Rml::Element* ignored = nullptr;
+            check("OK closes it", waitFor([&] { return about(&ignored).empty(); }, 3000));
+            waitFor([] { return false; }, 800);
+        }
 
         check("Opens the project", bench_.openProject(project_));
         frames(3);
@@ -3998,7 +4060,13 @@ fs::path makeSampleProject(const fs::path& base)
 int main(int argc, char** argv)
 {
     const Options options = parseArgs(argc, argv);
+    if (options.version) {
+        std::printf("CodeMan %s%s%s\n", cm::kVersion, *cm::kBuildId ? " " : "", cm::kBuildId);
+        return 0;
+    }
     tmui::Resources::mount("codeman", TMUI_RESOURCES(codeman));
+    // The id the desktop entry is named for (packaging/linux), which Wayland and X11 match the window to
+    SDL_SetAppMetadata("CodeMan", cm::kVersion, "com.mr0btain.CodeMan");
 
     // Self-tests use a throwaway data folder and project, so they never touch the user's
     fs::path scratch;
@@ -4024,6 +4092,7 @@ int main(int argc, char** argv)
     auto app = tmui::App::create(appOptions);
     if (!app)
         return 1;
+    setWindowIcon(app->window().sdlWindow());
     Rml::Debugger::Initialise(app->context());
     cm::EditorElement::registerElement();
     cm::TerminalElement::registerElement();

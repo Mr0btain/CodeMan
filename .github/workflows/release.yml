@@ -1,0 +1,230 @@
+# Packages CodeMan for every platform (Phase 9, part 1; cmake/Packaging.cmake) and, for a v* tag, makes a GitHub
+# release of them. Run by hand (workflow_dispatch) to try the packaging without releasing.
+#
+#   Linux:   .tar.gz and AppImage, x64 and arm64, built on Ubuntu 22.04 so they run on glibc 2.35 and newer
+#   macOS:   .dmg, a universal app; the full packages are one per architecture, as their tools are
+#   Windows: MSI and .zip, x64 and arm64
+#
+# Each comes small (tools download on first use) and full (codeman-full-*: the tools inside). Signing happens when
+# the repository has the secrets, and is skipped otherwise:
+#   macOS:   MACOS_CERTIFICATE (a Developer ID Application .p12, base64), MACOS_CERTIFICATE_PASSWORD, and for
+#            notarizing APPLE_ID, APPLE_TEAM_ID and APPLE_APP_PASSWORD (an app-specific password)
+#   Windows: WINDOWS_CERTIFICATE (a code signing .pfx, base64) and WINDOWS_CERTIFICATE_PASSWORD
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x64, runner: ubuntu-22.04, preset: release, tools: linux-x86_64 }
+          - { name: Linux arm64, runner: ubuntu-22.04-arm, preset: release, tools: linux-arm64 }
+          - { name: macOS, runner: macos-latest, preset: macos-universal, tools: "macos-arm64 macos-x86_64" }
+          - { name: Windows x64, runner: windows-latest, preset: windows-x64, tools: windows-x86_64 }
+          - { name: Windows arm64, runner: windows-11-arm, preset: windows-arm64, tools: windows-arm64 }
+    env:
+      BUILD: build/${{ matrix.preset }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # A tag must name the version in CMakeLists.txt, so a release is never mislabelled
+      - name: Version
+        run: |
+          version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+              echo "::error::The tag $GITHUB_REF_NAME isn't v$version, the version in CMakeLists.txt"
+              exit 1
+            fi
+            echo "BUILD_ID=" >> "$GITHUB_ENV"
+          else
+            echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+          fi
+
+      # GCC 12 for C++20; SDL3's X11 and Wayland video, input method and udev support
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build g++-12 \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+            libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+            libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+          echo "CC=gcc-12" >> "$GITHUB_ENV"
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
+
+      - name: macOS packages
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      # WiX 5 (CPack's WIX generator with CPACK_WIX_VERSION 4 takes the WiX .NET tool, 4 or newer)
+      - name: Windows packages
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add --global WixToolset.UI.wixext/5.0.2
+
+      - name: Signing keys (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$MACOS_CERTIFICATE" ]]; then
+            echo "No MACOS_CERTIFICATE: the packages won't be signed"
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 16)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+          echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+
+      - name: Signing keys (Windows)
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+            echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+            exit 0
+          fi
+          echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+          echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+          echo "CODEMAN_WINDOWS_SIGN_PASSWORD=$WINDOWS_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          # signtool comes with the Windows SDK; the newest one's, for this machine
+          arch=x64; [[ "${{ matrix.preset }}" == windows-arm64 ]] && arch=arm64
+          signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+          echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+
+      - name: Configure
+        run: >
+          cmake --preset ${{ matrix.preset }} -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF
+          -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }}
+          -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} --parallel --target codeman codeman-icons
+
+      - name: Check the build
+        if: runner.os != 'Windows'
+        run: |
+          app=$BUILD/src/app/codeman
+          "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+            if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+              echo "::error::codeman links the compiler's runtime dynamically"
+              exit 1
+            fi
+            glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+            echo "Needs glibc $glibc"
+            if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+              echo "::error::codeman needs glibc $glibc, newer than 2.35"
+              exit 1
+            fi
+          fi
+
+      # The tools' archives, kept between releases: they're pinned, so the same versions are the same files
+      - uses: actions/cache@v4
+        with:
+          path: tool-downloads
+          key: tools-${{ matrix.tools }}-${{ hashFiles('extensions/*/codeman-extension.json', 'cmake/BundleTools.cmake') }}
+
+      - name: Small packages
+        run: |
+          mkdir -p dist
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-${{ matrix.tools }}.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+
+      - name: Full packages
+        run: |
+          for tools in ${{ matrix.tools }}; do
+            cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+            (cd "$BUILD" && cpack -C Release)
+            cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+            if [[ "$RUNNER_OS" == Linux ]]; then
+              cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+              packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+            fi
+          done
+          ls -la dist
+
+      # The .dmg is signed and sent to Apple; stapling the ticket lets it open offline
+      - name: Notarize (macOS)
+        if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          for dmg in dist/*.dmg; do
+            codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+            if [[ -n "$APPLE_ID" ]]; then
+              xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+                --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+              xcrun stapler staple "$dmg"
+            fi
+          done
+
+      - name: Sign the installers (Windows)
+        if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+        run: |
+          for msi in dist/*.msi; do
+            signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+              //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.preset }}-${{ runner.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "CodeMan ${GITHUB_REF_NAME#v}" --generate-notes

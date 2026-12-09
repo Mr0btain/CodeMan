@@ -253,7 +253,10 @@ TEST_CASE("a debug adapter's download: from a pack, installed and found")
     fs::remove_all(dir.path / "app/tools/codelldb/1.12.3");
     CHECK(cm::installedProgram(def->id, def->download) == result.program);
     cm::setBundledToolsRoot({});
-    CHECK(cm::defaultBundledToolsRoot("/opt/codeman/bin") == fs::path("/opt/codeman/bin/tools"));
+    CHECK(cm::defaultBundledToolsRoot("/opt/codeman") == fs::path("/opt/codeman/tools"));
+#if !defined(__APPLE__) && !defined(_WIN32)
+    CHECK(cm::defaultBundledToolsRoot("/opt/codeman/bin") == fs::path("/opt/codeman/lib/codeman/tools"));
+#endif
 #ifdef __APPLE__
     CHECK(cm::defaultBundledToolsRoot("/Applications/CodeMan.app/Contents/MacOS") ==
           fs::path("/Applications/CodeMan.app/Contents/Resources/tools"));

@@ -1,0 +1,30 @@
+// The executable's icon, and the version Explorer shows in its properties
+#include <winver.h>
+
+1 ICON "@CM_ICONS_DIR@/codeman.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "Mr0btain"
+            VALUE "FileDescription", "CodeMan"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "InternalName", "codeman"
+            VALUE "LegalCopyright", "Copyright (c) 2026 Mr0btain. MIT License."
+            VALUE "OriginalFilename", "codeman.exe"
+            VALUE "ProductName", "CodeMan"
+            VALUE "ProductVersion", "@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

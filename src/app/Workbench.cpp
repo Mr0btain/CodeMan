@@ -1,5 +1,7 @@
 #include "Workbench.hpp"
 
+#include <codeman/Version.hpp>
+
 #include "ui/Listen.hpp"
 
 #include <tmui/App.hpp>
@@ -3136,12 +3138,17 @@ void Workbench::showSettings()
 
 void Workbench::showAbout()
 {
+    std::string version = std::string("Version ") + kVersion;
+    if (*kBuildId)
+        version += std::string(" (") + kBuildId + ")";
     tmui::Dialog dialog = tmui::Dialog::open(
         app_.context(), {.title = "CodeMan",
-                         .description = "An IDE for C and C++, with Kotlin and Java to come. Version 0.2.5, Phase 2.5: the "
-                                        "workbench look and tool-window bars. Built on Tm-UI-Kit-Cpp, RmlUi, SDL and "
-                                        "tree-sitter."});
-    dialog.addAction("OK", {.variant = tmui::Variant::Primary}, [] {});
+                         // Two lines at most: the kit's dialog clips a longer text (PHASE9.md, findings)
+                         .description = version + ", " + app_.window().rendererName() +
+                                        ". An IDE for C, C++, Java and Kotlin. MIT License; what's built in is in "
+                                        "THIRD_PARTY_NOTICES.md."});
+    // A dialog's actions don't close it themselves
+    dialog.addAction("OK", {.variant = tmui::Variant::Primary}, [dialog]() mutable { dialog.close(); });
 }
 
 // --- Welcome screen and projects ---

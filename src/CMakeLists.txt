@@ -47,7 +47,7 @@ add_library(codeman-core STATIC
     vcs/Git.cpp
     vcs/LineDiff.cpp
 )
-target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(codeman-core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(codeman-core PUBLIC cm_treesitter nlohmann_json::nlohmann_json
                                    PRIVATE cm_grammar_cpp cm_grammar_cmake cm_grammar_java cm_grammar_kotlin cm_miniz cm_vterm efsw pcre2-8-static ${CMAKE_DL_LIBS})
 if(TARGET cm_wasmtime)

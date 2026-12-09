@@ -25,6 +25,10 @@ ctest --test-dir build/dev                               # unit tests + the kit'
 ./build/dev/src/app/codeman [folder]                      # the IDE
 ./build/dev/src/app/codeman --selftest <snapshot dir>     # drives the real app with SDL events; exits 0 if all pass
 ./build/dev/src/app/codeman --bench                       # scroll timings, 1,000,000-line file
+
+cd build/dev && cpack                                     # this platform's packages (cmake/Packaging.cmake)
+cmake --install build/dev --component codeman --prefix <folder>   # what a package holds
+packaging/linux/make-appimage.sh <installed folder> <out.AppImage>
 ```
 
 - The self-test is a long run (up to ~20 minutes). Run it in the background with a timeout and write its output
@@ -33,6 +37,10 @@ ctest --test-dir build/dev                               # unit tests + the kit'
   (`.github/workflows/ci.yml`) builds all five targets, runs the tests everywhere, and runs the self-test under
   Xvfb on Linux.
 - The kit comes from `../Tm-UI-Kit-Cpp` if that checkout exists, otherwise from the tag in `CMakeLists.txt`.
+- Packaging (Phase 9, `docs/PHASE9.md`): install rules are in the `codeman` component, since the dependencies have
+  their own. `-DCODEMAN_BUNDLE_TOOLS=ON` makes the full package (the tools inside, from `cmake/BundleTools.cmake`;
+  a large download). `.github/workflows/release.yml` builds every package from a `v*` tag, which must match the
+  version in `CMakeLists.txt`.
 - `-DCODEMAN_WASM=OFF` builds without wasmtime. Code extensions still load as packs, but they report that they
   can't run.
 - `tmui_check_rules` (in ctest) enforces that `src/ui`, `src/app` and `spike/ui` style only through the kit: no

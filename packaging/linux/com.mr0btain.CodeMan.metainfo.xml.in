@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.mr0btain.CodeMan</id>
+  <name>CodeMan</name>
+  <summary>An IDE for C, C++, Java and Kotlin</summary>
+  <developer id="com.mr0btain">
+    <name>Mr0btain</name>
+  </developer>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      CodeMan is an IDE in the spirit of IntelliJ IDEA and CLion. It edits, builds, runs, tests and debugs C and C++
+      projects (CMake and Make), and Java and Kotlin projects (Gradle and Maven), with language servers it downloads
+      when the system has none. Other languages come in as extensions.
+    </p>
+  </description>
+  <url type="homepage">@CODEMAN_HOMEPAGE@</url>
+  <launchable type="desktop-id">com.mr0btain.CodeMan.desktop</launchable>
+  <provides>
+    <binary>codeman</binary>
+  </provides>
+  <categories>
+    <category>Development</category>
+    <category>IDE</category>
+  </categories>
+  <releases>
+    <release version="@PROJECT_VERSION@" date="@CM_RELEASE_DATE@"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -37,3 +37,15 @@ ctest --test-dir build/release
 
 Builds for Windows (x64, arm64), Linux (x64, arm64) and macOS (universal). The UI kit comes from a checkout at
 `../Tm-UI-Kit-Cpp` if there is one, otherwise from GitHub at the release pinned in `CMakeLists.txt`.
+
+## Packages
+
+`cpack` in a build folder makes this platform's packages: a `.tar.gz` on Linux (and an AppImage with
+`packaging/linux/make-appimage.sh`), a `.dmg` on macOS, an MSI and a `.zip` on Windows. `-DCODEMAN_BUNDLE_TOOLS=ON`
+makes the full ones, with the language servers, debuggers, Gradle, Maven and a JDK inside. A `v*` tag builds them
+all in CI and makes a release. See [docs/PHASE9.md](docs/PHASE9.md).
+
+## License
+
+CodeMan is MIT licensed (see [LICENSE](LICENSE)). What it builds in is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

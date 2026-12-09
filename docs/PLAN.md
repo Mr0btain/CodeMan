@@ -474,6 +474,8 @@ in the full installer. File > New Project for C++ (CMake), Java (Gradle or Maven
 
 ### Phase 9: Packaging, CI and release (2–3 weeks, partly earlier)
 
+Status: **in progress** ([PHASE9.md](PHASE9.md)). Part 1, the packages, is in.
+
 - Installers: MSI or MSIX on Windows, a signed and notarized `.dmg` on macOS, AppImage and `.tar.gz` on Linux
   (Flatpak later).
 - Update checks. Crash reports written locally, with the user choosing whether to send them.
@@ -504,7 +506,7 @@ in the full installer. File > New Project for C++ (CMake), Java (Gradle or Maven
    installer, or the CodeLLDB CodeMan downloads), which reads PDBs with its own reader. gdb is never chosen for it.
    Microsoft's own adapter (`vsdbg`) is licensed for Microsoft products only, so it can't be used. What LLDB lacks is
    `.natvis`: standard library types show their insides. Revisit if that's too rough in use.
-3. **License** for CodeMan: MIT like the kit, or something else (Apache-2.0, or a copyleft license)?
+3. **License** for CodeMan: decided in Phase 9, MIT like the kit (`LICENSE`, `THIRD_PARTY_NOTICES.md`).
 4. **Extension languages:** is Rust plus C/C++ enough for Tier 2 authors at first, or does Kotlin/Wasm matter early,
    given the Kotlin audience?
 5. **Grammar delivery:** WASM-only for third-party grammars (simplest for authors), or allow native libraries too?

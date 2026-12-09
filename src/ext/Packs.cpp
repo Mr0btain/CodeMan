@@ -808,6 +808,11 @@ fs::path defaultBundledToolsRoot(const fs::path& executableFolder)
     // CodeMan.app/Contents/MacOS/codeman: the tools are resources
     if (executableFolder.filename() == "MacOS")
         return executableFolder.parent_path() / "Resources" / "tools";
+#elif !defined(_WIN32)
+    // Linux packages are laid out as /usr is (the .tar.gz and the AppImage): <prefix>/bin/codeman, and the tools in
+    // <prefix>/lib/codeman/tools
+    if (executableFolder.filename() == "bin")
+        return executableFolder.parent_path() / "lib" / "codeman" / "tools";
 #endif
     return executableFolder / "tools";
 }
