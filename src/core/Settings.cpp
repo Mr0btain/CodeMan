@@ -63,7 +63,8 @@ const char* const defaults = R"({
     "updates": { "check": true },
     // Open the last project when CodeMan starts without one named
     "startup": { "reopenLastProject": true },
-    // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one
+    // Shortcuts that differ from the IntelliJ-style defaults: { "command.id": "Ctrl+Shift+X" }, "" to remove one.
+    // Only your own settings can set them
     "keybindings": {}
 }
 )";

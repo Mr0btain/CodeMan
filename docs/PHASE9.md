@@ -1,6 +1,8 @@
 # Phase 9: Packaging, CI and release
 
-Status: **in progress**. Parts 1 to 4 are in.
+Status: **written**: all five parts are in. Not yet tried, as they need other machines or a push: the macOS and
+Windows packages and crash handlers, signing and notarization, and the release and benchmark workflows themselves
+(each part says what was tried).
 
 The goal is a CodeMan someone can download and install like any other app, that tells them when there's a newer
 one, keeps a record when it crashes, and has CI watching how fast it starts and types.
@@ -154,6 +156,27 @@ before the window is up); a keystroke to its frame 1.9–2.1 ms median, 6–8 ms
 typing in the 1,000,000-line file 3–4 ms median; scrolling it 2–5 ms a frame median. **The budgets are first
 guesses**, 10 to 25 times these, as CI's software renderer hasn't been measured yet: tighten them once CI's own
 numbers are in. Not tried: the CI steps themselves (they need a push), macOS and Windows.
+
+## Docs for users (part 5)
+
+- **`docs/user/`**, linked from the README, which now starts with what CodeMan does and where to download it:
+  - `getting-started.md`: the packages and installing them, the first start and New Project, trusting a project,
+    getting around, the languages and their tools, building, running, debugging and testing, git, the data folder,
+    update checks and crash reports, uninstalling;
+  - `keymap.md`: every default shortcut on Windows and Linux and on macOS, by menu, with the command ids, and how to
+    change them in `keybindings`;
+  - `settings.md`: every setting, its default, and which ones only the user's own settings can set;
+  - `extensions.md`: installing, permissions and managing, and writing one, which links to the SDK's guide.
+- **They're tested** (`tests/docs_tests.cpp`), so they can't drift from the code: `keymap.md`'s table must list
+  exactly `Keymap::defaults()` for this platform (on macOS, its macOS column), `settings.md` must name every
+  default setting, and every relative link in the user docs and the README must lead to a file. Breaking a row or a
+  setting on purpose fails them.
+- **Fixed on the way**, from checking what the docs say against what the code does:
+  - **A project's settings could change shortcuts**, so a cloned `.codeman/settings.json` could put Trust Project
+    or Push on `Ctrl+S`. `keybindings` is now read from the user's own settings only, like every setting that can
+    make something run. The self-test checks it.
+  - **The Settings dialog's Done did nothing**, and Open settings.json left the dialog over the file: the same bug
+    About's OK had in part 1 (a dialog's action must close it). The self-test now opens Settings and clicks Done.
 
 ## Findings
 

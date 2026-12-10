@@ -162,8 +162,8 @@ public:
 
         // Phase 9: Help > About says which version this is
         {
-            // The About dialog's text and its OK button, while it's shown
-            auto about = [&](Rml::Element** ok) {
+            // A shown dialog with [text] in it, and its button labelled [label]; null if there's none
+            auto shownDialog = [&](const std::string& text, const std::string& label, Rml::Element** button) -> Rml::Element* {
                 for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
                     // A closed dialog's document lingers, hidden, until it's unloaded
                     Rml::ElementDocument* doc = app_.context()->GetDocument(d);
@@ -172,17 +172,22 @@ public:
                     Rml::ElementList dialogs;
                     doc->QuerySelectorAll(dialogs, ".tm-dialog");
                     for (Rml::Element* dialog : dialogs) {
-                        if (!dialog->IsVisible() || dialog->GetInnerRML().find("An IDE for C, C++, Java and Kotlin") == std::string::npos)
+                        if (!dialog->IsVisible() || dialog->GetInnerRML().find(text) == std::string::npos)
                             continue;
                         Rml::ElementList buttons;
                         dialog->QuerySelectorAll(buttons, "tm-button");
                         for (Rml::Element* b : buttons)
-                            if (b->GetInnerRML().find("OK") != std::string::npos)
-                                *ok = b;
-                        return dialog->GetInnerRML();
+                            if (b->GetInnerRML().find(label) != std::string::npos)
+                                *button = b;
+                        return dialog;
                     }
                 }
-                return std::string();
+                return nullptr;
+            };
+            // The About dialog's text and its OK button, while it's shown
+            auto about = [&](Rml::Element** ok) {
+                Rml::Element* dialog = shownDialog("An IDE for C, C++, Java and Kotlin", "OK", ok);
+                return dialog ? dialog->GetInnerRML() : std::string();
             };
             bench_.commands().run("help.about");
             Rml::Element* ok = nullptr;
@@ -193,6 +198,17 @@ public:
             click(ok);
             Rml::Element* ignored = nullptr;
             check("OK closes it", waitFor([&] { return about(&ignored).empty(); }, 3000));
+            waitFor([] { return false; }, 800);
+
+            // Settings: its Done button closes it (its actions once did nothing, like About's OK)
+            Rml::Element* done = nullptr;
+            const char* const note = "Everything else, including shortcuts";
+            bench_.commands().run("app.settings");
+            waitFor([&] { return shownDialog(note, "Done", &done) != nullptr; }, 3000);
+            waitFor([] { return false; }, 800);
+            check("Settings opens, with a Done button", shownDialog(note, "Done", &done) && done);
+            click(done);
+            check("Done closes Settings", waitFor([&] { return !shownDialog(note, "Done", &ignored); }, 3000));
             waitFor([] { return false; }, 800);
         }
 
@@ -1051,9 +1067,14 @@ public:
             // One of the app's own, under the extension's prefix: the extension tries to add it too
             commands.add({"hello.taken", "Taken", "Self-test", [] {}});
             // Part 3: a project's settings that would grant the permission it asks for, which they can't
+            // Phase 9, part 5: and a shortcut, which they can't set either (Ctrl+S trusting the project, say)
             writeFile(project_ / ".codeman/settings.json",
-                      R"({ "extensions": { "permissions": { "hello": { "process": true } } } })");
+                      R"({ "extensions": { "permissions": { "hello": { "process": true } } },
+                           "keybindings": { "project.trust": "Mod+S" } })");
             bench_.settings().reload();
+            check("A project's settings can't change shortcuts",
+                  bench_.keymap().commandFor(*cm::KeyChord::parse("Mod+S")) == "file.save" &&
+                      bench_.keymap().shortcutText("project.trust").empty());
             bench_.loadExtensions(packs);
             check("Commands it declares are there before it starts, with their keys",
                   commands.find("hello.files") && commands.find("hello.files")->title == "Hello Files" &&

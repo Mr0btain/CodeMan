@@ -3066,7 +3066,8 @@ void Workbench::applySettings()
     if (annotations_)
         annotations_->settingsChanged();
     keymap_ = Keymap::defaults();
-    keymap_.applyOverrides(settings_.value("keybindings"));
+    // The user's own only: a project's shortcuts could put Trust Project or Push on keys the user presses anyway
+    keymap_.applyOverrides(settings_.userValue("keybindings"));
     editors_->emptyHints = {{"Search Everywhere", "Double Shift"},
                             {"Go to File", keymap_.shortcutText("navigate.gotoFile")},
                             {"Find Action", keymap_.shortcutText("navigate.findAction")},
@@ -3145,8 +3146,12 @@ void Workbench::showSettings()
     note->SetInnerRML(escapeRml("Everything else, including shortcuts and excluded files, is in settings.json. A project "
                                 "can have its own in .codeman/settings.json."));
 
-    dialog.addAction("Open settings.json", {.variant = tmui::Variant::Ghost}, [this] { openUserSettings(); });
-    dialog.addAction("Done", {.variant = tmui::Variant::Primary}, [] {});
+    // A dialog's actions don't close it themselves
+    dialog.addAction("Open settings.json", {.variant = tmui::Variant::Ghost}, [this, dialog]() mutable {
+        dialog.close();
+        openUserSettings();
+    });
+    dialog.addAction("Done", {.variant = tmui::Variant::Primary}, [dialog]() mutable { dialog.close(); });
 }
 
 void Workbench::showAbout()

@@ -4,32 +4,32 @@ An IDE in the spirit of IntelliJ IDEA and CLion, written in C++ on
 [Tm-UI-Kit-Cpp](https://github.com/Mr0btain/Tm-UI-Kit-Cpp). C and C++ first, then Java and Kotlin; other languages
 come in as extensions.
 
-Phases 1, 2 and 2.5 are in.
+- **Languages**: C and C++ (clangd), Java (Eclipse JDT LS) and Kotlin (kotlin-lsp), with errors as you type,
+  completion, navigation, rename, quick fixes and reformatting. Others come as extensions.
+- **Projects**: CMake (with presets), Makefiles, Gradle and Maven; New Project makes one that builds and runs.
+- **Build, run, test and debug**: build targets, run configurations, CTest and JUnit, and a debugger (gdb,
+  lldb-dap, CodeLLDB and java-debug).
+- **Git**, a terminal, and IntelliJ's keyboard shortcuts.
+- **Tools on demand**: a language server, debugger, JDK, Gradle or Maven downloads the first time a project needs
+  one; the full package has them inside.
 
-- **Phase 1 (the shell):** the `codeman` app opens a folder as a project. It has a project tree, editor tabs in up
-  to two groups, IntelliJ-style shortcuts, Go to File, Find Action and Search Everywhere, file watching, JSON
-  settings, recent projects and session restore.
-- **Phase 2 (the editor core):** a piece-tree buffer, multiple carets, grouped undo, IntelliJ's editing commands,
-  soft wrap, encodings and line endings, find and replace, Find in Files, autosave and a large-file mode.
-- **Phase 2.5 (the workbench look):** rounded panels on the window background, tool-window bars down both edges
-  (drag a button to move its window), a project widget, a ☰ main menu, a status-bar breadcrumb, and file-type icons.
-- **Phase 3 (language support):** language packs (C++ and CMake built in, more from the data folder),
-  code folding, a Structure tool window, and clangd: diagnostics and a Problems window, hover, go to definition, completion, parameter info, rename, find usages, reformat, quick fixes, semantic highlighting, inlay hints, call and type hierarchies, indentation from the syntax tree, and downloading a pinned clangd when the system has none.
-- **Phase 4 (CMake projects, in progress):** profiles from CMake presets, configuring in a trusted project, targets
-  from CMake's File API, a CMake tool window, clangd pointed at the build's `compile_commands.json`, and Build,
-  Rebuild and Clean per target with clickable compiler errors in a Build window, run configurations with a Run
-  window, and CTest's tests in a Tests window.
+## Using it
 
-See [docs/PLAN.md](docs/PLAN.md) for the plan, [docs/PHASE0.md](docs/PHASE0.md) for the spike,
-[docs/PHASE1.md](docs/PHASE1.md) for the shell, [docs/PHASE2.md](docs/PHASE2.md) for the editor,
-[docs/PHASE2.5.md](docs/PHASE2.5.md) for the workbench look, [docs/PHASE3.md](docs/PHASE3.md) for language
-support and [docs/PHASE4.md](docs/PHASE4.md) for CMake projects.
+Download it from the [releases](https://github.com/Mr0btain/CodeMan/releases) for Windows, macOS or Linux, then read
+the [user guide](docs/user/README.md): [getting started](docs/user/getting-started.md),
+[keyboard shortcuts](docs/user/keymap.md), [settings](docs/user/settings.md) and
+[extensions](docs/user/extensions.md). To write an extension, see the [SDK guide](sdk/GUIDE.md).
+
+## Building it
+
+Work goes in phases: [docs/PLAN.md](docs/PLAN.md) holds the plan, and `docs/PHASEn.md` records what each phase
+built and found. Phases 1 to 9 are in; Phase 9 ([docs/PHASE9.md](docs/PHASE9.md)) is packaging and release.
 
 ```bash
 cmake --preset release          # Windows: windows-x64 or windows-arm64; macOS: macos-universal
 cmake --build --preset release
 ./build/release/src/app/codeman [folder]       # the IDE
-./build/release/src/app/codeman --bench        # scroll timings for a 1,000,000 line file in the full workbench
+./build/release/src/app/codeman --bench        # startup, typing and scrolling timings in the full workbench
 ./build/release/spike/codeman-spike            # the Phase 0 spike: a generated 1,000,000 line C++ file
 ./build/release/spike/codeman-spike --lsp      # diagnostics from clangd
 ctest --test-dir build/release
