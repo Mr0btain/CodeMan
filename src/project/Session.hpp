@@ -70,6 +70,9 @@ struct Session {
     // Run configurations, and the one chosen
     nlohmann::json runConfigurations;
     std::string runConfiguration;
+    // In a Gradle or Maven project, what the top bar's Run runs: {"task": true, "name": "app:run", "module": ""} for a
+    // task or phase, {"task": false, "name": <run configuration>} for a main class. The last one run
+    nlohmann::json javaRun;
     // Line, function and exception breakpoints (Breakpoints::toJson)
     nlohmann::json breakpoints;
     // The debugger's watches: expressions

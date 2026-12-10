@@ -57,6 +57,7 @@ choose which programs CodeMan runs, what it downloads, or your shortcuts: only [
 ## Finding your way around
 
 - **Search Everywhere**: press **Shift twice**. Files, classes, symbols and commands, all at once.
+- **Tabs**: drag a tab along the strip to put it somewhere else. A middle click closes it.
 - **Find Action** (`Ctrl+Shift+A`, macOS `Shift+Cmd+A`) runs any command by its name.
 - **Go to File** (`Ctrl+Shift+N` or `Ctrl+P`), **Go to Class** (`Ctrl+N`), **Recent Files** (`Ctrl+E`).
 - **Tool windows** sit along the window's edges: Project (`Alt+1`), Find, Run, Debug, Problems, Structure, Git,
@@ -97,6 +98,10 @@ Corretto and others. A build without a Gradle or Maven wrapper uses the one on y
   downloads CodeLLDB when there's none), and java-debug for Java and Kotlin. Click in the gutter, or press
   `Ctrl+F8`, for a breakpoint. Step with `F8`, `F7` and `Shift+F8`; `F9` resumes.
 - **Tests**: CTest, JUnit through Gradle or Maven. **Run > Run All Tests** shows them in the **Tests** window.
+- **Gradle and Maven**: in a project built with Gradle or Maven (and not CMake), the top bar's run widget lists the
+  build's tasks (or phases) and the project's main classes. ▶ runs the one shown, which is the last one you ran:
+  a task from the widget or from the **Gradle** window (double-click it, or press Enter). Until you run one, it's
+  the `run` task of Gradle's application plugin, if the build has one.
 
 ## Git
 

@@ -485,6 +485,7 @@ body.cm-compact .cm-group-splitter { width: 1dp; background-color: var(--tm-hair
     white-space: nowrap;
     cursor: pointer;
     border-radius: var(--tm-radius-control);
+    drag: drag; /* dragged along the strip to reorder */
 }
 .cm-tab:hover { background-color: var(--tm-neutral-soft); }
 /* The selected tab is a pill; in the group with focus it takes the accent */
@@ -925,12 +926,13 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-ext-confirm { display: flex; flex-direction: column; gap: var(--tm-space-xs); }
 
 /* Menus: the item under the pointer (or the one whose submenu is open) stands out clearly. The kit's 6% tint is
- * hard to see on a menu's glass */
-.tm-menu-item:hover > .tm-tint, .tm-menu-item.cm-open > .tm-tint {
+ * hard to see on a menu's glass. A menu is a document of its own whose sheets are the kit's and then these, merged,
+ * and a tie in specificity there goes to the kit's ".tm-clickable:hover > .tm-tint": hence ".tm-menu" in front */
+.tm-menu .tm-menu-item:hover > .tm-tint, .tm-menu .tm-menu-item.cm-open > .tm-tint {
     opacity: 1;
     background-color: var(--tm-accent-soft);
 }
-.tm-menu .tm-menu-item.tm-disabled > .tm-tint { opacity: 0; }
+.tm-menu .tm-menu-item.tm-disabled:hover > .tm-tint { opacity: 0; }
 
 /* Settings: sections over a scrolling body */
 .cm-settings-sections { display: flex; flex-direction: row; }

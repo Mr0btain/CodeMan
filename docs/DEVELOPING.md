@@ -199,8 +199,15 @@ by `.gitea/make-workflows.py`: edit GitHub's, then run it. GitHub's CI fails if 
   double clicks themselves by time and distance (`listenDoubleClick` in `src/ui/Listen.hpp`). Read what was pressed
   before selecting a row: selecting draws the rows again, and the pressed element is gone.
 - An open menu is a modal overlay, so the menu bar under it sees no pointer. Switching menus on hover and closing a
-  submenu read the pointer from the overlay's own document (`Workbench::followMenuBar`, `addSubmenu`).
-- The kit's hover tint (6%) is too faint on a menu's glass; `workbench.rcss` makes a menu item's stronger.
+  submenu read the pointer from the overlay's own document (`Workbench::followMenuBar`, `addSubmenu`). A submenu
+  closes only when the pointer is on another of the parent's items and not on a slant towards the submenu: closing
+  on anything outside the item closed it on the way across the menu's padding.
+- The kit's hover tint (6%) is too faint on a menu's glass; `workbench.rcss` makes a menu item's stronger. A menu's
+  document merges the kit's sheets and then the app's, and a tie in specificity goes to the kit's: CodeMan's menu
+  rules start with `.tm-menu` to win. The self-test checks the tint's computed opacity, not just `:hover`.
+- RmlUi starts a drag from the hovered element, after the mousedown handlers. Drawing an element's children again in
+  its mousedown handler clears the hover, and no drag starts: editor tabs draw again only when their RML changes.
+  A dragged element must stay in the DOM, so a dragged tab's neighbours move across it (`EditorArea::moveTab`).
 - The kit sets the pixel ratio from the display every frame, so `workbench.scale` goes in through the window's
   `scale` option at start, and changing it needs a restart. A kit option for a scale factor would make it live.
 - RmlUi draws only fonts loaded into it: `editor.font.family` is looked up among the system's font files by name

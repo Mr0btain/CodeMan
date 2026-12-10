@@ -531,7 +531,13 @@ public:
                     mouseMove(centre(save));
                     frames(2);
                 }
-                check("The menu item under the pointer is highlighted", save && save->IsPseudoClassSet("hover"));
+                waitFor([] { return false; }, 250); // the tint fades in
+                // Its tint shows: the kit's own hover rule once won over CodeMan's inside the menu's document
+                auto lit = [](Rml::Element* item) {
+                    Rml::Element* tint = item ? item->GetChild(0) : nullptr;
+                    return tint && tint->IsClassSet("tm-tint") && tint->GetComputedValues().opacity() > 0.5f;
+                };
+                check("The menu item under the pointer is highlighted", save && save->IsPseudoClassSet("hover") && lit(save));
                 snap("menu-hover.png");
                 mouseMove(centre(edit));
                 frames(3);
@@ -545,16 +551,78 @@ public:
                     frames(3);
                 }
                 check("Open Recent opens beside its item on hover", recent && openMenus() == 2);
+                // On to the submenu, through the menu's padding and the gap, and down its items on a slant: it stays
+                // open, and the item under the pointer is highlighted
+                Rml::Element* first = nullptr;
+                for (int d = app_.context()->GetNumDocuments() - 1; d >= 0 && !first; --d)
+                    if (Rml::ElementDocument* doc = app_.context()->GetDocument(d); doc->IsVisible() && doc->QuerySelector(".tm-menu"))
+                        first = doc->QuerySelector(".tm-menu-item");
+                bool stayed = first != nullptr;
+                if (first && recent) {
+                    const Rml::Vector2f from = centre(recent), to = centre(first);
+                    for (int step = 1; step <= 12; ++step) {
+                        const float t = float(step) / 12.f;
+                        mouseMove({from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t + 10.f * t});
+                        frames(1);
+                        stayed = stayed && openMenus() == 2;
+                    }
+                    waitFor([] { return false; }, 250);
+                }
+                check("Moving onto the submenu keeps it open, and its item under the pointer is highlighted",
+                      stayed && first && first->IsPseudoClassSet("hover") && lit(first));
                 snap("menu-submenu.png");
-                key(SDLK_ESCAPE);
-                frames(2);
-                key(SDLK_ESCAPE);
-                frames(2);
+                // Back onto another of File's items, straight down from Open Recent: the submenu closes
+                if (recent) {
+                    mouseMove(centre(recent));
+                    frames(2);
+                    if (Rml::Element* below = menuItem("New File"))
+                        for (int step = 1; step <= 4; ++step) {
+                            const Rml::Vector2f a = centre(recent), b = centre(below);
+                            mouseMove({a.x, a.y + (b.y - a.y) * float(step) / 4.f});
+                            frames(1);
+                        }
+                    frames(2);
+                }
+                check("Moving onto another item of the menu closes the submenu", openMenus() == 1);
+                for (int i = 0; i < 2 && openMenus() > 0; ++i) {
+                    key(SDLK_ESCAPE);
+                    frames(2);
+                }
                 check("Escape closes them", openMenus() == 0);
             } else {
                 check("The menu bar has File and Edit", false);
             }
             bench_.settings().set("workbench.mainMenu", "auto");
+            frames(2);
+        }
+
+        // Tabs: dragging one along the strip puts it in a new place
+        {
+            const bool wasOpen = bench_.editors().find(project_ / "CMakeLists.txt") != nullptr;
+            bench_.editors().open(project_ / "CMakeLists.txt");
+            frames(3);
+            const int group = bench_.editors().activeGroup();
+            const std::vector<cm::EditorTab*> before = bench_.editors().tabs(group);
+            bool moved = false;
+            if (before.size() >= 2) {
+                const Rml::Vector2f from = centre(before.front()->tab), to = centre(before.back()->tab);
+                mouseMove(from);
+                mouseButton(true);
+                for (int step = 1; step <= 10; ++step)
+                    mouseMove({from.x + (to.x - from.x + 30.f) * float(step) / 10.f, from.y});
+                mouseButton(false);
+                frames(2);
+                const std::vector<cm::EditorTab*> after = bench_.editors().tabs(group);
+                moved = after.size() == before.size() && after.back() == before.front() && after.front() == before[1] &&
+                        bench_.editors().active() == before.front() &&
+                        after.back()->tab->GetParentNode()->GetLastChild() == after.back()->tab;
+                bench_.editors().moveTab(group, int(after.size()) - 1, 0);
+                frames(2);
+            }
+            check("Dragging a tab along the strip moves it there", moved && bench_.editors().tabs(group) == before);
+            int g = -1, i = -1;
+            if (!wasOpen && bench_.editors().find(project_ / "CMakeLists.txt", &g, &i) && g >= 0)
+                bench_.editors().close(g, i);
             frames(2);
         }
 
@@ -3536,6 +3604,7 @@ public:
                           "esac\n");
                 fs::permissions(project_ / "gradlew", fs::perms::owner_all, fs::perm_options::add);
                 bench_.reloadJavaBuild();
+                frames(2); // the Gradle window is offered from the next frame
                 tools.show("javabuild", false);
                 const bool listed = waitFor([&] { return !bench_.gradleTasksLoading() && !bench_.javaBuildView().items().empty() &&
                                                          bench_.javaBuildView().items()[0].group == "Build tasks"; }, 10000);
@@ -3560,6 +3629,40 @@ public:
                           problems[0].file.filename() == "Broken.java" && problems[0].line == 5 &&
                           bench_.builds().output().find("args: --console=plain build") != std::string::npos &&
                           (!jdk21 || bench_.builds().output().find(javaHome) != std::string::npos));
+                // A double click on a task runs it, and it's what the top bar's Run runs next
+                {
+                    frames(2);
+                    Rml::Element* clean = nullptr;
+                    Rml::ElementList rows;
+                    if (Rml::Element* view = document_->GetElementById("javabuild"))
+                        view->QuerySelectorAll(rows, ".cm-commit-row");
+                    for (Rml::Element* r : rows)
+                        if (r->GetInnerRML().find(">clean<") != std::string::npos)
+                            clean = r;
+                    const int before = bench_.builds().runs();
+                    if (clean) {
+                        waitFor([] { return false; }, 600);
+                        mouseMove(centre(clean));
+                        mouseButton(true);
+                        mouseButton(false);
+                        frames(1);
+                        mouseButton(true);
+                        mouseButton(false);
+                        frames(2);
+                    }
+                    const bool cleaned = waitFor([&] { return bench_.builds().runs() > before; }, 10000);
+                    check("A double click on a Gradle task runs it",
+                          clean && cleaned && bench_.builds().output().find("args: --console=plain clean") != std::string::npos);
+                    const cm::Workbench::JavaRunChoice choice = bench_.javaRunChoice();
+                    const auto choices = bench_.javaRunChoices();
+                    check("The task run last is the one Run runs, first in the top bar's menu",
+                          choice.task && choice.name == "clean" && choice.module.empty() && !choices.empty() &&
+                              choices.front() == choice);
+                    const int again = bench_.builds().runs();
+                    bench_.runJavaChoice();
+                    check("Run in the top bar runs it again", waitFor([&] { return bench_.builds().runs() > again; }, 10000) &&
+                                                                  bench_.builds().output().find("args: --console=plain clean") != std::string::npos);
+                }
                 // In a module: its own tasks
                 tools.spec("javabuild")->setView("app");
                 frames(1);

@@ -313,6 +313,25 @@ EditorTab* EditorArea::open(const fs::path& rawPath, int groupIndex, bool focus)
         }
     });
 
+    // Dragged along the strip, the tab trades places with each neighbour whose middle the pointer passes
+    listen(t->tab, Rml::EventId::Drag, [this, t](Rml::Event& event) {
+        int g = 0, i = 0;
+        locate(t, g, i);
+        if (g < 0)
+            return;
+        const float x = event.GetParameter<float>("mouse_x", 0.f);
+        const auto middle = [](Rml::Element* e) {
+            return e->GetAbsoluteOffset(Rml::BoxArea::Border).x + e->GetBox().GetSize(Rml::BoxArea::Border).x / 2.f;
+        };
+        const auto& tabs = groups_[std::size_t(g)]->tabs;
+        int to = i;
+        while (to + 1 < int(tabs.size()) && x > middle(tabs[std::size_t(to + 1)]->tab))
+            ++to;
+        while (to > 0 && x < middle(tabs[std::size_t(to - 1)]->tab))
+            --to;
+        moveTab(g, i, to);
+    });
+
     group.tabs.push_back(std::move(tab));
     renderTabs();
     if (onTabOpened)
@@ -389,7 +408,43 @@ void EditorArea::renderTab(EditorTab& tab)
     if (!where.empty())
         rml += "<span class=\"tm-caption tm-faint cm-tab-where\">" + escapeRml(where) + "</span>";
     rml += "<svg class=\"cm-tab-close\" src=\"tm://icons/x.svg\"/>";
-    tab.tab->SetInnerRML(rml);
+    if (rml != tab.shownRml) {
+        tab.shownRml = rml;
+        tab.tab->SetInnerRML(rml);
+    }
+}
+
+void EditorArea::moveTab(int groupIndex, int from, int to)
+{
+    if (groupIndex < 0 || groupIndex >= int(groups_.size()))
+        return;
+    Group& group = *groups_[std::size_t(groupIndex)];
+    const int count = int(group.tabs.size());
+    if (from < 0 || from >= count || to < 0 || to >= count || from == to)
+        return;
+    // One step at a time, moving the neighbour across the tab rather than the tab itself: the tab may be the one
+    // being dragged, and taking it out of the strip would end the drag
+    const auto tabAt = [&](int i) { return group.tabs[std::size_t(i)].get(); };
+    const EditorTab* active = group.active >= 0 ? tabAt(group.active) : nullptr;
+    for (int i = from; i != to;) {
+        const int next = to > i ? i + 1 : i - 1;
+        Rml::Element* moving = tabAt(i)->tab;
+        Rml::Element* neighbour = tabAt(next)->tab;
+        Rml::ElementPtr taken = group.strip->RemoveChild(neighbour);
+        if (next > i)
+            group.strip->InsertBefore(std::move(taken), moving);
+        else if (Rml::Element* after = moving->GetNextSibling())
+            group.strip->InsertBefore(std::move(taken), after);
+        else
+            group.strip->AppendChild(std::move(taken));
+        std::swap(group.tabs[std::size_t(i)], group.tabs[std::size_t(next)]);
+        i = next;
+    }
+    for (int i = 0; i < count; ++i)
+        if (tabAt(i) == active)
+            group.active = i;
+    renderTabs();
+    stateChanged();
 }
 
 void EditorArea::renderTabs()

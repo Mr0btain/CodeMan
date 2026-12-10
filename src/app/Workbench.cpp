@@ -536,7 +536,14 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     diffView_->setColors(app_.theme().colors());
     diffView_->onClose = [this] { editors_->focusActive(); };
     javaBuildView_ = std::make_unique<JavaBuildView>(document_->GetElementById("javabuild"));
-    javaBuildView_->onRun = [this](const std::string& goal) { runJavaGoals({goal}); };
+    javaBuildView_->onRun = [this](const std::string& goal) {
+        // The last task run is what the top bar's Run runs next. A Gradle module's task by its path ("app:run")
+        const bool gradle = javaBuild_.kind == JavaBuildKind::Gradle;
+        JavaRunChoice choice{.task = true, .name = gradle && !javaModule_.empty() ? javaModule_ + ":" + goal : goal,
+                             .module = gradle ? std::string() : javaModule_};
+        if (runJavaGoals({choice.name}, choice.module))
+            chooseJavaRun(std::move(choice));
+    };
     javaBuildView_->onAction = [this] {
         if (!projectTrusted_)
             trustProject();
@@ -1157,7 +1164,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
                      "<svg class=\"cm-widget-chevron\" src=\"tm://icons/chevron-down.svg\"/></div>");
     Rml::Element* target = document_->GetElementById("build-target");
     listen(target, Rml::EventId::Click, [this, target](Rml::Event&) { openBuildTargetMenu(target); });
-    tooltips_->attach(target, [] { return std::string("Build Target"); }, Tooltips::Side::Below);
+    tooltips_->attach(target, [this] { return std::string(javaRunMode() ? "Run Configuration" : "Build Target"); },
+                      Tooltips::Side::Below);
     tmui::IconButtonOptions small{.variant = tmui::Variant::Ghost, .size = tmui::Size::Small};
     tmui::IconButton buildButton(run, "codeman://icons/build.svg", "Build", small);
     buildButton.element()->SetId("build-button");
@@ -1168,6 +1176,8 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
     runButton.element()->SetId("run-button");
     runButton.onClick([this] { commands_.run("run.run"); });
     tooltips_->attach(runButton.element(), [this] {
+        if (javaRunMode())
+            return "Run '" + javaRunLabel(javaRunChoice()) + "'   " + keymap_.shortcutText("run.run");
         const RunConfiguration* config = runs_->selected();
         return (config ? "Run '" + config->name + "'" : std::string("Run")) + "   " + keymap_.shortcutText("run.run");
     }, Tooltips::Side::Below);
@@ -1914,7 +1924,10 @@ void Workbench::addCommands()
     commands_.add({"view.toggleBuild", "Build", "View", [this] { tools_->activate("build"); }, canBuild,
                    "codeman://icons/build.svg"});
     commands_.add({"run.run", "Run", "Run", [this] { startRun(); },
-                   [this] { return hasProject() && runs_->selected() && (cmake_->active() || runs_->selected()->java()); },
+                   [this] {
+                       return hasProject() &&
+                              (javaRunMode() || (runs_->selected() && (cmake_->active() || runs_->selected()->java())));
+                   },
                    "codeman://icons/run.svg"});
     commands_.add({"run.stop", "Stop", "Run",
                    [this] {
@@ -1930,7 +1943,11 @@ void Workbench::addCommands()
                    [this] { return debugs_->busy() || runs_->busy() || tests_->busy() || builds_->busy(); },
                    "codeman://icons/stop.svg"});
     commands_.add({"debug.debug", "Debug", "Run", [this] { startDebug(); },
-                   [this] { return hasProject() && runs_->selected() && (cmake_->active() || runs_->selected()->java()); },
+                   [this] {
+                       if (javaRunMode())
+                           return !javaRunChoice().task;
+                       return hasProject() && runs_->selected() && (cmake_->active() || runs_->selected()->java());
+                   },
                    "codeman://icons/debug.svg"});
     auto paused = [this] { return debugs_->paused(); };
     commands_.add({"debug.resume", "Resume Program", "Run", [this] { debugs_->resume(); }, paused, "codeman://icons/resume.svg"});
@@ -2417,6 +2434,32 @@ void Workbench::followMenuBar(tmui::Overlay overlay, Rml::Element* anchor)
     });
 }
 
+namespace {
+
+bool menuContains(Rml::Element* e, Rml::Vector2f at)
+{
+    const Rml::Vector2f o = e->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f s = e->GetBox().GetSize(Rml::BoxArea::Border);
+    return at.x >= o.x && at.y >= o.y && at.x < o.x + s.x && at.y < o.y + s.y;
+}
+
+/** The pointer moved from [from] to [to] inside the triangle between [from] and [panel]'s near edge */
+bool headingTowards(Rml::Vector2f from, Rml::Vector2f to, Rml::Element* panel)
+{
+    const Rml::Vector2f o = panel->GetAbsoluteOffset(Rml::BoxArea::Border);
+    const Rml::Vector2f s = panel->GetBox().GetSize(Rml::BoxArea::Border);
+    const float edge = o.x >= from.x ? o.x : o.x + s.x;
+    if ((edge - from.x) * (to.x - from.x) <= 0.f)
+        return false; // not moving sideways towards it
+    const Rml::Vector2f a{edge, o.y}, b{edge, o.y + s.y};
+    auto side = [](Rml::Vector2f p, Rml::Vector2f q, Rml::Vector2f r) { return (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x); };
+    const float d1 = side(from, a, to), d2 = side(a, b, to), d3 = side(b, from, to);
+    const bool negative = d1 < 0 || d2 < 0 || d3 < 0, positive = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(negative && positive);
+}
+
+} // namespace
+
 void Workbench::addSubmenu(tmui::Overlay parent, int index, std::function<std::vector<tmui::MenuItem>()> items)
 {
     Rml::Element* item = parent.document()->GetElementById("tm-menu-item-" + std::to_string(index));
@@ -2450,19 +2493,32 @@ void Workbench::addSubmenu(tmui::Overlay parent, int index, std::function<std::v
                                             }});
         if (!sub.isOpen())
             return;
+        // The submenu is modal, so its document sees the pointer everywhere. It closes when the pointer moves onto
+        // another of the parent's items, unless it's on its way to the submenu: crossing the parent's padding, the
+        // gap, or a corner of the next item on a slant towards it keeps it open
         Rml::Element* parentPanel = parent.panel();
-        listen(sub.document(), Rml::EventId::Mousemove, [this, sub, item, parentPanel](Rml::Event& event) mutable {
+        auto last = std::make_shared<Rml::Vector2f>(-1.f, -1.f);
+        listen(sub.document(), Rml::EventId::Mousemove, [this, sub, item, parentPanel, last](Rml::Event& event) mutable {
             const Rml::Vector2f at{event.GetParameter<float>("mouse_x", 0.f), event.GetParameter<float>("mouse_y", 0.f)};
-            auto inside = [&](Rml::Element* e) {
-                const Rml::Vector2f o = e->GetAbsoluteOffset(Rml::BoxArea::Border);
-                const Rml::Vector2f s = e->GetBox().GetSize(Rml::BoxArea::Border);
-                return at.x >= o.x && at.y >= o.y && at.x < o.x + s.x && at.y < o.y + s.y;
-            };
-            if (sub.panel() && !inside(sub.panel()) && parentPanel && inside(parentPanel) && !inside(item))
-                app_.post([sub, alive = std::weak_ptr<char>(alive_)]() mutable {
-                    if (!alive.expired())
-                        sub.close();
-                });
+            const Rml::Vector2f from = *last;
+            *last = at;
+            Rml::Element* panel = sub.panel();
+            if (!panel || !parentPanel)
+                return;
+            Rml::Element* over = nullptr;
+            Rml::ElementList items;
+            parentPanel->QuerySelectorAll(items, ".tm-menu-item");
+            for (Rml::Element* e : items)
+                if (menuContains(e, at))
+                    over = e;
+            if (!over || over == item || menuContains(panel, at))
+                return;
+            if (from.x >= 0.f && headingTowards(from, at, panel))
+                return;
+            app_.post([sub, alive = std::weak_ptr<char>(alive_)]() mutable {
+                if (!alive.expired())
+                    sub.close();
+            });
         });
     });
 }
@@ -3662,6 +3718,11 @@ bool Workbench::openProject(const fs::path& path)
                 if (RunConfiguration config = RunConfiguration::fromJson(c); !config.name.empty())
                     configs.push_back(std::move(config));
         runs_->setConfigurations(std::move(configs));
+        javaRun_ = {};
+        if (session.javaRun.is_object())
+            javaRun_ = {.task = session.javaRun.value("task", true),
+                        .name = session.javaRun.value("name", std::string()),
+                        .module = session.javaRun.value("module", std::string())};
         if (runs_->find(session.runConfiguration))
             runs_->select(session.runConfiguration);
         else if (session.buildTarget.empty() && !runs_->configurations().empty())
@@ -3769,6 +3830,7 @@ void Workbench::closeProject()
     gradleTasks_.clear();
     tasksError_.clear();
     javaModule_.clear();
+    javaRun_ = {};
     renderJavaBuild();
     recentLocations_.clear();
     lastPlace_.clear();
@@ -3837,6 +3899,8 @@ Session Workbench::captureSession()
         session.runConfigurations.push_back(c.toJson());
     if (const RunConfiguration* config = runs_->selected())
         session.runConfiguration = config->name;
+    if (!javaRun_.name.empty())
+        session.javaRun = {{"task", javaRun_.task}, {"name", javaRun_.name}, {"module", javaRun_.module}};
     session.breakpoints = breakpoints_.toJson(root_);
     session.watches = debugs_->watches();
     return session;
@@ -3881,33 +3945,167 @@ void Workbench::showBuildTarget()
     Rml::Element* widget = document_->GetElementById("build-target");
     if (!widget || !builds_ || !runs_)
         return;
-    const bool show = hasProject() && cmake_->active();
+    const bool java = javaRunMode();
+    const bool show = hasProject() && (cmake_->active() || java);
     const bool busy = builds_->busy() || runs_->busy() || (tests_ && tests_->busy()) || (debugs_ && debugs_->busy());
+    const JavaRunChoice choice = java ? javaRunChoice() : JavaRunChoice{};
     widget->SetClass("cm-hidden", !show);
     document_->GetElementById("build-button")->SetClass("cm-hidden", !show || builds_->busy());
-    document_->GetElementById("run-button")->SetClass("cm-hidden", !show || !runs_->selected());
-    document_->GetElementById("debug-button")->SetClass("cm-hidden", !show || !runs_->selected());
+    document_->GetElementById("run-button")->SetClass("cm-hidden", !show || (!java && !runs_->selected()));
+    document_->GetElementById("debug-button")->SetClass("cm-hidden", !show || (java ? choice.task : !runs_->selected()));
     document_->GetElementById("build-stop-button")->SetClass("cm-hidden", !show || !busy);
-    // "demo | Debug": the run configuration, or the build target; and the profile, when there's a choice
+    // "demo | Debug": the run configuration, or the build target; and the profile, when there's a choice. In a
+    // Gradle or Maven project: the task or main class Run runs
     std::string label;
-    if (const RunConfiguration* config = runs_->selected())
+    if (java)
+        label = javaRunLabel(choice);
+    else if (const RunConfiguration* config = runs_->selected())
         label = config->name;
     else
         label = builds_->target().empty() ? "All Targets" : builds_->target();
-    if (cmake_->profiles().size() > 1 && cmake_->profile())
+    if (!java && cmake_->profiles().size() > 1 && cmake_->profile())
         label += " | " + cmake_->profile()->displayName;
     Rml::Element* name = document_->GetElementById("build-target-name");
     const std::string text = escapeRml(label);
     if (name->GetInnerRML() != text)
         name->SetInnerRML(text);
     Rml::Element* icon = widget->GetChild(0);
-    const std::string source = runs_->selected() ? "codeman://icons/run.svg" : "codeman://icons/build.svg";
+    const std::string source = java ? (choice.task ? "codeman://icons/build-tool.svg" : "codeman://icons/run.svg")
+                               : runs_->selected() ? "codeman://icons/run.svg" : "codeman://icons/build.svg";
     if (icon && icon->GetAttribute<Rml::String>("src", "") != source)
         icon->SetAttribute("src", source);
 }
 
+// --- Running Gradle and Maven from the top bar ---
+
+bool Workbench::javaRunMode() const
+{
+    return hasProject() && !cmake_->active() && javaBuild_.kind != JavaBuildKind::None;
+}
+
+std::vector<Workbench::JavaRunChoice> Workbench::javaRunChoices() const
+{
+    std::vector<JavaRunChoice> out;
+    auto add = [&](JavaRunChoice c) {
+        if (std::find(out.begin(), out.end(), c) == out.end())
+            out.push_back(std::move(c));
+    };
+    // The one chosen first, then what runs the program (Gradle's application tasks), then the everyday tasks
+    if (!javaRun_.name.empty() && (javaRun_.task || runs_->find(javaRun_.name)))
+        add(javaRun_);
+    if (javaBuild_.kind == JavaBuildKind::Gradle) {
+        for (const GradleTask& t : gradleTasks_)
+            if (t.group.rfind("Application", 0) == 0)
+                add({.task = true, .name = t.name});
+        for (const char* name : {"build", "test", "clean"})
+            if (gradleTasks_.empty() || std::any_of(gradleTasks_.begin(), gradleTasks_.end(),
+                                                    [&](const GradleTask& t) { return t.name == name; }))
+                add({.task = true, .name = name});
+    } else {
+        for (const std::string& phase : mavenPhases())
+            add({.task = true, .name = phase});
+    }
+    for (const RunConfiguration& c : runs_->configurations())
+        if (c.java())
+            add({.task = false, .name = c.name});
+    return out;
+}
+
+Workbench::JavaRunChoice Workbench::javaRunChoice() const
+{
+    if (!javaRun_.name.empty() && (javaRun_.task || runs_->find(javaRun_.name)))
+        return javaRun_;
+    if (javaBuild_.kind == JavaBuildKind::Gradle) {
+        // The application plugin's "run", in whichever module has it
+        for (const GradleTask& t : gradleTasks_)
+            if (t.group.rfind("Application", 0) == 0 &&
+                (t.name == "run" || (t.name.size() > 4 && t.name.compare(t.name.size() - 4, 4, ":run") == 0)))
+                return {.task = true, .name = t.name};
+    }
+    for (const RunConfiguration& c : runs_->configurations())
+        if (c.java())
+            return {.task = false, .name = c.name};
+    return {.task = true, .name = javaBuild_.kind == JavaBuildKind::Maven ? "package" : "build"};
+}
+
+void Workbench::chooseJavaRun(JavaRunChoice choice)
+{
+    if (choice == javaRun_)
+        return;
+    javaRun_ = std::move(choice);
+    showBuildTarget();
+    saveSessionNow();
+}
+
+bool Workbench::runJavaChoice()
+{
+    const JavaRunChoice choice = javaRunChoice();
+    if (choice.task) {
+        if (!runJavaGoals({choice.name}, choice.module))
+            return false;
+        chooseJavaRun(choice);
+        return true;
+    }
+    if (!runs_->find(choice.name))
+        return false;
+    runs_->select(choice.name);
+    chooseJavaRun(choice);
+    saveQuietly();
+    if (!runs_->run())
+        return false;
+    tools_->show("run", false);
+    return true;
+}
+
+std::string Workbench::javaRunLabel(const JavaRunChoice& choice) const
+{
+    return choice.module.empty() ? choice.name : choice.name + " (" + choice.module + ")";
+}
+
+void Workbench::openJavaRunMenu(Rml::Element* anchor)
+{
+    const JavaRunChoice chosen = javaRunChoice();
+    const bool gradle = javaBuild_.kind == JavaBuildKind::Gradle;
+    std::vector<tmui::MenuItem> items;
+    for (const JavaRunChoice& c : javaRunChoices()) {
+        std::string detail;
+        if (c.task) {
+            for (const GradleTask& t : gradleTasks_)
+                if (t.name == c.name)
+                    detail = t.description;
+            if (detail.empty())
+                detail = gradle ? "Gradle task" : "Maven phase";
+        } else if (const RunConfiguration* config = runs_->find(c.name)) {
+            detail = config->mainClass;
+        }
+        if (detail.size() > 48)
+            detail = detail.substr(0, 47) + "…";
+        items.push_back({.text = javaRunLabel(c),
+                         .onClick = [this, c] { chooseJavaRun(c); },
+                         .icon = c.task ? "codeman://icons/build-tool.svg" : "codeman://icons/run.svg",
+                         .trailingText = detail,
+                         .selected = c == chosen});
+    }
+    if (gradle && tasksLoading_)
+        items.push_back({.text = "Loading the tasks…", .enabled = false});
+    items.push_back({.text = gradle ? "All Tasks…" : "All Phases…", .onClick = [this] { tools_->show("javabuild", true); },
+                     .icon = "codeman://icons/build-tool.svg"});
+    if (std::any_of(runs_->configurations().begin(), runs_->configurations().end(), [](const RunConfiguration& c) { return c.java(); }))
+        items.push_back({.text = "Edit Configurations…", .onClick = [this] { editRunConfigurations(); }, .icon = "edit-2"});
+    anchor->SetClass("cm-open", true);
+    const Rml::ObserverPtr<Rml::Element> weak = anchor->GetObserverPtr();
+    tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 300.f, .onClose = [weak] {
+                                                  if (weak)
+                                                      weak->SetClass("cm-open", false);
+                                              }});
+}
+
 void Workbench::openBuildTargetMenu(Rml::Element* anchor)
 {
+    if (anchor && javaRunMode()) {
+        openJavaRunMenu(anchor);
+        return;
+    }
     if (!anchor || !hasProject() || !cmake_->active())
         return;
     std::vector<tmui::MenuItem> items;
@@ -3977,6 +4175,10 @@ void Workbench::startRun()
 {
     if (!hasProject())
         return;
+    if (javaRunMode()) {
+        runJavaChoice();
+        return;
+    }
     saveQuietly();
     if (runs_->run())
         tools_->show("run", false);
@@ -4220,6 +4422,16 @@ void Workbench::startDebug()
 {
     if (!hasProject())
         return;
+    // In a Gradle or Maven project the top bar's choice says which main class
+    if (javaRunMode()) {
+        const JavaRunChoice choice = javaRunChoice();
+        if (choice.task) {
+            message("A Gradle or Maven task doesn't run under the debugger: choose a main class to debug");
+            return;
+        }
+        runs_->select(choice.name);
+        chooseJavaRun(choice);
+    }
     const RunConfiguration* config = runs_->selected();
     if (!config) {
         message("Choose a run configuration to debug first");
@@ -5852,10 +6064,12 @@ void Workbench::renderJavaBuild()
         action = "Try Again";
     }
     javaBuildView_->show(std::move(items), note, action);
+    showBuildTarget(); // the tasks are what its Run offers
 }
 
-bool Workbench::runJavaGoals(const std::vector<std::string>& goals)
+bool Workbench::runJavaGoals(const std::vector<std::string>& goals, std::optional<std::string> module)
 {
+    const std::string inModule = module ? *module : javaModule_;
     if (javaBuild_.kind == JavaBuildKind::None || goals.empty())
         return false;
     if (!projectTrusted_) {
@@ -5883,9 +6097,9 @@ bool Workbench::runJavaGoals(const std::vector<std::string>& goals)
     std::string title = javaBuild_.name();
     for (const std::string& g : goals)
         title += " " + g;
-    if (!javaModule_.empty())
-        title += " (" + javaModule_ + ")";
-    const bool started = builds_->runCommand(title, javaBuildCommand(javaBuild_, program, goals, javaModule_), root_,
+    if (!inModule.empty())
+        title += " (" + inModule + ")";
+    const bool started = builds_->runCommand(title, javaBuildCommand(javaBuild_, program, goals, inModule), root_,
                                              javaBuildEnvironment());
     tools_->show("build", false);
     return started;

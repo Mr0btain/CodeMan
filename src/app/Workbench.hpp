@@ -243,7 +243,23 @@ public:
     /** Reads the build's files again, and its Gradle tasks if it's trusted */
     void reloadJavaBuild();
     /** Runs Gradle tasks or Maven phases in the Build window, in the module the window shows; false if it can't */
-    bool runJavaGoals(const std::vector<std::string>& goals);
+    bool runJavaGoals(const std::vector<std::string>& goals, std::optional<std::string> module = std::nullopt);
+    /** What the top bar's Run runs in a Gradle or Maven project: a task (or phase), or a main class's configuration */
+    struct JavaRunChoice {
+        bool task = true;
+        std::string name;
+        std::string module;
+        bool operator==(const JavaRunChoice&) const = default;
+    };
+    /** The one chosen, or last run; else the build's "run" task, a main class, or "build" ("package") */
+    JavaRunChoice javaRunChoice() const;
+    void chooseJavaRun(JavaRunChoice choice);
+    /** Runs javaRunChoice(): the task in the Build window, the main class in the Run window */
+    bool runJavaChoice();
+    /** The top bar runs Gradle or Maven: a project with such a build and no CMake (or Makefile) one */
+    bool javaRunMode() const;
+    /** The choices the top bar's menu offers */
+    std::vector<JavaRunChoice> javaRunChoices() const;
     bool gradleTasksLoading() const { return tasksLoading_; }
     /** Runs JUnit tests through Gradle or Maven: all, or [names] ("GreeterTest.greets()") */
     void runJavaTests(const std::vector<std::string>& names);
@@ -614,6 +630,8 @@ private:
     /** Saves the files and builds, showing the Build window */
     void startBuild(BuildAction action, std::optional<std::string> target = std::nullopt);
     void openBuildTargetMenu(Rml::Element* anchor);
+    void openJavaRunMenu(Rml::Element* anchor);
+    std::string javaRunLabel(const JavaRunChoice& choice) const;
     /** The top bar's build target and Build button */
     void showBuildTarget();
     std::unique_ptr<Annotations> annotations_;
@@ -699,6 +717,8 @@ private:
     bool tasksLoading_ = false;
     /** The module the window shows; empty: the whole build */
     std::string javaModule_;
+    /** What the top bar's Run runs; an empty name: nothing chosen yet */
+    JavaRunChoice javaRun_;
     /** gradlew/mvnw, else gradle.path or maven.path from the user's settings, else gradle or mvn on PATH */
     std::string javaBuildProgram() const;
     /** JAVA_HOME: the JDK for the release the build asks for */

@@ -37,6 +37,8 @@ struct EditorTab {
     std::uint64_t savedState = 0;
     std::filesystem::file_time_type modified{};
     bool shownDirty = false;
+    /** The tab's RML as last drawn: drawn again only when it changes, so a press on it keeps its hover (and a drag can start) */
+    std::string shownRml;
     /** Big enough that highlighting and soft wrap are off */
     bool largeFile = false;
 
@@ -82,6 +84,8 @@ public:
 
     void activate(int group, int index, bool focus = true);
     void close(int group, int index);
+    /** Moves a tab within its group, from [from] to [to]; the strip and the active tab follow */
+    void moveTab(int group, int from, int to);
     void closeActive();
     void closeAll();
     /** False (and a message) if it couldn't be written */

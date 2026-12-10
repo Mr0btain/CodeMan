@@ -98,6 +98,7 @@ Json Session::toJson() const
             {"splitRatio", splitRatio}, {"projectVisible", projectVisible}, {"toolWindows", toolWindows},
             {"cmakeProfile", cmakeProfile}, {"jdk", jdk}, {"trusted", trusted}, {"gitAllowedCommands", gitAllowedCommands}, {"buildTarget", buildTarget},
             {"runConfigurations", runConfigurations}, {"runConfiguration", runConfiguration},
+            {"javaRun", javaRun.is_object() ? javaRun : nlohmann::json::object()},
             {"breakpoints", breakpoints.is_array() || breakpoints.is_object() ? breakpoints : nlohmann::json::array()},
             {"watches", watches}};
 }
@@ -138,6 +139,8 @@ Session Session::fromJson(const Json& json)
         if (json.contains("runConfigurations") && json["runConfigurations"].is_array())
             session.runConfigurations = json["runConfigurations"];
         session.runConfiguration = json.value("runConfiguration", std::string());
+        if (json.contains("javaRun") && json["javaRun"].is_object())
+            session.javaRun = json["javaRun"];
         if (json.contains("breakpoints") && (json["breakpoints"].is_array() || json["breakpoints"].is_object()))
             session.breakpoints = json["breakpoints"];
         if (json.contains("watches") && json["watches"].is_array())
