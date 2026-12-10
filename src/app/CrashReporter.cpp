@@ -47,7 +47,7 @@ void Workbench::showCrashReports()
             markCrashReportSeen(file);
     };
     const bool canReport = *kIssuesUrl != '\0';
-    // Two lines at most: the kit's dialog clips a longer text (PHASE9.md, findings)
+    // Two lines at most: the kit's dialog clips a longer text (DEVELOPING.md, traps)
     tmui::Dialog dialog = tmui::Dialog::open(
         app_.context(), {.title = "CodeMan quit unexpectedly",
                          .description = canReport ? "A report was written. Reporting it opens a GitHub issue with it, "

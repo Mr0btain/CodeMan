@@ -1,0 +1,492 @@
+# Made by .gitea/make-workflows.py from .github/workflows/ci.yml: edit that, then run the script.
+#
+# Gitea Actions runs this instead of GitHub's (Gitea reads .gitea/workflows when it exists). Each build target is a
+# job that runs unless its repository variable is "false", on the runner its _RUNNER variable names:
+#   CI_LINUX_X64, CI_LINUX_ARM64, CI_MACOS, CI_WINDOWS_X64, CI_WINDOWS_ARM64     ("false" turns one off)
+#   CI_LINUX_X64_RUNNER, ... (one per target)                                     (a runner label; GitHub's by default)
+#   CI_RELEASE_RUNNER                     (where the release is made; else CI_LINUX_X64_RUNNER)
+# Set them in the repository's Settings > Actions > Variables. See docs/DEVELOPING.md.
+name: CI
+'on':
+  pull_request: null
+  push:
+    branches:
+    - main
+    tags:
+    - v*
+jobs:
+  build-windows-x64:
+    name: Windows x64
+    if: ${{ vars.CI_WINDOWS_X64 != 'false' }}
+    runs-on: ${{ vars.CI_WINDOWS_X64_RUNNER || 'windows-latest' }}
+    timeout-minutes: 60
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev \
+          xvfb libgl1-mesa-dri clangd
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Configure
+      run: cmake --preset windows-x64
+    - name: Build
+      run: cmake --build --preset windows-x64 --parallel
+    - name: Test
+      run: ctest --test-dir build/windows-x64 -C Release --output-on-failure
+    - name: Benchmark baseline
+      uses: https://github.com/actions/cache/restore@v4
+      with:
+        path: bench-baseline
+        key: bench-windows-x64-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bench-windows-x64-${{ runner.arch }}-
+    - name: Self-test, benchmark, clangd and screenshots (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        mkdir -p out/selftest
+        run() { xvfb-run -a -s "-screen 0 1400x900x24" "$@"; }
+        run build/windows-x64/spike/Release/codeman-spike.exe --selftest out/selftest | tee out/selftest.txt
+        run build/windows-x64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        run build/windows-x64/spike/Release/codeman-spike.exe --lsp --screenshot out/clangd.png | tee out/clangd.txt
+        grep -q "diagnostics received: [1-9]" out/clangd.txt
+        run build/windows-x64/spike/Release/codeman-spike.exe --lines 20000 --palette copper --light --screenshot out/copper-light.png
+        mkdir -p out/app
+        run build/windows-x64/src/app/Release/codeman.exe --selftest out/app | tee out/app-selftest.txt
+    - name: App benchmark (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        xvfb-run -a -s "-screen 0 1400x900x24" build/windows-x64/src/app/Release/codeman.exe --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+          --platform linux ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (macOS, best effort)
+      if: runner.os == 'macOS'
+      continue-on-error: true
+      run: |
+        mkdir -p out/selftest
+        build/windows-x64/spike/Release/codeman-spike.exe --selftest out/selftest | tee out/selftest.txt
+        build/windows-x64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        mkdir -p out/app
+        build/windows-x64/src/app/Release/codeman.exe --selftest out/app | tee out/app-selftest.txt
+        build/windows-x64/src/app/Release/codeman.exe --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (Windows, best effort)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: bash
+      run: |
+        mkdir -p out
+        build/windows-x64/spike/Release/codeman-spike.exe --selftest | tee out/selftest.txt
+        build/windows-x64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        build/windows-x64/src/app/Release/codeman.exe --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+        build/windows-x64/src/app/Release/codeman.exe --bench --bench-json out/bench.json
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Keep the benchmark as the baseline
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: if [[ -f out/bench.json ]]; then mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json; fi
+    - uses: https://github.com/actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        path: bench-baseline
+        key: bench-windows-x64-${{ runner.arch }}-${{ github.sha }}
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      if: always()
+      with:
+        name: codeman-windows-x64-${{ runner.arch }}
+        path: out/
+        if-no-files-found: ignore
+  build-windows-arm64:
+    name: Windows arm64
+    if: ${{ vars.CI_WINDOWS_ARM64 != 'false' }}
+    runs-on: ${{ vars.CI_WINDOWS_ARM64_RUNNER || 'windows-11-arm' }}
+    timeout-minutes: 60
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev \
+          xvfb libgl1-mesa-dri clangd
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Configure
+      run: cmake --preset windows-arm64
+    - name: Build
+      run: cmake --build --preset windows-arm64 --parallel
+    - name: Test
+      run: ctest --test-dir build/windows-arm64 -C Release --output-on-failure
+    - name: Benchmark baseline
+      uses: https://github.com/actions/cache/restore@v4
+      with:
+        path: bench-baseline
+        key: bench-windows-arm64-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bench-windows-arm64-${{ runner.arch }}-
+    - name: Self-test, benchmark, clangd and screenshots (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        mkdir -p out/selftest
+        run() { xvfb-run -a -s "-screen 0 1400x900x24" "$@"; }
+        run build/windows-arm64/spike/Release/codeman-spike.exe --selftest out/selftest | tee out/selftest.txt
+        run build/windows-arm64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        run build/windows-arm64/spike/Release/codeman-spike.exe --lsp --screenshot out/clangd.png | tee out/clangd.txt
+        grep -q "diagnostics received: [1-9]" out/clangd.txt
+        run build/windows-arm64/spike/Release/codeman-spike.exe --lines 20000 --palette copper --light --screenshot out/copper-light.png
+        mkdir -p out/app
+        run build/windows-arm64/src/app/Release/codeman.exe --selftest out/app | tee out/app-selftest.txt
+    - name: App benchmark (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        xvfb-run -a -s "-screen 0 1400x900x24" build/windows-arm64/src/app/Release/codeman.exe --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+          --platform linux ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (macOS, best effort)
+      if: runner.os == 'macOS'
+      continue-on-error: true
+      run: |
+        mkdir -p out/selftest
+        build/windows-arm64/spike/Release/codeman-spike.exe --selftest out/selftest | tee out/selftest.txt
+        build/windows-arm64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        mkdir -p out/app
+        build/windows-arm64/src/app/Release/codeman.exe --selftest out/app | tee out/app-selftest.txt
+        build/windows-arm64/src/app/Release/codeman.exe --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (Windows, best effort)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: bash
+      run: |
+        mkdir -p out
+        build/windows-arm64/spike/Release/codeman-spike.exe --selftest | tee out/selftest.txt
+        build/windows-arm64/spike/Release/codeman-spike.exe --bench | tee out/bench.txt
+        build/windows-arm64/src/app/Release/codeman.exe --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+        build/windows-arm64/src/app/Release/codeman.exe --bench --bench-json out/bench.json
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Keep the benchmark as the baseline
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: if [[ -f out/bench.json ]]; then mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json; fi
+    - uses: https://github.com/actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        path: bench-baseline
+        key: bench-windows-arm64-${{ runner.arch }}-${{ github.sha }}
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      if: always()
+      with:
+        name: codeman-windows-arm64-${{ runner.arch }}
+        path: out/
+        if-no-files-found: ignore
+  build-linux-x64:
+    name: Linux x64
+    if: ${{ vars.CI_LINUX_X64 != 'false' }}
+    runs-on: ${{ vars.CI_LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev \
+          xvfb libgl1-mesa-dri clangd
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Configure
+      run: cmake --preset release
+    - name: Build
+      run: cmake --build --preset release --parallel
+    - name: Test
+      run: ctest --test-dir build/release -C Release --output-on-failure
+    - name: Benchmark baseline
+      uses: https://github.com/actions/cache/restore@v4
+      with:
+        path: bench-baseline
+        key: bench-release-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bench-release-${{ runner.arch }}-
+    - name: Self-test, benchmark, clangd and screenshots (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        mkdir -p out/selftest
+        run() { xvfb-run -a -s "-screen 0 1400x900x24" "$@"; }
+        run build/release/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        run build/release/spike/codeman-spike --bench | tee out/bench.txt
+        run build/release/spike/codeman-spike --lsp --screenshot out/clangd.png | tee out/clangd.txt
+        grep -q "diagnostics received: [1-9]" out/clangd.txt
+        run build/release/spike/codeman-spike --lines 20000 --palette copper --light --screenshot out/copper-light.png
+        mkdir -p out/app
+        run build/release/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+    - name: App benchmark (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        xvfb-run -a -s "-screen 0 1400x900x24" build/release/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+          --platform linux ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (macOS, best effort)
+      if: runner.os == 'macOS'
+      continue-on-error: true
+      run: |
+        mkdir -p out/selftest
+        build/release/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        build/release/spike/codeman-spike --bench | tee out/bench.txt
+        mkdir -p out/app
+        build/release/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+        build/release/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (Windows, best effort)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: bash
+      run: |
+        mkdir -p out
+        build/release/spike/codeman-spike --selftest | tee out/selftest.txt
+        build/release/spike/codeman-spike --bench | tee out/bench.txt
+        build/release/src/app/codeman --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+        build/release/src/app/codeman --bench --bench-json out/bench.json
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Keep the benchmark as the baseline
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: if [[ -f out/bench.json ]]; then mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json; fi
+    - uses: https://github.com/actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        path: bench-baseline
+        key: bench-release-${{ runner.arch }}-${{ github.sha }}
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      if: always()
+      with:
+        name: codeman-release-${{ runner.arch }}
+        path: out/
+        if-no-files-found: ignore
+  build-linux-arm64:
+    name: Linux arm64
+    if: ${{ vars.CI_LINUX_ARM64 != 'false' }}
+    runs-on: ${{ vars.CI_LINUX_ARM64_RUNNER || 'ubuntu-24.04-arm' }}
+    timeout-minutes: 60
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev \
+          xvfb libgl1-mesa-dri clangd
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Configure
+      run: cmake --preset release
+    - name: Build
+      run: cmake --build --preset release --parallel
+    - name: Test
+      run: ctest --test-dir build/release -C Release --output-on-failure
+    - name: Benchmark baseline
+      uses: https://github.com/actions/cache/restore@v4
+      with:
+        path: bench-baseline
+        key: bench-release-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bench-release-${{ runner.arch }}-
+    - name: Self-test, benchmark, clangd and screenshots (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        mkdir -p out/selftest
+        run() { xvfb-run -a -s "-screen 0 1400x900x24" "$@"; }
+        run build/release/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        run build/release/spike/codeman-spike --bench | tee out/bench.txt
+        run build/release/spike/codeman-spike --lsp --screenshot out/clangd.png | tee out/clangd.txt
+        grep -q "diagnostics received: [1-9]" out/clangd.txt
+        run build/release/spike/codeman-spike --lines 20000 --palette copper --light --screenshot out/copper-light.png
+        mkdir -p out/app
+        run build/release/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+    - name: App benchmark (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        xvfb-run -a -s "-screen 0 1400x900x24" build/release/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+          --platform linux ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (macOS, best effort)
+      if: runner.os == 'macOS'
+      continue-on-error: true
+      run: |
+        mkdir -p out/selftest
+        build/release/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        build/release/spike/codeman-spike --bench | tee out/bench.txt
+        mkdir -p out/app
+        build/release/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+        build/release/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (Windows, best effort)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: bash
+      run: |
+        mkdir -p out
+        build/release/spike/codeman-spike --selftest | tee out/selftest.txt
+        build/release/spike/codeman-spike --bench | tee out/bench.txt
+        build/release/src/app/codeman --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+        build/release/src/app/codeman --bench --bench-json out/bench.json
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Keep the benchmark as the baseline
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: if [[ -f out/bench.json ]]; then mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json; fi
+    - uses: https://github.com/actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        path: bench-baseline
+        key: bench-release-${{ runner.arch }}-${{ github.sha }}
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      if: always()
+      with:
+        name: codeman-release-${{ runner.arch }}
+        path: out/
+        if-no-files-found: ignore
+  build-macos:
+    name: macOS universal
+    if: ${{ vars.CI_MACOS != 'false' }}
+    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
+    timeout-minutes: 60
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev \
+          xvfb libgl1-mesa-dri clangd
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Configure
+      run: cmake --preset macos-universal
+    - name: Build
+      run: cmake --build --preset macos-universal --parallel
+    - name: Test
+      run: ctest --test-dir build/macos-universal -C Release --output-on-failure
+    - name: Benchmark baseline
+      uses: https://github.com/actions/cache/restore@v4
+      with:
+        path: bench-baseline
+        key: bench-macos-universal-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bench-macos-universal-${{ runner.arch }}-
+    - name: Self-test, benchmark, clangd and screenshots (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        mkdir -p out/selftest
+        run() { xvfb-run -a -s "-screen 0 1400x900x24" "$@"; }
+        run build/macos-universal/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        run build/macos-universal/spike/codeman-spike --bench | tee out/bench.txt
+        run build/macos-universal/spike/codeman-spike --lsp --screenshot out/clangd.png | tee out/clangd.txt
+        grep -q "diagnostics received: [1-9]" out/clangd.txt
+        run build/macos-universal/spike/codeman-spike --lines 20000 --palette copper --light --screenshot out/copper-light.png
+        mkdir -p out/app
+        run build/macos-universal/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+    - name: App benchmark (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        LIBGL_ALWAYS_SOFTWARE: '1'
+      run: |
+        xvfb-run -a -s "-screen 0 1400x900x24" build/macos-universal/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+          --platform linux ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (macOS, best effort)
+      if: runner.os == 'macOS'
+      continue-on-error: true
+      run: |
+        mkdir -p out/selftest
+        build/macos-universal/spike/codeman-spike --selftest out/selftest | tee out/selftest.txt
+        build/macos-universal/spike/codeman-spike --bench | tee out/bench.txt
+        mkdir -p out/app
+        build/macos-universal/src/app/codeman --selftest out/app | tee out/app-selftest.txt
+        build/macos-universal/src/app/codeman --bench --bench-json out/bench.json | tee out/app-bench.txt
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Self-test and benchmark (Windows, best effort)
+      if: runner.os == 'Windows'
+      continue-on-error: true
+      shell: bash
+      run: |
+        mkdir -p out
+        build/macos-universal/spike/codeman-spike --selftest | tee out/selftest.txt
+        build/macos-universal/spike/codeman-spike --bench | tee out/bench.txt
+        build/macos-universal/src/app/codeman --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+        build/macos-universal/src/app/codeman --bench --bench-json out/bench.json
+        baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+        python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows ${GITHUB_STEP_SUMMARY:+--summary "$GITHUB_STEP_SUMMARY"}
+    - name: Keep the benchmark as the baseline
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: if [[ -f out/bench.json ]]; then mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json; fi
+    - uses: https://github.com/actions/cache/save@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        path: bench-baseline
+        key: bench-macos-universal-${{ runner.arch }}-${{ github.sha }}
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      if: always()
+      with:
+        name: codeman-macos-universal-${{ runner.arch }}
+        path: out/
+        if-no-files-found: ignore

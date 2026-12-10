@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 CodeMan is an IDE in the spirit of IntelliJ IDEA and CLion, written in C++20 on
 [Tm-UI-Kit-Cpp](https://github.com/Mr0btain/Tm-UI-Kit-Cpp) (RmlUi + SDL3). It does C and C++ first, then Java and
-Kotlin, and other languages come in as extensions. Work goes in phases: `docs/PLAN.md` holds the plan, and
-`docs/PHASEn.md` records what each phase built, its decisions and its findings. Read the current phase's doc
-before starting work on it.
+Kotlin, and other languages come in as extensions. `docs/DEVELOPING.md` holds the architecture, the decisions,
+the security rules, the traps found so far and what's not done; read it before larger changes. `docs/user/` is the
+user guide, and `tests/docs_tests.cpp` checks it against the code.
 
 ## Build and test
 
@@ -38,7 +38,7 @@ packaging/linux/make-appimage.sh <installed folder> <out.AppImage>
   (`.github/workflows/ci.yml`) builds all five targets, runs the tests everywhere, and runs the self-test under
   Xvfb on Linux.
 - The kit comes from `../Tm-UI-Kit-Cpp` if that checkout exists, otherwise from the tag in `CMakeLists.txt`.
-- Packaging (Phase 9, `docs/PHASE9.md`): install rules are in the `codeman` component, since the dependencies have
+- Packaging (`docs/DEVELOPING.md`): install rules are in the `codeman` component, since the dependencies have
   their own. `-DCODEMAN_BUNDLE_TOOLS=ON` makes the full package (the tools inside, from `cmake/BundleTools.cmake`;
   a large download). `.github/workflows/release.yml` builds every package from a `v*` tag, which must match the
   version in `CMakeLists.txt`.
@@ -80,13 +80,13 @@ The first-party packs in `extensions/` (cpp, cmake, java, kotlin) are embedded i
 `<data folder>/extensions/` load at start and can add or replace languages. A language's grammar can also be
 a native library or tree-sitter Wasm (`syntax/WasmGrammars`, run in wasmtime with a pooled store per parser).
 Language servers, JDKs, Gradle and Maven are downloaded at pinned versions when the system has none
-(`docs/TOOLS.md`). `sdk/` holds what extension authors use: `GUIDE.md`, the WIT API, templates and samples.
+(`docs/DEVELOPING.md`). `sdk/` holds what extension authors use: `GUIDE.md`, the WIT API, templates and samples.
 
 ## Conventions
 
-- Commit subjects name the phase and part, like `Phase 8, part 5: the extension manager`, or the area and the fix,
-  like `New Project: Maven reads no .mvn from the folders around the project`. When a part lands, update its phase
-  doc in `docs/`.
+- Commit subjects name the area and the change, like `New Project: Maven reads no .mvn from the folders around the
+  project`. Update `docs/DEVELOPING.md` when a decision, a trap or a known gap changes, and `docs/user/` when
+  something users see changes (shortcuts and settings are checked by the unit tests).
 - Comments and docs are written in plain, direct sentences that say what the code does and why.
 - Treat project content as untrusted: CMake configure, build tools and extensions run only in trusted projects.
   Extensions are sandboxed and get only the permissions they declare.

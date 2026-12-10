@@ -32,6 +32,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # .gitea/workflows is made from these files; it mustn't fall behind them
+      - name: Gitea workflows are up to date
+        if: runner.os == 'Linux'
+        run: python3 .gitea/make-workflows.py --check
+
       # SDL3's X11 and Wayland video, input method and udev support, Xvfb and Mesa to draw without a display, and clangd
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -83,7 +88,7 @@ jobs:
           mkdir -p out/app
           run ${{ matrix.app }} --selftest out/app | tee out/app-selftest.txt
 
-      # Startup, typing and scrolling in the app (Phase 9, part 4). Over a budget fails the job; much slower than the
+      # Startup, typing and scrolling in the app. Over a budget fails the job; much slower than the
       # last run on main is a warning
       - name: App benchmark (Linux)
         if: runner.os == 'Linux'

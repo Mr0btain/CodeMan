@@ -1,4 +1,4 @@
-# Packages CodeMan for every platform (Phase 9, part 1; cmake/Packaging.cmake) and, for a v* tag, makes a GitHub
+# Packages CodeMan for every platform (cmake/Packaging.cmake) and, for a v* tag, makes a GitHub
 # release of them. Run by hand (workflow_dispatch) to try the packaging without releasing.
 #
 #   Linux:   .tar.gz and AppImage, x64 and arm64, built on Ubuntu 22.04 so they run on glibc 2.35 and newer
@@ -48,9 +48,10 @@ jobs:
         run: |
           version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
-              echo "::error::The tag $GITHUB_REF_NAME isn't v$version, the version in CMakeLists.txt"
+          # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+              echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
               exit 1
             fi
             echo "BUILD_ID=" >> "$GITHUB_ENV"
@@ -108,7 +109,6 @@ jobs:
         if: runner.os == 'Windows'
         env:
           WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
             echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
@@ -116,7 +116,7 @@ jobs:
           fi
           echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
           echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
-          echo "CODEMAN_WINDOWS_SIGN_PASSWORD=$WINDOWS_CERTIFICATE_PASSWORD" >> "$GITHUB_ENV"
+          # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
           # signtool comes with the Windows SDK; the newest one's, for this machine
           arch=x64; [[ "${{ matrix.preset }}" == windows-arm64 ]] && arch=arm64
           signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
@@ -169,6 +169,8 @@ jobs:
           key: tools-${{ matrix.tools }}-${{ hashFiles('extensions/*/codeman-extension.json', 'cmake/BundleTools.cmake') }}
 
       - name: Small packages
+        env:
+          CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           mkdir -p dist
           (cd "$BUILD" && cpack -C Release)
@@ -179,6 +181,8 @@ jobs:
           fi
 
       - name: Full packages
+        env:
+          CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           for tools in ${{ matrix.tools }}; do
             cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
@@ -210,6 +214,8 @@ jobs:
 
       - name: Sign the installers (Windows)
         if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+        env:
+          CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
           for msi in dist/*.msi; do
             signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \

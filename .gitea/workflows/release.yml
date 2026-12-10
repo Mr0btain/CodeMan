@@ -1,0 +1,930 @@
+# Made by .gitea/make-workflows.py from .github/workflows/release.yml: edit that, then run the script.
+#
+# Gitea Actions runs this instead of GitHub's (Gitea reads .gitea/workflows when it exists). Each build target is a
+# job that runs unless its repository variable is "false", on the runner its _RUNNER variable names:
+#   CI_LINUX_X64, CI_LINUX_ARM64, CI_MACOS, CI_WINDOWS_X64, CI_WINDOWS_ARM64     ("false" turns one off)
+#   CI_LINUX_X64_RUNNER, ... (one per target)                                     (a runner label; GitHub's by default)
+#   CI_RELEASE_RUNNER                     (where the release is made; else CI_LINUX_X64_RUNNER)
+# Set them in the repository's Settings > Actions > Variables. See docs/DEVELOPING.md.
+name: Release
+'on':
+  push:
+    tags:
+    - v*
+  workflow_dispatch: null
+jobs:
+  package-linux-x64:
+    name: Linux x64
+    if: ${{ vars.CI_LINUX_X64 != 'false' }}
+    runs-on: ${{ vars.CI_LINUX_X64_RUNNER || 'ubuntu-22.04' }}
+    timeout-minutes: 90
+    env:
+      BUILD: build/release
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Version
+      run: |
+        version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+        # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
+            exit 1
+          fi
+          echo "BUILD_ID=" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+        fi
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build g++-12 \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+        echo "CC=gcc-12" >> "$GITHUB_ENV"
+        echo "CXX=g++-12" >> "$GITHUB_ENV"
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Windows packages
+      if: runner.os == 'Windows'
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.UI.wixext/5.0.2
+    - name: Signing keys (macOS)
+      if: runner.os == 'macOS'
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        if [[ -z "$MACOS_CERTIFICATE" ]]; then
+          echo "No MACOS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password=$(openssl rand -hex 16)
+        echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/certificate.p12"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+        echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+    - name: Signing keys (Windows)
+      if: runner.os == 'Windows'
+      env:
+        WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      run: |
+        if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+          echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+        echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+        # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
+        # signtool comes with the Windows SDK; the newest one's, for this machine
+        arch=x64; [[ "release" == windows-arm64 ]] && arch=arm64
+        signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+        echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+    - name: Configure
+      run: |
+        cmake --preset release -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+    - name: Build
+      run: cmake --build --preset release --parallel --target codeman codeman-icons
+    - name: Check the build
+      if: runner.os != 'Windows'
+      run: |
+        app=$BUILD/src/app/codeman
+        "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+          if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+            echo "::error::codeman links the compiler's runtime dynamically"
+            exit 1
+          fi
+          glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Needs glibc $glibc"
+          if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+            echo "::error::codeman needs glibc $glibc, newer than 2.35"
+            exit 1
+          fi
+        fi
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: symbols-release-${{ runner.arch }}
+        path: |
+          ${{ env.BUILD }}/src/app/codeman
+          ${{ env.BUILD }}/src/app/Release/codeman.exe
+          ${{ env.BUILD }}/src/app/Release/codeman.pdb
+        if-no-files-found: error
+        retention-days: 90
+    - name: Cache key
+      shell: bash
+      run: echo "FILES_HASH=$(cat extensions/*/codeman-extension.json cmake/BundleTools.cmake | sha256sum | cut -c1-16)" >>
+        "$GITHUB_ENV"
+    - uses: https://github.com/actions/cache@v4
+      with:
+        path: tool-downloads
+        key: tools-linux-x86_64-${{ env.FILES_HASH }}
+    - name: Small packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        mkdir -p dist
+        (cd "$BUILD" && cpack -C Release)
+        cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+          packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-linux-x86_64.AppImage" "$RUNNER_TEMP/appimage"
+        fi
+    - name: Full packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for tools in linux-x86_64; do
+          cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+        done
+        ls -la dist
+    - name: Notarize (macOS)
+      if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      run: |
+        for dmg in dist/*.dmg; do
+          codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+          if [[ -n "$APPLE_ID" ]]; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+            xcrun stapler staple "$dmg"
+          fi
+        done
+    - name: Sign the installers (Windows)
+      if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for msi in dist/*.msi; do
+          signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+            //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+        done
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: packages-release-${{ runner.arch }}
+        path: dist/
+        if-no-files-found: error
+  package-linux-arm64:
+    name: Linux arm64
+    if: ${{ vars.CI_LINUX_ARM64 != 'false' }}
+    runs-on: ${{ vars.CI_LINUX_ARM64_RUNNER || 'ubuntu-22.04-arm' }}
+    timeout-minutes: 90
+    env:
+      BUILD: build/release
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Version
+      run: |
+        version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+        # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
+            exit 1
+          fi
+          echo "BUILD_ID=" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+        fi
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build g++-12 \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+        echo "CC=gcc-12" >> "$GITHUB_ENV"
+        echo "CXX=g++-12" >> "$GITHUB_ENV"
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Windows packages
+      if: runner.os == 'Windows'
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.UI.wixext/5.0.2
+    - name: Signing keys (macOS)
+      if: runner.os == 'macOS'
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        if [[ -z "$MACOS_CERTIFICATE" ]]; then
+          echo "No MACOS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password=$(openssl rand -hex 16)
+        echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/certificate.p12"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+        echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+    - name: Signing keys (Windows)
+      if: runner.os == 'Windows'
+      env:
+        WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      run: |
+        if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+          echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+        echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+        # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
+        # signtool comes with the Windows SDK; the newest one's, for this machine
+        arch=x64; [[ "release" == windows-arm64 ]] && arch=arm64
+        signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+        echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+    - name: Configure
+      run: |
+        cmake --preset release -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+    - name: Build
+      run: cmake --build --preset release --parallel --target codeman codeman-icons
+    - name: Check the build
+      if: runner.os != 'Windows'
+      run: |
+        app=$BUILD/src/app/codeman
+        "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+          if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+            echo "::error::codeman links the compiler's runtime dynamically"
+            exit 1
+          fi
+          glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Needs glibc $glibc"
+          if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+            echo "::error::codeman needs glibc $glibc, newer than 2.35"
+            exit 1
+          fi
+        fi
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: symbols-release-${{ runner.arch }}
+        path: |
+          ${{ env.BUILD }}/src/app/codeman
+          ${{ env.BUILD }}/src/app/Release/codeman.exe
+          ${{ env.BUILD }}/src/app/Release/codeman.pdb
+        if-no-files-found: error
+        retention-days: 90
+    - name: Cache key
+      shell: bash
+      run: echo "FILES_HASH=$(cat extensions/*/codeman-extension.json cmake/BundleTools.cmake | sha256sum | cut -c1-16)" >>
+        "$GITHUB_ENV"
+    - uses: https://github.com/actions/cache@v4
+      with:
+        path: tool-downloads
+        key: tools-linux-arm64-${{ env.FILES_HASH }}
+    - name: Small packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        mkdir -p dist
+        (cd "$BUILD" && cpack -C Release)
+        cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+          packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-linux-arm64.AppImage" "$RUNNER_TEMP/appimage"
+        fi
+    - name: Full packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for tools in linux-arm64; do
+          cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+        done
+        ls -la dist
+    - name: Notarize (macOS)
+      if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      run: |
+        for dmg in dist/*.dmg; do
+          codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+          if [[ -n "$APPLE_ID" ]]; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+            xcrun stapler staple "$dmg"
+          fi
+        done
+    - name: Sign the installers (Windows)
+      if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for msi in dist/*.msi; do
+          signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+            //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+        done
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: packages-release-${{ runner.arch }}
+        path: dist/
+        if-no-files-found: error
+  package-macos:
+    name: macOS
+    if: ${{ vars.CI_MACOS != 'false' }}
+    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
+    timeout-minutes: 90
+    env:
+      BUILD: build/macos-universal
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Version
+      run: |
+        version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+        # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
+            exit 1
+          fi
+          echo "BUILD_ID=" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+        fi
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build g++-12 \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+        echo "CC=gcc-12" >> "$GITHUB_ENV"
+        echo "CXX=g++-12" >> "$GITHUB_ENV"
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Windows packages
+      if: runner.os == 'Windows'
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.UI.wixext/5.0.2
+    - name: Signing keys (macOS)
+      if: runner.os == 'macOS'
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        if [[ -z "$MACOS_CERTIFICATE" ]]; then
+          echo "No MACOS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password=$(openssl rand -hex 16)
+        echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/certificate.p12"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+        echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+    - name: Signing keys (Windows)
+      if: runner.os == 'Windows'
+      env:
+        WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      run: |
+        if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+          echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+        echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+        # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
+        # signtool comes with the Windows SDK; the newest one's, for this machine
+        arch=x64; [[ "macos-universal" == windows-arm64 ]] && arch=arm64
+        signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+        echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+    - name: Configure
+      run: |
+        cmake --preset macos-universal -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+    - name: Build
+      run: cmake --build --preset macos-universal --parallel --target codeman codeman-icons
+    - name: Check the build
+      if: runner.os != 'Windows'
+      run: |
+        app=$BUILD/src/app/codeman
+        "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+          if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+            echo "::error::codeman links the compiler's runtime dynamically"
+            exit 1
+          fi
+          glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Needs glibc $glibc"
+          if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+            echo "::error::codeman needs glibc $glibc, newer than 2.35"
+            exit 1
+          fi
+        fi
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: symbols-macos-universal-${{ runner.arch }}
+        path: |
+          ${{ env.BUILD }}/src/app/codeman
+          ${{ env.BUILD }}/src/app/Release/codeman.exe
+          ${{ env.BUILD }}/src/app/Release/codeman.pdb
+        if-no-files-found: error
+        retention-days: 90
+    - name: Cache key
+      shell: bash
+      run: echo "FILES_HASH=$(cat extensions/*/codeman-extension.json cmake/BundleTools.cmake | sha256sum | cut -c1-16)" >>
+        "$GITHUB_ENV"
+    - uses: https://github.com/actions/cache@v4
+      with:
+        path: tool-downloads
+        key: tools-macos-arm64 macos-x86_64-${{ env.FILES_HASH }}
+    - name: Small packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        mkdir -p dist
+        (cd "$BUILD" && cpack -C Release)
+        cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+          packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-macos-arm64 macos-x86_64.AppImage" "$RUNNER_TEMP/appimage"
+        fi
+    - name: Full packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for tools in macos-arm64 macos-x86_64; do
+          cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+        done
+        ls -la dist
+    - name: Notarize (macOS)
+      if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      run: |
+        for dmg in dist/*.dmg; do
+          codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+          if [[ -n "$APPLE_ID" ]]; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+            xcrun stapler staple "$dmg"
+          fi
+        done
+    - name: Sign the installers (Windows)
+      if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for msi in dist/*.msi; do
+          signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+            //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+        done
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: packages-macos-universal-${{ runner.arch }}
+        path: dist/
+        if-no-files-found: error
+  package-windows-x64:
+    name: Windows x64
+    if: ${{ vars.CI_WINDOWS_X64 != 'false' }}
+    runs-on: ${{ vars.CI_WINDOWS_X64_RUNNER || 'windows-latest' }}
+    timeout-minutes: 90
+    env:
+      BUILD: build/windows-x64
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Version
+      run: |
+        version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+        # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
+            exit 1
+          fi
+          echo "BUILD_ID=" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+        fi
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build g++-12 \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+        echo "CC=gcc-12" >> "$GITHUB_ENV"
+        echo "CXX=g++-12" >> "$GITHUB_ENV"
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Windows packages
+      if: runner.os == 'Windows'
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.UI.wixext/5.0.2
+    - name: Signing keys (macOS)
+      if: runner.os == 'macOS'
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        if [[ -z "$MACOS_CERTIFICATE" ]]; then
+          echo "No MACOS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password=$(openssl rand -hex 16)
+        echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/certificate.p12"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+        echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+    - name: Signing keys (Windows)
+      if: runner.os == 'Windows'
+      env:
+        WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      run: |
+        if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+          echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+        echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+        # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
+        # signtool comes with the Windows SDK; the newest one's, for this machine
+        arch=x64; [[ "windows-x64" == windows-arm64 ]] && arch=arm64
+        signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+        echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+    - name: Configure
+      run: |
+        cmake --preset windows-x64 -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+    - name: Build
+      run: cmake --build --preset windows-x64 --parallel --target codeman codeman-icons
+    - name: Check the build
+      if: runner.os != 'Windows'
+      run: |
+        app=$BUILD/src/app/codeman
+        "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+          if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+            echo "::error::codeman links the compiler's runtime dynamically"
+            exit 1
+          fi
+          glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Needs glibc $glibc"
+          if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+            echo "::error::codeman needs glibc $glibc, newer than 2.35"
+            exit 1
+          fi
+        fi
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: symbols-windows-x64-${{ runner.arch }}
+        path: |
+          ${{ env.BUILD }}/src/app/codeman
+          ${{ env.BUILD }}/src/app/Release/codeman.exe
+          ${{ env.BUILD }}/src/app/Release/codeman.pdb
+        if-no-files-found: error
+        retention-days: 90
+    - name: Cache key
+      shell: bash
+      run: echo "FILES_HASH=$(cat extensions/*/codeman-extension.json cmake/BundleTools.cmake | sha256sum | cut -c1-16)" >>
+        "$GITHUB_ENV"
+    - uses: https://github.com/actions/cache@v4
+      with:
+        path: tool-downloads
+        key: tools-windows-x86_64-${{ env.FILES_HASH }}
+    - name: Small packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        mkdir -p dist
+        (cd "$BUILD" && cpack -C Release)
+        cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+          packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-windows-x86_64.AppImage" "$RUNNER_TEMP/appimage"
+        fi
+    - name: Full packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for tools in windows-x86_64; do
+          cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+        done
+        ls -la dist
+    - name: Notarize (macOS)
+      if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      run: |
+        for dmg in dist/*.dmg; do
+          codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+          if [[ -n "$APPLE_ID" ]]; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+            xcrun stapler staple "$dmg"
+          fi
+        done
+    - name: Sign the installers (Windows)
+      if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for msi in dist/*.msi; do
+          signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+            //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+        done
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: packages-windows-x64-${{ runner.arch }}
+        path: dist/
+        if-no-files-found: error
+  package-windows-arm64:
+    name: Windows arm64
+    if: ${{ vars.CI_WINDOWS_ARM64 != 'false' }}
+    runs-on: ${{ vars.CI_WINDOWS_ARM64_RUNNER || 'windows-11-arm' }}
+    timeout-minutes: 90
+    env:
+      BUILD: build/windows-arm64
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Version
+      run: |
+        version=$(sed -n 's/^project(CodeMan VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+        echo "VERSION=$version" >> "$GITHUB_ENV"
+        # GITHUB_REF, which Gitea sets too (.gitea/workflows is made from this file)
+        if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+          if [[ "${GITHUB_REF#refs/tags/}" != "v$version" ]]; then
+            echo "::error::The tag ${GITHUB_REF#refs/tags/} isn't v$version, the version in CMakeLists.txt"
+            exit 1
+          fi
+          echo "BUILD_ID=" >> "$GITHUB_ENV"
+        else
+          echo "BUILD_ID=${GITHUB_SHA::10}" >> "$GITHUB_ENV"
+        fi
+    - name: Linux packages
+      if: runner.os == 'Linux'
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y ninja-build g++-12 \
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev \
+          libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev libgl1-mesa-dev \
+          libdrm-dev libgbm-dev libibus-1.0-dev libdbus-1-dev libudev-dev
+        echo "CC=gcc-12" >> "$GITHUB_ENV"
+        echo "CXX=g++-12" >> "$GITHUB_ENV"
+    - name: macOS packages
+      if: runner.os == 'macOS'
+      run: brew install ninja
+    - name: Windows packages
+      if: runner.os == 'Windows'
+      run: |
+        dotnet tool install --global wix --version 5.0.2
+        wix extension add --global WixToolset.UI.wixext/5.0.2
+    - name: Signing keys (macOS)
+      if: runner.os == 'macOS'
+      env:
+        MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+        MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      run: |
+        if [[ -z "$MACOS_CERTIFICATE" ]]; then
+          echo "No MACOS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        keychain="$RUNNER_TEMP/signing.keychain-db"
+        password=$(openssl rand -hex 16)
+        echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+        security create-keychain -p "$password" "$keychain"
+        security set-keychain-settings -lut 21600 "$keychain"
+        security unlock-keychain -p "$password" "$keychain"
+        security import "$RUNNER_TEMP/certificate.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+        security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+        security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+        rm "$RUNNER_TEMP/certificate.p12"
+        identity=$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1)
+        echo "CODEMAN_MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+    - name: Signing keys (Windows)
+      if: runner.os == 'Windows'
+      env:
+        WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      run: |
+        if [[ -z "$WINDOWS_CERTIFICATE" ]]; then
+          echo "No WINDOWS_CERTIFICATE: the packages won't be signed"
+          exit 0
+        fi
+        echo "$WINDOWS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.pfx"
+        echo "CODEMAN_WINDOWS_SIGN_PFX=$RUNNER_TEMP/certificate.pfx" >> "$GITHUB_ENV"
+        # The password isn't put in GITHUB_ENV, where every later step could read it: the package steps get it
+        # signtool comes with the Windows SDK; the newest one's, for this machine
+        arch=x64; [[ "windows-arm64" == windows-arm64 ]] && arch=arm64
+        signtool=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"10.*/$arch/signtool.exe | sort -V | tail -1)
+        echo "$(dirname "$signtool")" >> "$GITHUB_PATH"
+    - name: Configure
+      run: |
+        cmake --preset windows-arm64 -DCODEMAN_BUILD_TESTS=OFF -DCODEMAN_BUILD_SPIKE=OFF -DCODEMAN_BUILD_ID="$BUILD_ID" -DCODEMAN_STATIC_RUNTIME=${{ runner.os == 'Linux' && 'ON' || 'OFF' }} -DCODEMAN_TOOLS_DOWNLOADS="$GITHUB_WORKSPACE/tool-downloads"
+    - name: Build
+      run: cmake --build --preset windows-arm64 --parallel --target codeman codeman-icons
+    - name: Check the build
+      if: runner.os != 'Windows'
+      run: |
+        app=$BUILD/src/app/codeman
+        "$app" --version | tee /dev/stderr | grep -q "CodeMan $VERSION"
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          # Nothing from the compiler's runtime, and nothing newer than Ubuntu 22.04's glibc
+          if ldd "$app" | grep -E "libstdc\+\+|libgcc_s"; then
+            echo "::error::codeman links the compiler's runtime dynamically"
+            exit 1
+          fi
+          glibc=$(objdump -T "$app" | grep -o "GLIBC_[0-9.]*" | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "Needs glibc $glibc"
+          if [[ $(printf '%s\n' "$glibc" 2.35 | sort -V | tail -1) != 2.35 ]]; then
+            echo "::error::codeman needs glibc $glibc, newer than 2.35"
+            exit 1
+          fi
+        fi
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: symbols-windows-arm64-${{ runner.arch }}
+        path: |
+          ${{ env.BUILD }}/src/app/codeman
+          ${{ env.BUILD }}/src/app/Release/codeman.exe
+          ${{ env.BUILD }}/src/app/Release/codeman.pdb
+        if-no-files-found: error
+        retention-days: 90
+    - name: Cache key
+      shell: bash
+      run: echo "FILES_HASH=$(cat extensions/*/codeman-extension.json cmake/BundleTools.cmake | sha256sum | cut -c1-16)" >>
+        "$GITHUB_ENV"
+    - uses: https://github.com/actions/cache@v4
+      with:
+        path: tool-downloads
+        key: tools-windows-arm64-${{ env.FILES_HASH }}
+    - name: Small packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        mkdir -p dist
+        (cd "$BUILD" && cpack -C Release)
+        cp "$BUILD"/codeman-"$VERSION"-*.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/small" --strip
+          packaging/linux/make-appimage.sh "$RUNNER_TEMP/small" "dist/codeman-$VERSION-windows-arm64.AppImage" "$RUNNER_TEMP/appimage"
+        fi
+    - name: Full packages
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for tools in windows-arm64; do
+          cmake -S . -B "$BUILD" -DCODEMAN_BUNDLE_TOOLS=ON -DCODEMAN_TOOLS_PLATFORM=$tools
+          (cd "$BUILD" && cpack -C Release)
+          cp "$BUILD"/codeman-full-"$VERSION"-$tools.{tar.gz,dmg,msi,zip} dist/ 2>/dev/null || true
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cmake --install "$BUILD" --component codeman --prefix "$RUNNER_TEMP/full" --strip
+            packaging/linux/make-appimage.sh "$RUNNER_TEMP/full" "dist/codeman-full-$VERSION-$tools.AppImage" "$RUNNER_TEMP/appimage"
+          fi
+        done
+        ls -la dist
+    - name: Notarize (macOS)
+      if: runner.os == 'macOS' && env.CODEMAN_MACOS_SIGN_IDENTITY != ''
+      env:
+        APPLE_ID: ${{ secrets.APPLE_ID }}
+        APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+      run: |
+        for dmg in dist/*.dmg; do
+          codesign --force --timestamp --sign "$CODEMAN_MACOS_SIGN_IDENTITY" "$dmg"
+          if [[ -n "$APPLE_ID" ]]; then
+            xcrun notarytool submit "$dmg" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait --timeout 60m
+            xcrun stapler staple "$dmg"
+          fi
+        done
+    - name: Sign the installers (Windows)
+      if: runner.os == 'Windows' && env.CODEMAN_WINDOWS_SIGN_PFX != ''
+      env:
+        CODEMAN_WINDOWS_SIGN_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+      run: |
+        for msi in dist/*.msi; do
+          signtool sign //fd SHA256 //td SHA256 //tr http://timestamp.digicert.com \
+            //f "$CODEMAN_WINDOWS_SIGN_PFX" //p "$CODEMAN_WINDOWS_SIGN_PASSWORD" "$msi"
+        done
+    - uses: https://github.com/christopherHX/gitea-upload-artifact@81f940d004763f986ba3582c007fd842dd5cb0d7
+      with:
+        name: packages-windows-arm64-${{ runner.arch }}
+        path: dist/
+        if-no-files-found: error
+  release:
+    name: Release
+    needs:
+    - package-linux-x64
+    - package-linux-arm64
+    - package-macos
+    - package-windows-x64
+    - package-windows-arm64
+    if: ${{ always() && github.ref_type == 'tag' && needs.package-linux-x64.result != 'failure' && needs.package-linux-arm64.result
+      != 'failure' && needs.package-macos.result != 'failure' && needs.package-windows-x64.result != 'failure' && needs.package-windows-arm64.result
+      != 'failure' }}
+    runs-on: ${{ vars.CI_RELEASE_RUNNER || vars.CI_LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    steps:
+    - uses: https://github.com/christopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7
+      with:
+        path: dist
+        pattern: packages-*
+        merge-multiple: true
+    - name: Checksums
+      run: cd dist && sha256sum * > SHA256SUMS && cat SHA256SUMS
+    - name: Release
+      shell: bash
+      env:
+        TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+      run: |
+        tag=${GITHUB_REF#refs/tags/}
+        api="$GITHUB_SERVER_URL/api/v1/repos/$GITHUB_REPOSITORY"
+        body=$(python3 -c 'import json, sys; print(json.dumps({"tag_name": sys.argv[1], "name": "CodeMan " + sys.argv[1][1:]}))' "$tag")
+        id=$(curl --fail --silent --show-error -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" \
+          -d "$body" "$api/releases" | python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+        for file in dist/*; do
+          echo "Uploading $(basename "$file")"
+          curl --fail --silent --show-error -X POST -H "Authorization: token $TOKEN" \
+            -F "attachment=@$file" "$api/releases/$id/assets?name=$(basename "$file")" > /dev/null
+        done

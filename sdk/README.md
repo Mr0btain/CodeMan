@@ -16,4 +16,4 @@ For adding to CodeMan from outside: languages, and code that runs in a sandbox. 
 - `panels.md`: tool windows, the markup and data an extension fills them with, and their events.
 
 The manifest's format is in [extensions/README.md](../extensions/README.md), and how the host works in
-[docs/PHASE8.md](../docs/PHASE8.md).
+[docs/DEVELOPING.md](../docs/DEVELOPING.md).

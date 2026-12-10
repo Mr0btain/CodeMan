@@ -22,8 +22,7 @@ the [user guide](docs/user/README.md): [getting started](docs/user/getting-start
 
 ## Building it
 
-Work goes in phases: [docs/PLAN.md](docs/PLAN.md) holds the plan, and `docs/PHASEn.md` records what each phase
-built and found. Phases 1 to 9 are in; Phase 9 ([docs/PHASE9.md](docs/PHASE9.md)) is packaging and release.
+[docs/DEVELOPING.md](docs/DEVELOPING.md) has the architecture, the decisions behind it, and what's not done yet.
 
 ```bash
 cmake --preset release          # Windows: windows-x64 or windows-arm64; macOS: macos-universal
@@ -43,7 +42,7 @@ Builds for Windows (x64, arm64), Linux (x64, arm64) and macOS (universal). The U
 `cpack` in a build folder makes this platform's packages: a `.tar.gz` on Linux (and an AppImage with
 `packaging/linux/make-appimage.sh`), a `.dmg` on macOS, an MSI and a `.zip` on Windows. `-DCODEMAN_BUNDLE_TOOLS=ON`
 makes the full ones, with the language servers, debuggers, Gradle, Maven and a JDK inside. A `v*` tag builds them
-all in CI and makes a release. See [docs/PHASE9.md](docs/PHASE9.md).
+all in CI and makes a release. See [docs/DEVELOPING.md](docs/DEVELOPING.md).
 
 ## License
 

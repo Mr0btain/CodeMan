@@ -1,6 +1,6 @@
 # First-party packs
 
-CodeMan's own language support, written as Tier 1 packs (see [docs/PLAN.md](../docs/PLAN.md)): a folder with a
+CodeMan's own language support, written as data-only packs (see [docs/DEVELOPING.md](../docs/DEVELOPING.md)): a folder with a
 `codeman-extension.json` manifest and query files, and no code. They're built into the app. Packs of the same form in
 `<data folder>/extensions/` load at start and can add languages or replace these.
 
@@ -157,7 +157,7 @@ A pack can also carry code: a WebAssembly component that targets the `extension`
   window writes it.
 
 See [sdk/GUIDE.md](../sdk/GUIDE.md) for writing one, with templates for C++ and Rust, and
-[docs/PHASE8.md](../docs/PHASE8.md) for how it works.
+[docs/DEVELOPING.md](../docs/DEVELOPING.md) for how it works.
 
 ## Installing
 

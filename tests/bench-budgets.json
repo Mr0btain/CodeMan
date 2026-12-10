@@ -1,5 +1,5 @@
 {
-  "_about": "The most each benchmark metric may take before CI fails (tests/bench-report.py), per platform. First guesses (December 2026): about 10 to 25 times a release build on an arm64 laptop with a GPU, as CI runs on Mesa's software renderer under Xvfb. Tighten them once CI's own numbers are known (docs/PHASE9.md).",
+  "_about": "The most each benchmark metric may take before CI fails (tests/bench-report.py), per platform. First guesses (December 2026): about 10 to 25 times a release build on an arm64 laptop with a GPU, as CI runs on Mesa's software renderer under Xvfb. Tighten them once CI's own numbers are known (docs/DEVELOPING.md).",
   "linux": {
     "startup.firstFrameMs": 5000,
     "openProjectMs": 3000,
