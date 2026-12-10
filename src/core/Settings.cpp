@@ -34,9 +34,9 @@ const char* const defaults = R"({
         // Marks every use of the symbol at the caret (or of the selected text). "color" is "grey", "accent", "yellow",
         // "green", "red" (the theme's) or your own "#rrggbb"; "opacity" is how strong, from 0 to 1
         "occurrences": { "enabled": true, "color": "grey", "opacity": 0.16 },
-        // "family" is a monospace font installed on this system, by name ("Fira Code") or a .ttf or .otf file's
+        // "family" is a monospace font installed on this system, by name ("Fira Code") or a .ttf or .otf file's full
         // path; empty is CodeMan's own (JetBrains Mono). "size" is in the window's units (0: 14); "lineHeight" is a multiple of
-        // the size (0: CodeMan's)
+        // the size (0: CodeMan's). Only your own settings can set "family"
         "font": { "family": "", "size": 0, "lineHeight": 0 },
         "lineNumbers": true,
         // Dots for spaces, lines for tabs

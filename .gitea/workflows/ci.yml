@@ -3,8 +3,9 @@
 # Gitea Actions runs this instead of GitHub's (Gitea reads .gitea/workflows when it exists). Each build target is a
 # job that runs unless its repository variable is "false", on the runner its _RUNNER variable names:
 #   CI_LINUX_X64, CI_LINUX_ARM64, CI_MACOS, CI_WINDOWS_X64, CI_WINDOWS_ARM64     ("false" turns one off)
-#   CI_LINUX_X64_RUNNER, ... (one per target)                                     (a runner label; GitHub's by default)
-#   CI_RELEASE_RUNNER                     (where the release is made; else CI_LINUX_X64_RUNNER)
+#   CI_LINUX_X64_RUNNER, ... (one per target, for CI)                             (a runner label; GitHub's by default)
+#   CI_RELEASE_LINUX_X64_RUNNER, ... (one per target, for releases)               (never CI's: CI builds pull requests)
+#   CI_RELEASE_RUNNER                     (where the release is made; GitHub's label by default)
 # Set them in the repository's Settings > Actions > Variables. See docs/DEVELOPING.md.
 name: CI
 'on':

@@ -3,8 +3,9 @@
 # Gitea Actions runs this instead of GitHub's (Gitea reads .gitea/workflows when it exists). Each build target is a
 # job that runs unless its repository variable is "false", on the runner its _RUNNER variable names:
 #   CI_LINUX_X64, CI_LINUX_ARM64, CI_MACOS, CI_WINDOWS_X64, CI_WINDOWS_ARM64     ("false" turns one off)
-#   CI_LINUX_X64_RUNNER, ... (one per target)                                     (a runner label; GitHub's by default)
-#   CI_RELEASE_RUNNER                     (where the release is made; else CI_LINUX_X64_RUNNER)
+#   CI_LINUX_X64_RUNNER, ... (one per target, for CI)                             (a runner label; GitHub's by default)
+#   CI_RELEASE_LINUX_X64_RUNNER, ... (one per target, for releases)               (never CI's: CI builds pull requests)
+#   CI_RELEASE_RUNNER                     (where the release is made; GitHub's label by default)
 # Set them in the repository's Settings > Actions > Variables. See docs/DEVELOPING.md.
 name: Release
 'on':
@@ -16,7 +17,7 @@ jobs:
   package-linux-x64:
     name: Linux x64
     if: ${{ vars.CI_LINUX_X64 != 'false' }}
-    runs-on: ${{ vars.CI_LINUX_X64_RUNNER || 'ubuntu-22.04' }}
+    runs-on: ${{ vars.CI_RELEASE_LINUX_X64_RUNNER || 'ubuntu-22.04' }}
     timeout-minutes: 90
     env:
       BUILD: build/release
@@ -192,7 +193,7 @@ jobs:
   package-linux-arm64:
     name: Linux arm64
     if: ${{ vars.CI_LINUX_ARM64 != 'false' }}
-    runs-on: ${{ vars.CI_LINUX_ARM64_RUNNER || 'ubuntu-22.04-arm' }}
+    runs-on: ${{ vars.CI_RELEASE_LINUX_ARM64_RUNNER || 'ubuntu-22.04-arm' }}
     timeout-minutes: 90
     env:
       BUILD: build/release
@@ -368,7 +369,7 @@ jobs:
   package-macos:
     name: macOS
     if: ${{ vars.CI_MACOS != 'false' }}
-    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ vars.CI_RELEASE_MACOS_RUNNER || 'macos-latest' }}
     timeout-minutes: 90
     env:
       BUILD: build/macos-universal
@@ -544,7 +545,7 @@ jobs:
   package-windows-x64:
     name: Windows x64
     if: ${{ vars.CI_WINDOWS_X64 != 'false' }}
-    runs-on: ${{ vars.CI_WINDOWS_X64_RUNNER || 'windows-latest' }}
+    runs-on: ${{ vars.CI_RELEASE_WINDOWS_X64_RUNNER || 'windows-latest' }}
     timeout-minutes: 90
     env:
       BUILD: build/windows-x64
@@ -720,7 +721,7 @@ jobs:
   package-windows-arm64:
     name: Windows arm64
     if: ${{ vars.CI_WINDOWS_ARM64 != 'false' }}
-    runs-on: ${{ vars.CI_WINDOWS_ARM64_RUNNER || 'windows-11-arm' }}
+    runs-on: ${{ vars.CI_RELEASE_WINDOWS_ARM64_RUNNER || 'windows-11-arm' }}
     timeout-minutes: 90
     env:
       BUILD: build/windows-arm64
@@ -904,7 +905,7 @@ jobs:
     if: ${{ always() && github.ref_type == 'tag' && needs.package-linux-x64.result != 'failure' && needs.package-linux-arm64.result
       != 'failure' && needs.package-macos.result != 'failure' && needs.package-windows-x64.result != 'failure' && needs.package-windows-arm64.result
       != 'failure' }}
-    runs-on: ${{ vars.CI_RELEASE_RUNNER || vars.CI_LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ vars.CI_RELEASE_RUNNER || 'ubuntu-24.04' }}
     steps:
     - uses: https://github.com/christopherHX/gitea-download-artifact@75635f32b4c1c41c4b3d64e8f85210112ed4c9c7
       with:

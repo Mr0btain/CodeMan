@@ -102,7 +102,12 @@ std::string loadFontFamily(const std::string& family, std::string& error)
         return it->second;
     fs::path file;
     std::string name = family;
-    if (fontFile(family) && fs::is_regular_file(family)) {
+    if (fontFile(family)) {
+        // A file only by its full path: a relative one would depend on the current folder
+        if (!fs::path(family).is_absolute() || !fs::is_regular_file(family)) {
+            error = "The font file " + family + " isn't there; give its full path";
+            return {};
+        }
         file = family;
         name = fs::path(family).stem().string();
     } else {

@@ -148,8 +148,16 @@ by `.gitea/make-workflows.py`: edit GitHub's, then run it. GitHub's CI fails if 
   | Variable | Default | |
   |---|---|---|
   | `CI_LINUX_X64`, `CI_LINUX_ARM64`, `CI_MACOS`, `CI_WINDOWS_X64`, `CI_WINDOWS_ARM64` | on | `false` turns that target off, in CI and in releases |
-  | `CI_LINUX_X64_RUNNER`, … (one per target) | GitHub's labels (`ubuntu-24.04`, `macos-latest`, `windows-latest`, …) | The `runs-on` label of your runner |
-  | `CI_RELEASE_RUNNER` | `CI_LINUX_X64_RUNNER` | Where the release job runs |
+  | `CI_LINUX_X64_RUNNER`, … (one per target) | GitHub's labels (`ubuntu-24.04`, `macos-latest`, `windows-latest`, …) | The `runs-on` label of your runner, for CI |
+  | `CI_RELEASE_LINUX_X64_RUNNER`, … (one per target) | GitHub's labels | The runner label for building a release's packages |
+  | `CI_RELEASE_RUNNER` | `ubuntu-24.04` | Where the release itself is made |
+
+- **Releases and CI don't share runners by design.** CI builds pull requests, and their code runs on the runner; on
+  a self-hosted runner that keeps its files (a host runner), it could leave something behind for the next job. The
+  release's jobs hold the signing keys and the token that publishes, so their runner variables never fall back to
+  CI's. Give release runners labels of their own and set the `CI_RELEASE_*` variables; run CI for pull requests on
+  runners that start clean each job (Docker or another container), or don't let Gitea run CI for pull requests from
+  forks. With every variable at its default the labels are the same, which is only safe if every runner starts clean.
 
 - **Artifacts** use christopherHX's `gitea-upload-artifact` and `gitea-download-artifact`, as GitHub's v4 actions
   refuse to run on Gitea. They're a third party's and their `v4` is a branch, so the generator pins them to a

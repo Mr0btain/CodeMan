@@ -9,6 +9,9 @@ Edit the GitHub workflows, then run this. What it changes for Gitea:
 - Each build target in a matrix becomes a job of its own that runs only if the repository variable CI_<TARGET> isn't
   "false", on the runner label CI_<TARGET>_RUNNER (default: GitHub's label). A target with no runner would otherwise
   wait in the queue forever. Targets: LINUX_X64, LINUX_ARM64, MACOS, WINDOWS_X64, WINDOWS_ARM64.
+- The release's jobs have runner variables of their own, CI_RELEASE_<TARGET>_RUNNER and CI_RELEASE_RUNNER, and never
+  fall back to CI's: CI builds pull requests, whose code could leave something behind on a self-hosted runner for
+  the next job, and the release's jobs hold the signing keys and the token that publishes.
 - Actions are named by full URL, as a Gitea instance may not default to GitHub; artifacts go through
   christopherHX/gitea-upload-artifact and gitea-download-artifact, as GitHub's v4 refuses to run on Gitea.
 - hashFiles() isn't supported in Gitea's expressions: conditions on it are dropped (the steps check for the file
@@ -59,8 +62,9 @@ HEADER = """\
 # Gitea Actions runs this instead of GitHub's (Gitea reads .gitea/workflows when it exists). Each build target is a
 # job that runs unless its repository variable is "false", on the runner its _RUNNER variable names:
 #   CI_LINUX_X64, CI_LINUX_ARM64, CI_MACOS, CI_WINDOWS_X64, CI_WINDOWS_ARM64     ("false" turns one off)
-#   CI_LINUX_X64_RUNNER, ... (one per target)                                     (a runner label; GitHub's by default)
-#   CI_RELEASE_RUNNER                     (where the release is made; else CI_LINUX_X64_RUNNER)
+#   CI_LINUX_X64_RUNNER, ... (one per target, for CI)                             (a runner label; GitHub's by default)
+#   CI_RELEASE_LINUX_X64_RUNNER, ... (one per target, for releases)               (never CI's: CI builds pull requests)
+#   CI_RELEASE_RUNNER                     (where the release is made; GitHub's label by default)
 # Set them in the repository's Settings > Actions > Variables. See docs/DEVELOPING.md.
 """
 
@@ -116,16 +120,16 @@ def gitea_steps(steps):
     return out
 
 
-def expand(job_id, job):
+def expand(job_id, job, release):
     """A job, or one job per target when it has a matrix"""
     matrix = job.get("strategy", {}).get("matrix", {}).get("include")
     if not matrix:
         job = copy.deepcopy(job)
         job.pop("permissions", None)
         job["steps"] = gitea_steps(job["steps"])
-        # A job of its own (the release) runs on the Linux x64 runner, or CI_RELEASE_RUNNER
+        # A job of its own (the release) runs on CI_RELEASE_RUNNER, never on CI's runners
         if str(job.get("runs-on", "")).startswith("ubuntu"):
-            job["runs-on"] = f"${{{{ vars.CI_RELEASE_RUNNER || vars.CI_LINUX_X64_RUNNER || '{job['runs-on']}' }}}}"
+            job["runs-on"] = f"${{{{ vars.CI_RELEASE_RUNNER || '{job['runs-on']}' }}}}"
         return {job_id: job}
     jobs = {}
     for entry in matrix:
@@ -135,7 +139,8 @@ def expand(job_id, job):
         one = {k: v for k, v in job.items() if k not in ("strategy", "runs-on", "permissions")}
         one = substitute(one, entry)
         one["if"] = f"${{{{ vars.CI_{key} != 'false' }}}}"
-        one["runs-on"] = f"${{{{ vars.CI_{key}_RUNNER || '{entry['runner']}' }}}}"
+        runner = f"CI_RELEASE_{key}_RUNNER" if release else f"CI_{key}_RUNNER"
+        one["runs-on"] = f"${{{{ vars.{runner} || '{entry['runner']}' }}}}"
         one["steps"] = gitea_steps(one["steps"])
         ordered = {"name": one.pop("name"), "if": one.pop("if"), "runs-on": one.pop("runs-on")}
         ordered.update(one)
@@ -177,7 +182,7 @@ def convert(name, workflow):
         if key == "jobs":
             jobs = {}
             for job_id, job in value.items():
-                jobs.update(expand(job_id, job))
+                jobs.update(expand(job_id, job, name == "release.yml"))
             # A job that needs a matrix job needs every target's; one turned off is skipped, which mustn't skip
             # the release, but one that failed must
             for job_id, job in list(jobs.items()):

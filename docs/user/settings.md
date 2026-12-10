@@ -51,7 +51,7 @@ project's value for them is ignored.
 | `editor.inlayHints` | `true` | Parameter names and deduced types from the language server, in the code |
 | `editor.semanticHighlighting` | `true` | Colors from the language server where it knows more than the syntax |
 | `editor.font` | | The settings below, for the editor's font |
-| `editor.font.family` | `""` | A monospace font installed on this computer, by name (`"Fira Code"`), or a `.ttf` or `.otf` file's path. Empty is CodeMan's own, JetBrains Mono |
+| `editor.font.family` | `""` | A monospace font installed on this computer, by name (`"Fira Code"`), or a `.ttf` or `.otf` file's full path. Empty is CodeMan's own, JetBrains Mono. **Yours only** |
 | `editor.font.size` | `0` | The font's size (`0`: 14) |
 | `editor.font.lineHeight` | `0` | The line height, as a multiple of the size, like `1.5` (`0`: CodeMan's) |
 | `editor.lineNumbers` | `true` | Line numbers in the gutter |

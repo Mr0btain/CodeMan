@@ -3216,7 +3216,8 @@ void Workbench::applySettings()
     editor.trimTrailingWhitespace = settings_.get("files.trimTrailingWhitespace", false);
     editor.finalNewline = settings_.get("files.insertFinalNewline", false);
     {
-        const std::string family = settings_.get("editor.font.family", std::string());
+        // Yours only: a project's settings could name a font file it ships, for the font parser to read
+        const std::string family = settings_.getFromUser("editor.font.family", std::string());
         if (family.empty()) {
             editor.fontFamily.clear();
         } else {
@@ -3376,7 +3377,7 @@ void Workbench::renderSettingsSection(Rml::Element* list, const std::string& sec
     } else if (section == "editor") {
         Rml::Element* familyRow = row("Font");
         tmui::TextField family(familyRow, {.placeholder = "JetBrains Mono (built in)",
-                                           .value = settings_.get("editor.font.family", std::string()),
+                                           .value = settings_.getFromUser("editor.font.family", std::string()),
                                            .size = tmui::Size::Small});
         // After typing stops, so each letter doesn't look for a font
         auto timer = std::make_shared<int>(0);
