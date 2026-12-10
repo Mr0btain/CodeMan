@@ -2497,6 +2497,18 @@ void Workbench::addSubmenu(tmui::Overlay parent, int index, std::function<std::v
         // another of the parent's items, unless it's on its way to the submenu: crossing the parent's padding, the
         // gap, or a corner of the next item on a slant towards it keeps it open
         Rml::Element* parentPanel = parent.panel();
+        // A press outside both menus closes both, as one click. The kit closes the submenu and keeps the press from
+        // everything under it, the parent included; this listener on the same document still hears it
+        listen(sub.document(), Rml::EventId::Mousedown, [this, parent, sub, parentPanel](Rml::Event& event) mutable {
+            const Rml::Vector2f at{event.GetParameter<float>("mouse_x", 0.f), event.GetParameter<float>("mouse_y", 0.f)};
+            Rml::Element* panel = sub.panel();
+            if ((panel && menuContains(panel, at)) || (parentPanel && menuContains(parentPanel, at)))
+                return;
+            app_.post([parent, alive = std::weak_ptr<char>(alive_)]() mutable {
+                if (!alive.expired())
+                    parent.close();
+            });
+        }, true);
         auto last = std::make_shared<Rml::Vector2f>(-1.f, -1.f);
         listen(sub.document(), Rml::EventId::Mousemove, [this, sub, item, parentPanel, last](Rml::Event& event) mutable {
             const Rml::Vector2f at{event.GetParameter<float>("mouse_x", 0.f), event.GetParameter<float>("mouse_y", 0.f)};

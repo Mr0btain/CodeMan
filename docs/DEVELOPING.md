@@ -202,9 +202,13 @@ by `.gitea/make-workflows.py`: edit GitHub's, then run it. GitHub's CI fails if 
   submenu read the pointer from the overlay's own document (`Workbench::followMenuBar`, `addSubmenu`). A submenu
   closes only when the pointer is on another of the parent's items and not on a slant towards the submenu: closing
   on anything outside the item closed it on the way across the menu's padding.
-- The kit's hover tint (6%) is too faint on a menu's glass; `workbench.rcss` makes a menu item's stronger. A menu's
-  document merges the kit's sheets and then the app's, and a tie in specificity goes to the kit's: CodeMan's menu
-  rules start with `.tm-menu` to win. The self-test checks the tint's computed opacity, not just `:hover`.
+- A kit menu item's hover tint never shows: the item's height comes from `min-height`, and RmlUi gives the
+  absolutely placed `.tm-tint` (`top: 0; bottom: 0`) no height there. `workbench.rcss` colors the item itself
+  instead. Its rules start with `.tm-menu`: a menu's document merges the kit's sheets and then the app's, and a tie
+  in specificity goes to the kit's. The self-test checks the drawn color and size, not just `:hover` (a check of the
+  tint's opacity once passed with nothing on screen). The fix belongs in the kit.
+- A press outside a menu and its submenu closes both: the kit closes the submenu and stops the press there, and
+  `addSubmenu` closes the parent from a listener on the submenu's document.
 - RmlUi starts a drag from the hovered element, after the mousedown handlers. Drawing an element's children again in
   its mousedown handler clears the hover, and no drag starts: editor tabs draw again only when their RML changes.
   A dragged element must stay in the DOM, so a dragged tab's neighbours move across it (`EditorArea::moveTab`).

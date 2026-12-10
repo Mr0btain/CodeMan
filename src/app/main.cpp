@@ -532,12 +532,14 @@ public:
                     frames(2);
                 }
                 waitFor([] { return false; }, 250); // the tint fades in
-                // Its tint shows: the kit's own hover rule once won over CodeMan's inside the menu's document
+                // It's drawn in a color: the item's own background. (A tint inside it once had full opacity and no
+                // height, so nothing showed, and a check of :hover alone passed)
                 auto lit = [](Rml::Element* item) {
-                    Rml::Element* tint = item ? item->GetChild(0) : nullptr;
-                    return tint && tint->IsClassSet("tm-tint") && tint->GetComputedValues().opacity() > 0.5f;
+                    return item && item->GetComputedValues().background_color().alpha > 0 &&
+                           item->GetBox().GetSize(Rml::BoxArea::Border).y > 0.f;
                 };
-                check("The menu item under the pointer is highlighted", save && save->IsPseudoClassSet("hover") && lit(save));
+                check("The menu item under the pointer is highlighted", save && save->IsPseudoClassSet("hover") && lit(save) &&
+                          !lit(menuItem("Exit")));
                 snap("menu-hover.png");
                 mouseMove(centre(edit));
                 frames(3);
@@ -584,6 +586,26 @@ public:
                     frames(2);
                 }
                 check("Moving onto another item of the menu closes the submenu", openMenus() == 1);
+                // One press outside both closes both
+                if (recent) {
+                    mouseMove(centre(recent));
+                    frames(1);
+                    mouseMove(centre(recent) + Rml::Vector2f(4.f, 0.f));
+                    frames(3);
+                }
+                const bool reopened = openMenus() == 2;
+                mouseMove(centre(document_->GetElementById("status-caret")) - Rml::Vector2f(0.f, 300.f));
+                mouseButton(true);
+                mouseButton(false);
+                frames(3);
+                check("One press outside a menu and its submenu closes both", reopened && openMenus() == 0);
+                if (openMenus() == 0) {
+                    // Back to File's menu, for the checks after
+                    mouseMove(centre(file));
+                    mouseButton(true);
+                    mouseButton(false);
+                    frames(3);
+                }
                 for (int i = 0; i < 2 && openMenus() > 0; ++i) {
                     key(SDLK_ESCAPE);
                     frames(2);

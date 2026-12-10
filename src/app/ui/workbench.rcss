@@ -925,14 +925,12 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-ext-empty { padding: var(--tm-space-sm) 0; }
 .cm-ext-confirm { display: flex; flex-direction: column; gap: var(--tm-space-xs); }
 
-/* Menus: the item under the pointer (or the one whose submenu is open) stands out clearly. The kit's 6% tint is
- * hard to see on a menu's glass. A menu is a document of its own whose sheets are the kit's and then these, merged,
- * and a tie in specificity there goes to the kit's ".tm-clickable:hover > .tm-tint": hence ".tm-menu" in front */
-.tm-menu .tm-menu-item:hover > .tm-tint, .tm-menu .tm-menu-item.cm-open > .tm-tint {
-    opacity: 1;
-    background-color: var(--tm-accent-soft);
-}
-.tm-menu .tm-menu-item.tm-disabled:hover > .tm-tint { opacity: 0; }
+/* Menus: the item under the pointer (or the one whose submenu is open) stands out clearly. On the item itself, not
+ * its .tm-tint: an item's height comes from min-height, and RmlUi gives the absolutely placed tint (top: 0;
+ * bottom: 0) no height there, so it never shows. ".tm-menu" in front: a menu's document merges the kit's sheets and
+ * then these, and a tie in specificity goes to the kit's */
+.tm-menu .tm-menu-item:hover, .tm-menu .tm-menu-item.cm-open { background-color: var(--tm-accent-soft); }
+.tm-menu .tm-menu-item.tm-disabled:hover { background-color: transparent; }
 
 /* Settings: sections over a scrolling body */
 .cm-settings-sections { display: flex; flex-direction: row; }
