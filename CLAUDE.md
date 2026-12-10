@@ -24,7 +24,8 @@ ctest --test-dir build/dev                               # unit tests + the kit'
 
 ./build/dev/src/app/codeman [folder]                      # the IDE
 ./build/dev/src/app/codeman --selftest <snapshot dir>     # drives the real app with SDL events; exits 0 if all pass
-./build/dev/src/app/codeman --bench                       # scroll timings, 1,000,000-line file
+./build/dev/src/app/codeman --bench                       # startup, typing and scrolling timings (1,000,000-line file)
+./build/dev/src/app/codeman --bench --bench-json out.json && tests/bench-report.py out.json --baseline old.json
 
 cd build/dev && cpack                                     # this platform's packages (cmake/Packaging.cmake)
 cmake --install build/dev --component codeman --prefix <folder>   # what a package holds

@@ -1,7 +1,8 @@
 # Builds CodeMan on every target: Windows x64 and arm64 (DirectX 12), Linux x64 and arm64 (OpenGL 3.3), and macOS as
 # a universal binary (OpenGL 3.3). Runs the unit tests and the kit's rules check everywhere. Linux also runs the
-# spike's self-test and benchmark, the app's self-test, and clangd against the sample project, under Xvfb with Mesa's
-# software renderer. Other targets try the same but may have no GPU
+# spike's self-test and benchmark, the app's self-test and benchmark, and clangd against the sample project, under
+# Xvfb with Mesa's software renderer; the app's benchmark is compared with the last run on main and with budgets
+# (tests/bench-report.py, tests/bench-budgets.json). Other targets try the same but may have no GPU
 name: CI
 
 on:
@@ -57,6 +58,14 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} -C Release --output-on-failure
 
+      # The last benchmark run on main, to compare this one with (tests/bench-report.py)
+      - name: Benchmark baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: bench-baseline
+          key: bench-${{ matrix.preset }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: bench-${{ matrix.preset }}-${{ runner.arch }}-
+
       - name: Self-test, benchmark, clangd and screenshots (Linux)
         if: runner.os == 'Linux'
         # bash given explicitly runs with pipefail, so a failing self-test fails the job despite the tee
@@ -74,6 +83,19 @@ jobs:
           mkdir -p out/app
           run ${{ matrix.app }} --selftest out/app | tee out/app-selftest.txt
 
+      # Startup, typing and scrolling in the app (Phase 9, part 4). Over a budget fails the job; much slower than the
+      # last run on main is a warning
+      - name: App benchmark (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          xvfb-run -a -s "-screen 0 1400x900x24" ${{ matrix.app }} --bench --bench-json out/bench.json | tee out/app-bench.txt
+          baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+          python3 tests/bench-report.py out/bench.json "${baseline[@]}" --budgets tests/bench-budgets.json \
+            --platform linux --summary "$GITHUB_STEP_SUMMARY"
+
       - name: Self-test and benchmark (macOS, best effort)
         if: runner.os == 'macOS'
         continue-on-error: true
@@ -83,6 +105,9 @@ jobs:
           ${{ matrix.exe }} --bench | tee out/bench.txt
           mkdir -p out/app
           ${{ matrix.app }} --selftest out/app | tee out/app-selftest.txt
+          ${{ matrix.app }} --bench --bench-json out/bench.json | tee out/app-bench.txt
+          baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+          python3 tests/bench-report.py out/bench.json "${baseline[@]}" --platform macos --summary "$GITHUB_STEP_SUMMARY"
 
       # Hosted Windows runners may have no DirectX 12 GPU; a real machine is the real check
       - name: Self-test and benchmark (Windows, best effort)
@@ -94,6 +119,20 @@ jobs:
           ${{ matrix.exe }} --selftest | tee out/selftest.txt
           ${{ matrix.exe }} --bench | tee out/bench.txt
           ${{ matrix.app }} --selftest; echo "codeman --selftest exited $?" | tee out/app-selftest.txt
+          ${{ matrix.app }} --bench --bench-json out/bench.json
+          baseline=(); [[ -f bench-baseline/bench.json ]] && baseline=(--baseline bench-baseline/bench.json)
+          python tests/bench-report.py out/bench.json "${baseline[@]}" --platform windows --summary "$GITHUB_STEP_SUMMARY"
+
+      # A run on main is the next baseline
+      - name: Keep the benchmark as the baseline
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('out/bench.json') != ''
+        shell: bash
+        run: mkdir -p bench-baseline && cp out/bench.json bench-baseline/bench.json
+      - uses: actions/cache/save@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('out/bench.json') != ''
+        with:
+          path: bench-baseline
+          key: bench-${{ matrix.preset }}-${{ runner.arch }}-${{ github.sha }}
 
       - uses: actions/upload-artifact@v4
         if: always()

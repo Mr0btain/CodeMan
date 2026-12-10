@@ -4,7 +4,9 @@
 //   codeman --data-dir dir                 keeps settings and sessions in dir instead of the user's data folder
 //   codeman --screenshot out.png [folder]  renders one frame to a PNG and exits
 //   codeman --selftest [dir]               drives the app with SDL events, checks what happens, exits 0 if all pass
-//   codeman --bench [lines]                scrolls a generated file (1,000,000 lines) in the full workbench, prints timings
+//   codeman --bench [lines]                startup, opening, typing and scrolling (a 1,000,000-line file) in the full
+//                                          workbench; prints timings
+//   codeman --bench-json out.json          with --bench: the timings as JSON too, for tests/bench-report.py
 //   codeman --version                      prints the version and exits
 
 #include "Workbench.hpp"
@@ -71,6 +73,7 @@ struct Options {
     std::string selftestDir;
     bool light = false;
     bool version = false;
+    std::string benchJson;
 };
 
 Options parseArgs(int argc, char** argv)
@@ -91,6 +94,8 @@ Options parseArgs(int argc, char** argv)
             options.light = true;
         else if (arg == "--version")
             options.version = true;
+        else if (arg == "--bench-json")
+            options.benchJson = next();
         else if (arg == "--selftest") {
             options.selftest = true;
             if (i + 1 < argc && argv[i + 1][0] != '-')
@@ -4047,7 +4052,8 @@ std::string generateSource(std::size_t lines)
     return out;
 }
 
-void printSummary(const char* what, std::vector<double> ms)
+/** Mean, median, 95th percentile and worst of [ms], printed as a line and kept in [json] under [key] */
+void summarize(const char* what, std::vector<double> ms, nlohmann::json& json, const char* key)
 {
     if (ms.empty())
         return;
@@ -4055,52 +4061,178 @@ void printSummary(const char* what, std::vector<double> ms)
     double sum = 0;
     for (double m : ms)
         sum += m;
-    std::printf("%-28s mean %.2f ms, median %.2f, 95th %.2f, worst %.2f\n", what, sum / double(ms.size()),
-                ms[ms.size() / 2], ms[ms.size() * 95 / 100], ms.back());
+    const double mean = sum / double(ms.size()), median = ms[ms.size() / 2], p95 = ms[ms.size() * 95 / 100];
+    std::printf("%-32s mean %.2f ms, median %.2f, 95th %.2f, worst %.2f (%zu)\n", what, mean, median, p95, ms.back(),
+                ms.size());
+    json[key] = {{"meanMs", mean}, {"medianMs", median}, {"p95Ms", p95}, {"worstMs", ms.back()}, {"count", ms.size()}};
 }
 
-/** Scrolls a generated file in the whole workbench: islands, bars and side panels, as people see it */
-int runBench(tmui::App& app, cm::Workbench& workbench, const fs::path& project, std::size_t lines)
+using BenchClock = std::chrono::steady_clock;
+
+double millis(BenchClock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); }
+
+// When the process got going: static initialization, before main, as close to its start as the program can see
+const BenchClock::time_point gProcessStart = BenchClock::now();
+
+/**
+ * The benchmark, in the whole workbench (islands, bars and side panels, as people see it). What CI watches (Phase 9,
+ * part 4; tests/bench-report.py compares runs):
+ *   startup:  to the window, and to the welcome screen's first frame
+ *   open:     a project, to its first frame; a 2,000-line file, to its first frame
+ *   typing:   in that file, each keystroke from its SDL event to the frame that shows it, and how long highlighting
+ *             takes to catch up; then the same keystroke latency in the big generated file ([lines], 1,000,000)
+ *   scroll:   frames scrolling the big file, highlighted
+ * Frames don't wait for vsync, so they're the app's own time
+ */
+int runBench(tmui::App& app, cm::Workbench& workbench, const fs::path& project, std::size_t lines,
+             BenchClock::time_point windowShown, const std::string& jsonPath)
 {
-    using Clock = std::chrono::steady_clock;
-    const fs::path file = project / "src" / "generated.cpp";
-    writeFile(file, generateSource(lines));
-    // Highlighting on, as in the spike's numbers
-    workbench.settings().set("files.largeFileMB", 4096.0);
-    workbench.openProject(project);
-    workbench.toolWindows().show("project", false);
-    workbench.toolWindows().show("notifications", false);
+    nlohmann::json out;
     auto frame = [&] {
-        const auto start = Clock::now();
+        const auto start = BenchClock::now();
         app.frame({.wait = false, .forceRender = true});
         workbench.afterFrame();
-        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        return millis(BenchClock::now() - start);
     };
-    const auto openStart = Clock::now();
-    cm::EditorTab* tab = workbench.editors().open(file);
-    if (!tab)
-        return 1;
+
+    // Startup: the welcome screen, drawn
     frame();
-    const double firstFrameMs = std::chrono::duration<double, std::milli>(Clock::now() - openStart).count();
-    cm::EditorElement* editor = tab->editor;
-    const auto parseStart = Clock::now();
-    while (editor->syntax() && (!editor->syntax()->hasTree() || editor->syntax()->parsing()) &&
-           Clock::now() - parseStart < std::chrono::seconds(180))
+    const double firstFrame = millis(BenchClock::now() - gProcessStart);
+    out["startup"] = {{"windowMs", millis(windowShown - gProcessStart)}, {"firstFrameMs", firstFrame}};
+    std::printf("startup: window %.1f ms, first frame %.1f ms\n", millis(windowShown - gProcessStart), firstFrame);
+
+    const fs::path typingFile = project / "src" / "typing.cpp";
+    const fs::path bigFile = project / "src" / "generated.cpp";
+    writeFile(typingFile, generateSource(2000));
+    writeFile(bigFile, generateSource(lines));
+    // Highlighting on for the big file too, as in the spike's numbers
+    workbench.settings().set("files.largeFileMB", 4096.0);
+    auto openStart = BenchClock::now();
+    workbench.openProject(project);
+    frame();
+    out["openProjectMs"] = millis(BenchClock::now() - openStart);
+    workbench.toolWindows().show("project", false);
+    workbench.toolWindows().show("notifications", false);
+
+    // Opens [file] and waits for its highlighting; returns its tab and how long to the first frame
+    auto open = [&](const fs::path& file, double& firstFrameMs) -> cm::EditorTab* {
+        const auto start = BenchClock::now();
+        cm::EditorTab* tab = workbench.editors().open(file);
+        if (!tab)
+            return nullptr;
         frame();
-    for (int i = 0; i < 10; ++i)
+        firstFrameMs = millis(BenchClock::now() - start);
+        const auto parseStart = BenchClock::now();
+        while (tab->editor->syntax() && (!tab->editor->syntax()->hasTree() || tab->editor->syntax()->parsing()) &&
+               BenchClock::now() - parseStart < std::chrono::seconds(180))
+            frame();
+        for (int i = 0; i < 10; ++i)
+            frame();
+        return tab;
+    };
+
+    SDL_Window* window = app.window().sdlWindow();
+    // Text as a keyboard sends it: one event per character, which must outlive the event
+    static const std::string chars[] = {"i", "n", "t", " ", "x", "=", "1", ";"};
+    auto push = [&](int i) {
+        SDL_Event event{};
+        if (i % 40 == 39) {
+            // Now and then a new line, which indents
+            for (bool down : {true, false}) {
+                event = {};
+                event.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                event.key.windowID = SDL_GetWindowID(window);
+                event.key.key = SDLK_RETURN;
+                event.key.down = down;
+                SDL_PushEvent(&event);
+            }
+            return;
+        }
+        event.type = SDL_EVENT_TEXT_INPUT;
+        event.text.windowID = SDL_GetWindowID(window);
+        event.text.text = chars[i % 8].c_str();
+        SDL_PushEvent(&event);
+    };
+    // Types [count] keystrokes into [tab] at [line]: each one's latency, and how long each took to be highlighted.
+    // False if the text didn't arrive, as then the times would be of nothing
+    auto type = [&](cm::EditorTab* tab, std::size_t line, int count, std::vector<double>& latency, std::vector<double>* highlight) {
+        cm::EditorElement* editor = tab->editor;
+        const std::size_t sizeBefore = editor->buffer().length();
+        editor->setCaret(editor->buffer().lineStart(line));
+        editor->focusEditor();
         frame();
+        for (int i = 0; i < count; ++i) {
+            push(i);
+            const auto start = BenchClock::now();
+            for (;;) {
+                const tmui::FrameResult result = app.frame({.wait = false});
+                workbench.afterFrame();
+                if (result.rendered || BenchClock::now() - start > std::chrono::seconds(2))
+                    break;
+            }
+            latency.push_back(millis(BenchClock::now() - start));
+            if (highlight && editor->syntax()) {
+                while (editor->syntax()->parsing() && BenchClock::now() - start < std::chrono::seconds(5))
+                    frame();
+                highlight->push_back(millis(BenchClock::now() - start));
+            }
+        }
+        // Every character but the new lines, at least (they add indentation too)
+        const std::size_t typed = editor->buffer().length() - sizeBefore;
+        if (typed < std::size_t(count - count / 40)) {
+            std::fprintf(stderr, "bench: typed %d keys, but %zu bytes arrived\n", count, typed);
+            return false;
+        }
+        return true;
+    };
+
+    double typingOpenMs = 0;
+    cm::EditorTab* typing = open(typingFile, typingOpenMs);
+    if (!typing)
+        return 1;
+    out["openFileMs"] = typingOpenMs;
+    std::printf("open a 2,000-line file to its first frame: %.1f ms\n", typingOpenMs);
+    std::vector<double> keystroke, highlighted;
+    if (!type(typing, 1000, 200, keystroke, &highlighted))
+        return 1;
+    summarize("typing: keystroke to frame", keystroke, out, "typing");
+    summarize("typing: keystroke to highlighted", highlighted, out, "typingHighlighted");
+
+    double bigOpenMs = 0;
+    cm::EditorTab* big = open(bigFile, bigOpenMs);
+    if (!big)
+        return 1;
+    cm::EditorElement* editor = big->editor;
+    const bool highlightedBig = editor->syntax() && editor->syntax()->hasTree();
+    std::printf("file: %zu lines, highlighted: %s\n", lines, highlightedBig ? "yes" : "no");
+    std::printf("open to first frame: %.1f ms\n", bigOpenMs);
+    out["bigFile"] = {{"lines", lines}, {"highlighted", highlightedBig}, {"openMs", bigOpenMs}};
+    std::vector<double> bigKeystroke;
+    if (!type(big, lines / 2, 100, bigKeystroke, nullptr))
+        return 1;
+    summarize("typing in the big file", bigKeystroke, out, "typingBigFile");
 
     std::vector<double> scroll, render;
+    editor->setCaret(0);
     for (int i = 0; i < 600; ++i) {
         editor->scrollBy(editor->lineHeight() * 3);
         scroll.push_back(frame());
         render.push_back(editor->stats().lastRenderMs);
     }
-    std::printf("file: %zu lines, highlighted: %s\n", lines, editor->syntax() && editor->syntax()->hasTree() ? "yes" : "no");
-    std::printf("open to first frame: %.1f ms\n", firstFrameMs);
-    printSummary("scroll frame", scroll);
-    printSummary("  of which editor OnRender", render);
+    summarize("scroll frame", scroll, out, "scroll");
+    summarize("  of which editor OnRender", render, out, "scrollRender");
     std::printf("renderer: %s\n", app.window().rendererName());
+    out["renderer"] = app.window().rendererName();
+    out["version"] = cm::kVersion;
+
+    if (!jsonPath.empty()) {
+        std::ofstream file(jsonPath, std::ios::binary);
+        file << out.dump(2) << "\n";
+        if (!file) {
+            std::fprintf(stderr, "couldn't write %s\n", jsonPath.c_str());
+            return 1;
+        }
+    }
     return 0;
 }
 
@@ -4159,6 +4291,7 @@ int main(int argc, char** argv)
     if (!app)
         return 1;
     setWindowIcon(app->window().sdlWindow());
+    const auto windowShown = BenchClock::now();
     Rml::Debugger::Initialise(app->context());
     cm::EditorElement::registerElement();
     cm::TerminalElement::registerElement();
@@ -4186,7 +4319,7 @@ int main(int argc, char** argv)
             workbench.settings().set("updates.check", false);
 
         if (options.bench) {
-            result = runBench(*app, workbench, makeSampleProject(scratch), options.benchLines);
+            result = runBench(*app, workbench, makeSampleProject(scratch), options.benchLines, windowShown, options.benchJson);
             workbench.shutdown();
         } else if (options.selftest) {
             if (!options.selftestDir.empty())

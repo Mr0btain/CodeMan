@@ -1,6 +1,6 @@
 # Phase 9: Packaging, CI and release
 
-Status: **in progress**. Parts 1 to 3 are in.
+Status: **in progress**. Parts 1 to 4 are in.
 
 The goal is a CodeMan someone can download and install like any other app, that tells them when there's a newer
 one, keeps a record when it crashes, and has CI watching how fast it starts and types.
@@ -129,6 +129,32 @@ it; its offsets resolved to source lines with addr2line; at the next start it of
 offers a planted report and checks Don't Send. Not tried: macOS and Windows (the Windows handler hasn't been
 compiled yet), and a report through Report on GitHub in a browser.
 
+## Benchmarks in CI (part 4)
+
+- **`codeman --bench [lines] [--bench-json out.json]`** now measures, in the whole workbench (the scratch project,
+  frames not waiting for vsync):
+  - **startup**: from the process's static initialization to the window, and to the welcome screen's first frame;
+  - **opening**: a project, and a 2,000-line C++ file, each to its first frame;
+  - **typing** in that file, mid-way: 200 keystrokes (text, and a Return every 40, which indents), each timed from
+    its SDL event being queued to the end of the frame that shows it, as a keyboard's would be; and how long each
+    takes to be highlighted (the worker's reparse done). If the text doesn't arrive in the file the benchmark fails,
+    so a lost focus can't make it look fast;
+  - **typing in the big file** ([lines], default 1,000,000, highlighted): 100 keystrokes;
+  - **scrolling** the big file, as before.
+- **`tests/bench-report.py`** (Python's standard library only) turns a run's JSON into a table of what's watched:
+  this run, the baseline and the change, and each metric's budget. More than 50% and 3 ms slower than the baseline
+  is a warning (an annotation on the run); over a budget (`tests/bench-budgets.json`, per platform) fails.
+- **CI**: Linux runs the app's benchmark after its self-test, under Xvfb with Mesa's software renderer. The baseline
+  is the last run on `main`, kept in the Actions cache per preset and architecture (`bench-…`); pull requests read
+  `main`'s. The table goes in the job's summary, and `out/bench.json` in its artifact. macOS and Windows run it too,
+  best effort, with the table but no budgets.
+
+Release build on this machine (arm64, a GPU), three runs: startup to the first frame 450–460 ms (about 400 of it
+before the window is up); a keystroke to its frame 1.9–2.1 ms median, 6–8 ms at the 95th; highlighted 17 ms median;
+typing in the 1,000,000-line file 3–4 ms median; scrolling it 2–5 ms a frame median. **The budgets are first
+guesses**, 10 to 25 times these, as CI's software renderer hasn't been measured yet: tighten them once CI's own
+numbers are in. Not tried: the CI steps themselves (they need a push), macOS and Windows.
+
 ## Findings
 
 - **About's OK button never closed it**, since Phase 1: a kit dialog's actions don't close it themselves (the kit's
@@ -136,6 +162,11 @@ compiled yet), and a report through Report on GitHub in a browser.
   self-test's new check.
 - **The kit's dialog sizes its height short** for a description of more than two lines: the actions are clipped and
   a scroll bar shows. About is kept to two lines; the fix belongs in the kit.
+- **The same build varies by 2x from run to run** on this laptop: scrolling took 2.2, 3.3 and 4.9 ms a frame
+  (median) in three runs back to back, the clocks and heat changing under it. So a slowdown against the baseline is
+  only a warning, at 50% and 3 ms, and only a budget fails CI.
+- **Highlighting catches up about 17 ms after a keystroke**, steadily, in a 2,000-line file: close to a frame at
+  60 Hz, so an edit's new colours show a frame after its text.
 - **A flaky self-test check**: "Resume runs to the end" failed once in two runs here, with the exit code in the
   debugger's console but not yet the program's output ("area 12"): gdb's output can come after its exit event. It
   waits for the session to end, not for the output; it predates Phase 9.
