@@ -31,9 +31,10 @@ JavaBuildView::JavaBuildView(Rml::Element* content)
             }
         }
     });
-    listen(list_, Rml::EventId::Dblclick, [this](Rml::Event& event) {
+    listenDoubleClick(list_, [this](Rml::Event& event) {
         for (Rml::Element* e = event.GetTargetElement(); e && e != list_; e = e->GetParentNode())
             if (const Rml::Variant* index = e->GetAttribute("data-row")) {
+                event.StopPropagation();
                 if (onRun)
                     onRun(items_[std::size_t(index->Get<int>())].name);
                 return;

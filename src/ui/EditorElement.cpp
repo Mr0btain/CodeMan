@@ -30,7 +30,7 @@ bool isContinuation(unsigned char c) { return (c & 0xC0) == 0x80; }
 /**
  * A theme color as RmlUi draws it. The only place the editor makes an RmlUi color, always from tmui::Theme's colors.
  * (Written field by field: the kit's rules checker reads any Colourb(...) construction as a hard coded color. The
- * kit should grow a helper for this; see docs/PHASE0.md)
+ * kit should grow a helper for this; see docs/DEVELOPING.md)
  */
 Paint premultiplied(tmui::Color c, float alpha = 1.f)
 {
@@ -438,6 +438,118 @@ void EditorElement::setSearchMatches(std::vector<std::pair<std::size_t, std::siz
 {
     matches_ = std::move(matches);
     currentMatch_ = current;
+}
+
+void EditorElement::setDisplay(Display display)
+{
+    if (display == display_)
+        return;
+    display_ = display;
+    gutterDigits_ = 0; // the gutter's width again
+    numbers_.clear();
+    caretBlinkStart_ = Clock::now();
+}
+
+void EditorElement::setFont(const std::string& family, float size, float lineHeight)
+{
+    if (family.empty())
+        RemoveProperty(Rml::PropertyId::FontFamily);
+    else
+        SetProperty(Rml::PropertyId::FontFamily, Rml::Property(family, Rml::Unit::STRING));
+    if (size > 0)
+        SetProperty(Rml::PropertyId::FontSize, Rml::Property(size, Rml::Unit::DP));
+    else
+        RemoveProperty(Rml::PropertyId::FontSize);
+    if (lineHeight > 0)
+        SetProperty(Rml::PropertyId::LineHeight, Rml::Property(lineHeight, Rml::Unit::NUMBER));
+    else
+        RemoveProperty(Rml::PropertyId::LineHeight);
+    // Measure again at the next frame, even when only the line height changed
+    font_ = 0;
+    fontVersion_ = -1;
+    gutterDigits_ = 0;
+}
+
+void EditorElement::setOccurrences(std::vector<std::pair<std::size_t, std::size_t>> ranges, std::uint64_t version)
+{
+    std::sort(ranges.begin(), ranges.end());
+    serverOccurrences_ = std::move(ranges);
+    serverOccurrencesVersion_ = version;
+}
+
+namespace {
+/** A byte of an identifier: letters, digits, _ and $, and anything not ASCII */
+bool wordByte(char c)
+{
+    const auto u = static_cast<unsigned char>(c);
+    return std::isalnum(u) || c == '_' || c == '$' || u >= 0x80;
+}
+} // namespace
+
+void EditorElement::findOccurrences(std::size_t first, std::size_t last)
+{
+    shownOccurrences_.clear();
+    const TextBuffer& b = model_.buffer();
+    if (!occurrenceStyle_.enabled || model_.selections().size() != 1 || b.length() == 0)
+        return;
+    const Selection& primary = model_.selections().front();
+    // A server's answer, while it's for this text and the caret is in one of its ranges
+    if (serverOccurrencesVersion_ == b.version()) {
+        const bool inside = std::any_of(serverOccurrences_.begin(), serverOccurrences_.end(), [&](const auto& r) {
+            return primary.caret >= r.first && primary.caret <= r.second;
+        });
+        if (inside) {
+            shownOccurrences_ = serverOccurrences_;
+            return;
+        }
+    }
+    // Otherwise the text: what's selected (on one line), or the word at the caret
+    std::string needle;
+    bool wholeWord = true;
+    if (!primary.empty()) {
+        if (primary.to() - primary.from() > 200 || b.lineOf(primary.from()) != b.lineOf(primary.to()))
+            return;
+        needle = b.text(primary.from(), primary.to() - primary.from());
+        if (needle.find_first_not_of(" \t") == std::string::npos)
+            return;
+        wholeWord = wordByte(needle.front()) && wordByte(needle.back()) &&
+                    std::all_of(needle.begin(), needle.end(), wordByte);
+    } else {
+        std::size_t from = primary.caret, to = primary.caret;
+        while (from > 0 && wordByte(b.at(from - 1)) && primary.caret - from < 200)
+            --from;
+        while (to < b.length() && wordByte(b.at(to)) && to - primary.caret < 200)
+            ++to;
+        if (from == to || std::isdigit(static_cast<unsigned char>(b.at(from))))
+            return; // nothing, or a number
+        // Not keywords, comments or strings: their words aren't a symbol's uses
+        if (syntax_) {
+            const std::vector<HighlightSpan> spans = syntax_->highlights(b, from, to);
+            if (!spans.empty()) {
+                const std::string& kind = syntax_->kinds()[spans.back().kind];
+                for (const char* skip : {"keyword", "comment", "string", "include", "preproc", "conditional",
+                                         "repeat", "storageclass", "boolean", "number", "operator"})
+                    if (kind.rfind(skip, 0) == 0)
+                        return;
+            }
+        }
+        needle = b.text(from, to - from);
+    }
+    for (std::size_t line = first; line <= last && line < b.lineCount(); ++line) {
+        if (lineHidden(line))
+            continue;
+        const std::string text = b.lineText(line);
+        const std::size_t start = b.lineStart(line);
+        for (std::size_t at = text.find(needle); at != std::string::npos; at = text.find(needle, at + 1)) {
+            const std::size_t end = at + needle.size();
+            if (wholeWord && ((at > 0 && wordByte(text[at - 1])) || (end < text.size() && wordByte(text[end]))))
+                continue;
+            shownOccurrences_.emplace_back(start + at, start + end);
+        }
+    }
+    // One alone isn't worth marking
+    if (shownOccurrences_.size() < 2)
+        shownOccurrences_.clear();
 }
 
 Paint EditorElement::colorOfKind(HighlightKind kind) const
@@ -1428,7 +1540,7 @@ bool EditorElement::updateMetrics()
     std::size_t digits = 1;
     for (std::size_t n = buffer().lineCount(); n >= 10; n /= 10)
         ++digits;
-    digits = std::max<std::size_t>(digits, 3);
+    digits = display_.lineNumbers ? std::max<std::size_t>(digits, 3) : 1;
     if (digits != gutterDigits_) {
         gutterDigits_ = digits;
         gutterWidth_ = std::round(float(digits + 3) * cellWidth_) + std::round(annotationWidth());
@@ -1623,7 +1735,7 @@ void EditorElement::OnUpdate()
             return;
         }
     }
-    if (!focused_)
+    if (!focused_ || !display_.caretBlink)
         return;
     // The caret blinks: on for half a second, off for half
     const double elapsed = std::chrono::duration<double>(Clock::now() - caretBlinkStart_).count();
@@ -1702,7 +1814,7 @@ void EditorElement::OnRender()
     const std::size_t caretLineIndex = b.lineOf(primary.caret);
 
     // Current line
-    if (primary.empty()) {
+    if (primary.empty() && display_.currentLine) {
         const std::size_t row = rowOfLine(caretLineIndex);
         const std::size_t count = mapped() ? std::max<std::size_t>(1, rows_.rows(caretLineIndex)) : 1;
         quad(behind, origin.x, rowY(row), size.x - bar, lineHeight_ * float(count), premultiplied(colors_.text, 0.05f));
@@ -1761,7 +1873,7 @@ void EditorElement::OnRender()
     }
 
     // Indent guides, at each tab stop inside a line's indentation
-    {
+    if (display_.indentGuides) {
         const Paint guide = premultiplied(colors_.hairline);
         for (std::size_t line = first; line <= last; ++line) {
             if (lineHidden(line))
@@ -1774,6 +1886,35 @@ void EditorElement::OnRender()
             const float h = lineHeight_ * float(mapped() ? rows_.rows(line) : 1);
             for (std::size_t c = tabSize; c < indent; c += tabSize)
                 quad(behind, std::round(textX + float(c) * cellWidth_), lineY(line), stroke, h, guide);
+        }
+    }
+
+    // Whitespace: a dot in the middle of each space's cell, a line across each tab
+    if (display_.whitespace) {
+        const Paint faint = premultiplied(colors_.textFaint, 0.6f);
+        const float dot = std::max(stroke * 2, std::round(2.f * dp));
+        for (std::size_t line = first; line <= last; ++line) {
+            if (lineHidden(line))
+                continue;
+            const std::string text = b.lineText(line);
+            const std::size_t start = b.lineStart(line);
+            const std::size_t count = std::min<std::size_t>(text.size(), 2000);
+            for (std::size_t i = 0; i < count; ++i) {
+                if (text[i] != ' ' && text[i] != '\t')
+                    continue;
+                const Visual v = visualOf(start + i);
+                if (v.row < firstRow || v.row > lastRow)
+                    continue;
+                const float y = rowY(v.row) + std::round(lineHeight_ / 2);
+                if (text[i] == ' ') {
+                    quad(behind, std::round(textX + (v.x + 0.5f) * cellWidth_ - dot / 2), y - dot / 2, dot, dot, faint);
+                } else {
+                    const Visual end = visualOf(start + i + 1);
+                    const float x0 = textX + (v.x + 0.25f) * cellWidth_;
+                    const float x1 = textX + (end.row == v.row ? end.x - 0.25f : v.x + 1.f) * cellWidth_;
+                    quad(behind, std::round(x0), y, std::round(x1 - x0), stroke, faint);
+                }
+            }
         }
     }
 
@@ -1791,6 +1932,16 @@ void EditorElement::OnRender()
             const bool current = std::size_t(it - matches_.begin()) == currentMatch_;
             fillRange(behind, it->first, std::max(it->second, it->first + 1), current ? strong : soft, false);
         }
+    }
+
+    // The uses of the symbol at the caret
+    findOccurrences(first, last);
+    if (!shownOccurrences_.empty()) {
+        const Paint paint = premultiplied(occurrenceStyle_.color.value_or(colors_.text), std::clamp(occurrenceStyle_.alpha, 0.f, 1.f));
+        const std::size_t windowFrom = b.lineStart(first), windowTo = b.lineEnd(last);
+        for (const auto& [from, to] : shownOccurrences_)
+            if (to >= windowFrom && from <= windowTo && !lineHidden(b.lineOf(from)))
+                fillRange(behind, from, std::max(to, from + 1), paint, false);
     }
 
     // Selections
@@ -1893,7 +2044,7 @@ void EditorElement::OnRender()
     }
 
     // Carets
-    const bool caretOn = focused_ && std::fmod(std::chrono::duration<double>(Clock::now() - caretBlinkStart_).count(), 1.0) < 0.5;
+    const bool caretOn = focused_ && (!display_.caretBlink || std::fmod(std::chrono::duration<double>(Clock::now() - caretBlinkStart_).count(), 1.0) < 0.5);
     if (caretOn) {
         Rml::Mesh carets;
         for (const Selection& s : model_.selections()) {
@@ -1917,7 +2068,7 @@ void EditorElement::OnRender()
     auto hasDot = [&](std::size_t line) {
         return std::any_of(breakpoints_.begin(), breakpoints_.end(), [&](const GutterBreakpoint& b) { return b.line == line; });
     };
-    for (std::size_t line = first; line <= last; ++line) {
+    for (std::size_t line = first; line <= last && display_.lineNumbers; ++line) {
         if (lineHidden(line) || hasDot(line))
             continue;
         const bool current = line == caretLineIndex;

@@ -261,7 +261,7 @@ bool ToolWindows::focused(const std::string& id) const
 void ToolWindows::show(const std::string& id, bool focus)
 {
     Window* w = find(id);
-    if (!w)
+    if (!w || !w->available)
         return;
     Panel& panel = docks_[int(w->dock)];
     if (panel.active != id) {
@@ -388,6 +388,23 @@ void ToolWindows::restoreButtons()
     changed();
 }
 
+void ToolWindows::setAvailable(const std::string& id, bool available)
+{
+    Window* w = find(id);
+    if (!w || w->available == available)
+        return;
+    if (!available)
+        hide(id);
+    w->available = available;
+    renderBars();
+}
+
+bool ToolWindows::available(const std::string& id) const
+{
+    const Window* w = find(id);
+    return w && w->available;
+}
+
 void ToolWindows::setBadge(const std::string& id, bool badge)
 {
     if (Window* w = find(id); w && w->badge != badge) {
@@ -457,7 +474,7 @@ void ToolWindows::renderBars()
             }
         }
         for (Window* w : list) {
-            w->button->SetClass("cm-hidden", !w->onBar);
+            w->button->SetClass("cm-hidden", !w->onBar || !w->available);
             w->button->SetClass("cm-selected", visible(w->spec.id));
             w->button->SetClass("cm-badge", w->badge);
         }
@@ -560,7 +577,7 @@ void ToolWindows::dragTo(const std::string& id, float x, float y, bool drop)
     // Its place among the buttons there: before the first whose middle is below the pointer
     int index = 0;
     for (Window* w : inDock(target)) {
-        if (w->spec.id == id || !w->onBar)
+        if (w->spec.id == id || !w->onBar || !w->available)
             continue;
         const Rect b = rectOf(w->button);
         if ((b.y0 + b.y1) / 2 < y)

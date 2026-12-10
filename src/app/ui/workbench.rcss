@@ -726,11 +726,11 @@ cm-editor {
 .cm-bp-list { flex: 1 1 0; min-height: 0; padding: 0 4dp 4dp 4dp; focus: auto; }
 .cm-bp-section { padding: 8dp 8dp 2dp 8dp; font-weight: 600; }
 .cm-bp-hint { padding: 2dp 8dp 4dp 30dp; white-space: normal; }
-.cm-bp-check { width: 14dp; height: 14dp; flex: 0 0 auto; border: 1dp var(--tm-outline); border-radius: 3dp; display: flex; align-items: center; justify-content: center; }
+.cm-bp-check { width: 14dp; height: 14dp; flex: 0 0 auto; border: 1dp var(--tm-outline); border-radius: var(--tm-radius-chip); display: flex; align-items: center; justify-content: center; }
 .cm-bp-check.cm-on { background-color: var(--tm-accent); border-color: var(--tm-accent); }
 .cm-bp-check svg { width: 12dp; height: 12dp; image-color: var(--tm-on-accent); }
 .cm-bp-mark { width: 10dp; height: 10dp; flex: 0 0 auto; background-color: var(--tm-danger); }
-.cm-bp-dot { border-radius: 5dp; }
+.cm-bp-dot { border-radius: var(--tm-radius-pill); }
 .cm-bp-diamond { width: 9dp; height: 9dp; transform: rotate(45deg); }
 .cm-off .cm-bp-mark { background-color: var(--tm-text-faint); }
 .cm-off .cm-debug-name { color: var(--tm-text-muted); }
@@ -923,3 +923,33 @@ cm-terminal.cm-terminal-link { cursor: pointer; }
 .cm-ext-details { display: flex; flex-direction: column; padding-left: var(--tm-space-xl); padding-bottom: var(--tm-space-xs); }
 .cm-ext-empty { padding: var(--tm-space-sm) 0; }
 .cm-ext-confirm { display: flex; flex-direction: column; gap: var(--tm-space-xs); }
+
+/* Menus: the item under the pointer (or the one whose submenu is open) stands out clearly. The kit's 6% tint is
+ * hard to see on a menu's glass */
+.tm-menu-item:hover > .tm-tint, .tm-menu-item.cm-open > .tm-tint {
+    opacity: 1;
+    background-color: var(--tm-accent-soft);
+}
+.tm-menu .tm-menu-item.tm-disabled > .tm-tint { opacity: 0; }
+
+/* Settings: sections over a scrolling body */
+.cm-settings-sections { display: flex; flex-direction: row; }
+.cm-settings-body { display: flex; flex-direction: column; gap: 14dp; max-height: 440dp; overflow-y: auto; padding-right: 4dp; }
+.cm-keymap-list { display: flex; flex-direction: column; max-height: 340dp; overflow-y: auto; }
+.cm-keymap-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10dp;
+    padding: 6dp 8dp;
+    border-radius: var(--tm-radius-chip);
+    cursor: pointer;
+    focus: auto;
+    tab-index: auto;
+}
+.cm-keymap-row:hover { background-color: var(--tm-accent-soft); }
+.cm-keymap-row.cm-recording { background-color: var(--tm-accent-soft); }
+.cm-keymap-title { flex: 1 1 auto; }
+.cm-keymap-keys { color: var(--tm-text-muted); }
+.cm-keymap-row.cm-recording .cm-keymap-keys { color: var(--tm-accent); }
+.cm-keymap-clash { color: var(--tm-warning); }

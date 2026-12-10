@@ -2,6 +2,8 @@
 
 #include <codeman/Version.hpp>
 
+#include "ui/ColorText.hpp"
+#include "ui/FontFiles.hpp"
 #include "ui/Listen.hpp"
 
 #include <tmui/App.hpp>
@@ -435,6 +437,10 @@ Workbench::Workbench(tmui::App& app, Rml::ElementDocument* document, fs::path da
         });
     };
     insight_ = std::make_unique<CodeInsight>(app_, *timers_, document_, *editors_, *servers_);
+    editors_->onStateChange = [this] {
+        if (insight_)
+            insight_->caretMoved();
+    };
     insight_->onMessage = [this](const std::string& text) { status(text); };
     completion_ = std::make_unique<CodeCompletion>(app_, document_, *editors_, *servers_);
     completion_->onMessage = [this](const std::string& text) { status(text); };
@@ -1772,7 +1778,7 @@ void Workbench::addCommands()
 
     commands_.add({"file.newProject", "New Project…", "File", [this] { showNewProject(); }, {}, "plus"});
     commands_.add({"file.openFolder", "Open Folder…", "File", [this] { pickFolder(); }, {}, "folder"});
-    commands_.add({"file.openRecent", "Open Recent…", "File",
+    commands_.add({"file.openRecent", "Open Recent", "File",
                    [this] {
                        Rml::Element* menus = document_->GetElementById("menus");
                        openRecentMenu(menus->IsClassSet("cm-hidden") ? document_->GetElementById("main-menu-button")
@@ -2228,7 +2234,7 @@ void Workbench::addCommands()
     commands_.add({"javabuild.reload", "Reload Gradle or Maven Project", "Build", [this] { reloadJavaBuild(); },
                    [this] { return javaBuild_.kind != JavaBuildKind::None; }, "refresh-cw"});
     commands_.add({"project.trust", "Trust Project", "File", [this] { trustProject(); },
-                   [this] { return hasProject() && !projectTrusted_; }, "shield"});
+                   [this] { return hasProject() && !projectTrusted_; }, "codeman://icons/shield.svg"});
     commands_.add({"navigate.gotoClass", "Go to Class…", "Navigate", [this] { gotoSymbol(true); }, haveProject});
     commands_.add({"navigate.gotoSymbol", "Go to Symbol…", "Navigate", [this] { gotoSymbol(false); }, haveProject});
     commands_.add({"navigate.recentLocations", "Recent Locations…", "Navigate",
@@ -2275,11 +2281,11 @@ void Workbench::addCommands()
     }
 }
 
-void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
+std::vector<tmui::MenuItem> Workbench::menuItems(const std::string& menu, Rml::Element* anchor)
 {
     const auto it = std::find_if(menus.begin(), menus.end(), [&](const auto& m) { return m.first == menu; });
     if (it == menus.end())
-        return;
+        return {};
     std::vector<tmui::MenuItem> items;
     // The menu's own commands, then those extensions put in it
     std::vector<std::string> ids = it->second;
@@ -2320,25 +2326,145 @@ void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
         if (id == "file.lineEndingLF" || id == "file.lineEndingCRLF")
             item.selected = editors_->active() && editors_->active()->crlf == (id == "file.lineEndingCRLF");
         if (id == "file.openRecent")
+        {
+            // Opens beside the item on hover; a click (or Enter) opens it under the menu's title instead
             item.onClick = [this, anchor] { openRecentMenu(anchor); };
+            item.trailingText = "›";
+            item.enabled = item.enabled && !recent_.all().empty();
+        }
         else
             item.onClick = [this, id] { commands_.run(id); };
         items.push_back(std::move(item));
     }
-    anchor->SetClass("cm-open", true);
-    tmui::openMenu(anchor, std::move(items),
-                   {.offsetY = 2.f, .minWidth = 260.f, .onClose = [anchor] { anchor->SetClass("cm-open", false); }});
+    return items;
 }
 
-void Workbench::openRecentMenu(Rml::Element* anchor)
+void Workbench::openMenu(const std::string& menu, Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items = menuItems(menu, anchor);
+    if (items.empty())
+        return;
+    // Which item is Open Recent, for its submenu
+    int recentIndex = -1;
+    {
+        const auto it = std::find_if(menus.begin(), menus.end(), [&](const auto& m) { return m.first == menu; });
+        const auto at = std::find(it->second.begin(), it->second.end(), std::string("file.openRecent"));
+        if (at != it->second.end()) {
+            int index = 0;
+            for (auto i = it->second.begin(); i != at; ++i)
+                index += commands_.find(*i) ? 1 : 0;
+            recentIndex = index;
+        }
+    }
+    anchor->SetClass("cm-open", true);
+    const Rml::ObserverPtr<Rml::Element> weakAnchor = anchor->GetObserverPtr();
+    tmui::Overlay overlay = tmui::openMenu(anchor, std::move(items),
+                                           {.offsetY = 2.f, .minWidth = 260.f, .onClose = [weakAnchor] {
+                                                if (weakAnchor)
+                                                    weakAnchor->SetClass("cm-open", false);
+                                            }});
+    if (!overlay.isOpen())
+        return;
+    if (recentIndex >= 0)
+        addSubmenu(overlay, recentIndex, [this] { return recentItems(); });
+    followMenuBar(overlay, anchor);
+}
+
+std::vector<tmui::MenuItem> Workbench::recentItems()
 {
     std::vector<tmui::MenuItem> items;
     for (const RecentProject& project : recent_.all())
         items.push_back({.text = project.name, .onClick = [this, path = project.path] { openProject(path); },
                          .icon = "folder", .trailingText = project.path, .selected = fs::path(project.path) == root_});
+    return items;
+}
+
+void Workbench::openRecentMenu(Rml::Element* anchor)
+{
+    std::vector<tmui::MenuItem> items = recentItems();
     if (items.empty())
         return;
     tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 320.f});
+}
+
+void Workbench::followMenuBar(tmui::Overlay overlay, Rml::Element* anchor)
+{
+    // While a menu from the bar is open, moving the pointer onto another title opens that menu instead, as in
+    // most applications. The open menu is modal, so its own document sees the pointer, not the bar
+    Rml::Element* menuBar = document_->GetElementById("menus");
+    if (!menuBar || anchor->GetParentNode() != menuBar)
+        return;
+    listen(overlay.document(), Rml::EventId::Mousemove, [this, overlay, anchor, menuBar](Rml::Event& event) mutable {
+        const float x = event.GetParameter<float>("mouse_x", 0.f), y = event.GetParameter<float>("mouse_y", 0.f);
+        for (int i = 0; i < menuBar->GetNumChildren(); ++i) {
+            Rml::Element* title = menuBar->GetChild(i);
+            const Rml::Variant* menu = title->GetAttribute("data-menu");
+            if (!menu || title == anchor)
+                continue;
+            const Rml::Vector2f at = title->GetAbsoluteOffset(Rml::BoxArea::Border);
+            const Rml::Vector2f size = title->GetBox().GetSize(Rml::BoxArea::Border);
+            if (x < at.x || y < at.y || x >= at.x + size.x || y >= at.y + size.y)
+                continue;
+            // After this event: closing the menu takes its document, and this listener, with it
+            app_.post([this, overlay, title, name = menu->Get<Rml::String>(), alive = std::weak_ptr<char>(alive_)]() mutable {
+                if (alive.expired() || !overlay.isOpen())
+                    return;
+                tmui::closeOverlays(document_->GetContext());
+                openMenu(name, title);
+            });
+            return;
+        }
+    });
+}
+
+void Workbench::addSubmenu(tmui::Overlay parent, int index, std::function<std::vector<tmui::MenuItem>()> items)
+{
+    Rml::Element* item = parent.document()->GetElementById("tm-menu-item-" + std::to_string(index));
+    if (!item || item->IsClassSet("tm-disabled"))
+        return;
+    // Opens beside the item when the pointer moves onto it. On a move, not on hover: a menu that opens under a
+    // still pointer (the ☰ button's, at the window's corner) would open its first item's submenu at once. The
+    // submenu is an overlay of its own on top, so the parent sees no pointer while it's open: leaving the submenu
+    // for another of the parent's items closes it
+    listen(item, Rml::EventId::Mousemove, [this, parent, item, items](Rml::Event&) mutable {
+        if (item->IsClassSet("cm-open") || !parent.isOpen())
+            return;
+        std::vector<tmui::MenuItem> list = items();
+        if (list.empty())
+            return;
+        for (tmui::MenuItem& entry : list)
+            entry.onClick = [parent, run = std::move(entry.onClick)]() mutable {
+                parent.close();
+                if (run)
+                    run();
+            };
+        const float dp = document_->GetContext()->GetDensityIndependentPixelRatio();
+        const Rml::Vector2f size = item->GetBox().GetSize(Rml::BoxArea::Border);
+        item->SetClass("cm-open", true);
+        const Rml::ObserverPtr<Rml::Element> weakItem = item->GetObserverPtr();
+        tmui::Overlay sub = tmui::openMenu(item, std::move(list),
+                                           {.offsetX = size.x / dp + 6.f, .offsetY = -size.y / dp - 6.f,
+                                            .minWidth = 260.f, .onClose = [weakItem] {
+                                                if (weakItem)
+                                                    weakItem->SetClass("cm-open", false);
+                                            }});
+        if (!sub.isOpen())
+            return;
+        Rml::Element* parentPanel = parent.panel();
+        listen(sub.document(), Rml::EventId::Mousemove, [this, sub, item, parentPanel](Rml::Event& event) mutable {
+            const Rml::Vector2f at{event.GetParameter<float>("mouse_x", 0.f), event.GetParameter<float>("mouse_y", 0.f)};
+            auto inside = [&](Rml::Element* e) {
+                const Rml::Vector2f o = e->GetAbsoluteOffset(Rml::BoxArea::Border);
+                const Rml::Vector2f s = e->GetBox().GetSize(Rml::BoxArea::Border);
+                return at.x >= o.x && at.y >= o.y && at.x < o.x + s.x && at.y < o.y + s.y;
+            };
+            if (sub.panel() && !inside(sub.panel()) && parentPanel && inside(parentPanel) && !inside(item))
+                app_.post([sub, alive = std::weak_ptr<char>(alive_)]() mutable {
+                    if (!alive.expired())
+                        sub.close();
+                });
+        });
+    });
 }
 
 void Workbench::onKeyDown(Rml::Event& event)
@@ -3080,6 +3206,34 @@ void Workbench::applySettings()
     editor.softWrapFiles = settings_.get("editor.softWrapFiles", std::vector<std::string>{});
     editor.largeFileBytes = std::uintmax_t(std::max(1.0, settings_.get("files.largeFileMB", 20.0)) * 1024 * 1024);
     editor.readOnlyBytes = std::uintmax_t(std::max(1.0, settings_.get("files.readOnlyMB", 200.0)) * 1024 * 1024);
+    editor.occurrences = occurrenceStyle();
+    editor.display.lineNumbers = settings_.get("editor.lineNumbers", true);
+    editor.display.whitespace = settings_.get("editor.showWhitespace", false);
+    editor.display.indentGuides = settings_.get("editor.indentGuides", true);
+    editor.display.currentLine = settings_.get("editor.highlightCurrentLine", true);
+    editor.display.caretBlink = settings_.get("editor.caretBlink", true);
+    editor.autoClose = settings_.get("editor.autoCloseBrackets", true);
+    editor.trimTrailingWhitespace = settings_.get("files.trimTrailingWhitespace", false);
+    editor.finalNewline = settings_.get("files.insertFinalNewline", false);
+    {
+        const std::string family = settings_.get("editor.font.family", std::string());
+        if (family.empty()) {
+            editor.fontFamily.clear();
+        } else {
+            std::string error;
+            editor.fontFamily = loadFontFamily(family, error);
+            if (!error.empty() && family != fontError_) {
+                fontError_ = family; // said once per name, not at every settings change
+                message(error);
+            }
+        }
+        editor.fontSize = float(std::clamp(settings_.get("editor.font.size", 0.0), 0.0, 72.0));
+        if (editor.fontSize > 0 && editor.fontSize < 6)
+            editor.fontSize = 6;
+        editor.lineHeight = float(std::clamp(settings_.get("editor.font.lineHeight", 0.0), 0.0, 3.0));
+        if (editor.lineHeight > 0 && editor.lineHeight < 1)
+            editor.lineHeight = 1;
+    }
     editors_->setSettings(editor);
 
     auto patterns = settings_.get("files.exclude", std::vector<std::string>{});
@@ -3104,47 +3258,55 @@ void Workbench::openUserSettings()
     openFile(file);
 }
 
+EditorElement::OccurrenceStyle Workbench::occurrenceStyle() const
+{
+    EditorElement::OccurrenceStyle style;
+    style.enabled = settings_.get("editor.occurrences.enabled", true);
+    style.alpha = float(std::clamp(settings_.get("editor.occurrences.opacity", 0.16), 0.0, 1.0));
+    // A theme color by name, so it suits every palette, or the user's own
+    const std::string color = settings_.get("editor.occurrences.color", std::string("grey"));
+    const tmui::Colors& colors = app_.theme().colors();
+    if (color == "accent")
+        style.color = colors.accent.color;
+    else if (color == "yellow")
+        style.color = colors.warning.color;
+    else if (color == "green")
+        style.color = colors.success.color;
+    else if (color == "red")
+        style.color = colors.danger.color;
+    else if (auto custom = parseHexColor(color))
+        style.color = custom;
+    return style; // "grey", or anything unknown: the theme's text color, faint
+}
+
 void Workbench::showSettings()
 {
-    tmui::Dialog dialog = tmui::Dialog::open(app_.context(), {.title = "Settings", .maxWidth = 520.f});
+    tmui::Dialog dialog = tmui::Dialog::open(app_.context(), {.title = "Settings", .maxWidth = 640.f});
     Rml::Element* content = dialog.content();
     if (!content)
         return;
-    Rml::Element* list = addDiv(content, "cm-settings");
-
-    auto row = [&](const char* label) {
-        Rml::Element* r = addDiv(list, "cm-setting-row");
-        Rml::Element* text = addDiv(r, "tm-body");
-        text->SetInnerRML(label);
-        return r;
+    Rml::Element* root = addDiv(content, "cm-settings");
+    Rml::Element* sections = addDiv(root, "cm-settings-sections");
+    Rml::Element* body = addDiv(root, "cm-settings-body");
+    // The section shown: drawn again when another is picked
+    auto show = std::make_shared<std::function<void(const std::string&)>>();
+    *show = [this, body](const std::string& section) {
+        body->SetInnerRML("");
+        body->SetScrollTop(0);
+        if (section == "keymap")
+            renderKeymapSettings(body);
+        else
+            renderSettingsSection(body, section);
     };
-
-    std::vector<tmui::Option> palettes;
-    for (const tmui::Palette& palette : tmui::Palettes::all())
-        palettes.push_back({.value = palette.id, .label = palette.name});
-    tmui::Segmented(row("Colors"), palettes, settings_.get("theme.palette", std::string("bench")))
-        .onSelect([this](const std::string& value) { settings_.set("theme.palette", value); });
-    tmui::Segmented(row("Mode"), {{.value = "dark", .label = "Dark"}, {.value = "light", .label = "Light"}},
-                    settings_.get("theme.dark", true) ? "dark" : "light")
-        .onSelect([this](const std::string& value) { settings_.set("theme.dark", value == "dark"); });
-    tmui::Segmented(row("Tab size"), {{.value = "2", .label = "2"}, {.value = "4", .label = "4"}, {.value = "8", .label = "8"}},
-                    std::to_string(settings_.get("editor.tabSize", 4)))
-        .onSelect([this](const std::string& value) { settings_.set("editor.tabSize", std::stoi(value)); });
-    tmui::Switch(row("Tab key inserts spaces"), settings_.get("editor.insertSpaces", true), "Tab key inserts spaces")
-        .onChange([this](bool on) { settings_.set("editor.insertSpaces", on); });
-    tmui::Switch(row("Soft-wrap lines"), settings_.get("editor.softWrap", false), "Soft-wrap lines")
-        .onChange([this](bool on) { settings_.set("editor.softWrap", on); });
-    tmui::Segmented(row("Save files"),
-                    {{.value = "afterDelayAndFocusLoss", .label = "Pause or focus loss"},
-                     {.value = "afterDelay", .label = "After a pause"},
-                     {.value = "onFocusLoss", .label = "On focus loss"},
-                     {.value = "off", .label = "Only by hand"}},
-                    settings_.get("files.autoSave", std::string("afterDelayAndFocusLoss")))
-        .onSelect([this](const std::string& value) { settings_.set("files.autoSave", value); });
-
-    Rml::Element* note = addDiv(list, "tm-caption tm-muted");
-    note->SetInnerRML(escapeRml("Everything else, including shortcuts and excluded files, is in settings.json. A project "
-                                "can have its own in .codeman/settings.json."));
+    tmui::Segmented(sections,
+                    {{.value = "appearance", .label = "Appearance"}, {.value = "editor", .label = "Editor"},
+                     {.value = "files", .label = "Files"}, {.value = "keymap", .label = "Keymap"}},
+                    settingsSection_)
+        .onSelect([this, show](const std::string& value) {
+            settingsSection_ = value;
+            (*show)(value);
+        });
+    (*show)(settingsSection_);
 
     // A dialog's actions don't close it themselves
     dialog.addAction("Open settings.json", {.variant = tmui::Variant::Ghost}, [this, dialog]() mutable {
@@ -3154,6 +3316,216 @@ void Workbench::showSettings()
     dialog.addAction("Done", {.variant = tmui::Variant::Primary}, [dialog]() mutable { dialog.close(); });
 }
 
+void Workbench::renderSettingsSection(Rml::Element* list, const std::string& section)
+{
+    auto row = [&](const char* label) {
+        Rml::Element* r = addDiv(list, "cm-setting-row");
+        Rml::Element* text = addDiv(r, "tm-body");
+        text->SetInnerRML(label);
+        return r;
+    };
+    auto note = [&](const std::string& text) { addDiv(list, "tm-caption tm-muted")->SetInnerRML(escapeRml(text)); };
+    auto toggle = [&](const char* label, const std::string& key, bool fallback) {
+        tmui::Switch(row(label), settings_.get(key, fallback), label).onChange([this, key](bool on) { settings_.set(key, on); });
+    };
+    // Number settings shown as a choice; a value set by hand that isn't one of them still shows as picked if it is
+    auto numberChoice = [&](const char* label, const std::string& key, double fallback,
+                            const std::vector<std::pair<double, std::string>>& choices) {
+        std::vector<tmui::Option> options;
+        const double current = settings_.get(key, fallback);
+        std::string selected;
+        for (const auto& [value, text] : choices) {
+            char buffer[32];
+            std::snprintf(buffer, sizeof buffer, "%g", value);
+            options.push_back({.value = buffer, .label = text});
+            if (std::abs(value - current) < 1e-6)
+                selected = buffer;
+        }
+        tmui::Segmented(row(label), options, selected).onSelect([this, key](const std::string& value) {
+            settings_.set(key, std::stod(value));
+        });
+    };
+
+    if (section == "appearance") {
+        std::vector<tmui::Option> palettes;
+        for (const tmui::Palette& palette : tmui::Palettes::all())
+            palettes.push_back({.value = palette.id, .label = palette.name});
+        tmui::Segmented(row("Colors"), palettes, settings_.get("theme.palette", std::string("bench")))
+            .onSelect([this](const std::string& value) { settings_.set("theme.palette", value); });
+        tmui::Segmented(row("Mode"), {{.value = "dark", .label = "Dark"}, {.value = "light", .label = "Light"}},
+                        settings_.get("theme.dark", true) ? "dark" : "light")
+            .onSelect([this](const std::string& value) { settings_.set("theme.dark", value == "dark"); });
+        toggle("Compact panels", "workbench.compact", false);
+        numberChoice("Size of everything", "workbench.scale", 1.0,
+                     {{0.9, "90%"}, {1.0, "100%"}, {1.1, "110%"}, {1.25, "125%"}, {1.5, "150%"}});
+        note("The size takes effect the next time CodeMan starts.");
+        tmui::Segmented(row("Mark uses of the symbol at the caret"),
+                        {{.value = "off", .label = "Off"}, {.value = "grey", .label = "Grey"},
+                         {.value = "accent", .label = "Accent"}, {.value = "yellow", .label = "Yellow"},
+                         {.value = "green", .label = "Green"}, {.value = "red", .label = "Red"}},
+                        settings_.get("editor.occurrences.enabled", true)
+                            ? settings_.get("editor.occurrences.color", std::string("grey"))
+                            : std::string("off"))
+            .onSelect([this](const std::string& value) {
+                settings_.set("editor.occurrences.enabled", value != "off");
+                if (value != "off")
+                    settings_.set("editor.occurrences.color", value);
+            });
+        numberChoice("How strongly", "editor.occurrences.opacity", 0.16, {{0.1, "Faint"}, {0.16, "Medium"}, {0.28, "Strong"}});
+        note("A color of your own goes in settings.json, as \"editor.occurrences.color\": \"#rrggbb\".");
+    } else if (section == "editor") {
+        Rml::Element* familyRow = row("Font");
+        tmui::TextField family(familyRow, {.placeholder = "JetBrains Mono (built in)",
+                                           .value = settings_.get("editor.font.family", std::string()),
+                                           .size = tmui::Size::Small});
+        // After typing stops, so each letter doesn't look for a font
+        auto timer = std::make_shared<int>(0);
+        family.onChange([this, timer, alive = std::weak_ptr<char>(alive_)](const std::string& value) {
+            timers_->restart(*timer, std::chrono::milliseconds(700), [this, value, alive] {
+                if (!alive.expired())
+                    settings_.set("editor.font.family", value);
+            });
+        });
+        note("A monospace font installed on this computer, by name (like Fira Code), or a .ttf or .otf file. Empty is "
+             "CodeMan's own.");
+        numberChoice("Font size", "editor.font.size", 0,
+                     {{0, "Default"}, {12, "12"}, {13, "13"}, {14, "14"}, {15, "15"}, {16, "16"}, {18, "18"}, {20, "20"}});
+        numberChoice("Line height", "editor.font.lineHeight", 0,
+                     {{0, "Default"}, {1.2, "1.2"}, {1.4, "1.4"}, {1.6, "1.6"}, {1.8, "1.8"}});
+        tmui::Segmented(row("Tab size"), {{.value = "2", .label = "2"}, {.value = "4", .label = "4"}, {.value = "8", .label = "8"}},
+                        std::to_string(settings_.get("editor.tabSize", 4)))
+            .onSelect([this](const std::string& value) { settings_.set("editor.tabSize", std::stoi(value)); });
+        toggle("Tab key inserts spaces", "editor.insertSpaces", true);
+        toggle("Soft-wrap lines", "editor.softWrap", false);
+        toggle("Line numbers", "editor.lineNumbers", true);
+        toggle("Show whitespace", "editor.showWhitespace", false);
+        toggle("Indent guides", "editor.indentGuides", true);
+        toggle("Highlight the caret's line", "editor.highlightCurrentLine", true);
+        toggle("Caret blinks", "editor.caretBlink", true);
+        toggle("Close brackets and quotes", "editor.autoCloseBrackets", true);
+        toggle("Inlay hints", "editor.inlayHints", true);
+    } else if (section == "files") {
+        tmui::Segmented(row("Save files"),
+                        {{.value = "afterDelayAndFocusLoss", .label = "Pause or focus loss"},
+                         {.value = "afterDelay", .label = "After a pause"},
+                         {.value = "onFocusLoss", .label = "On focus loss"},
+                         {.value = "off", .label = "Only by hand"}},
+                        settings_.get("files.autoSave", std::string("afterDelayAndFocusLoss")))
+            .onSelect([this](const std::string& value) { settings_.set("files.autoSave", value); });
+        toggle("Trim trailing whitespace on save", "files.trimTrailingWhitespace", false);
+        toggle("End files with a line break on save", "files.insertFinalNewline", false);
+        note("Excluded files, language servers, build tools and the rest are in settings.json. A project can have its "
+             "own in .codeman/settings.json.");
+    }
+}
+
+void Workbench::renderKeymapSettings(Rml::Element* body)
+{
+    tmui::SearchField search(body, {.placeholder = "Search commands or keys", .query = keymapQuery_, .size = tmui::Size::Small});
+    Rml::Element* list = addDiv(body, "cm-keymap-list");
+    addDiv(body, "tm-caption tm-muted")
+        ->SetInnerRML(escapeRml("Click a command, then press its new keys. Backspace removes its shortcut."));
+    auto render = std::make_shared<std::function<void()>>();
+    *render = [this, list, render]() {
+        list->SetInnerRML("");
+        auto lower = [](std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            return text;
+        };
+        const std::string query = lower(keymapQuery_);
+        const nlohmann::json overrides = settings_.userValue("keybindings");
+        std::vector<const Command*> shown;
+        for (const Command& command : commands_.all()) {
+            std::string keys;
+            for (const Keymap::Binding& b : keymap_.bindings())
+                if (b.command == command.id)
+                    keys += " " + b.chord.text();
+            if (query.empty() || lower(command.title + " " + command.category + " " + command.id + keys).find(query) != std::string::npos)
+                shown.push_back(&command);
+        }
+        std::sort(shown.begin(), shown.end(), [](const Command* a, const Command* b) {
+            return std::tie(a->category, a->title) < std::tie(b->category, b->title);
+        });
+        if (shown.size() > 300)
+            shown.resize(300);
+        for (const Command* command : shown) {
+            Rml::Element* r = addDiv(list, "cm-keymap-row");
+            r->SetAttribute("data-command", command->id);
+            addDiv(r, "tm-body cm-keymap-title")->SetInnerRML(escapeRml(command->title));
+            addDiv(r, "tm-caption tm-muted")->SetInnerRML(escapeRml(command->category));
+            // Its shortcuts, and any other command on the same keys
+            std::string keys, clash;
+            for (const Keymap::Binding& b : keymap_.bindings()) {
+                if (b.command != command->id)
+                    continue;
+                keys += (keys.empty() ? "" : ", ") + b.chord.text();
+                for (const Keymap::Binding& other : keymap_.bindings())
+                    if (other.command != command->id && other.chord == b.chord && !other.passive && !b.passive)
+                        if (const Command* c = commands_.find(other.command))
+                            clash = "Also " + c->title;
+            }
+            Rml::Element* keysElement = addDiv(r, "tm-numeric tm-caption cm-keymap-keys");
+            keysElement->SetInnerRML(escapeRml(keys.empty() ? "None" : keys));
+            if (!clash.empty())
+                addDiv(r, "tm-caption cm-keymap-clash")->SetInnerRML(escapeRml(clash));
+            const std::string id = command->id;
+            if (overrides.is_object() && overrides.contains(id))
+                tmui::Button(r, "Reset", {.variant = tmui::Variant::Ghost, .size = tmui::Size::Small})
+                    .onClick([this, id, render] {
+                        nlohmann::json kb = settings_.userValue("keybindings");
+                        if (kb.is_object())
+                            kb.erase(id);
+                        settings_.set("keybindings", kb.is_object() ? kb : nlohmann::json::object());
+                        app_.post([render] { (*render)(); });
+                    });
+            listen(r, Rml::EventId::Click, [r, keysElement](Rml::Event& event) {
+                for (Rml::Element* e = event.GetTargetElement(); e && e != r; e = e->GetParentNode())
+                    if (e->GetTagName() == "tm-button")
+                        return;
+                r->SetClass("cm-recording", true);
+                keysElement->SetInnerRML("Press keys…");
+                r->Focus();
+            });
+            listen(r, Rml::EventId::Blur, [this, r, render](Rml::Event&) {
+                if (r->IsClassSet("cm-recording"))
+                    app_.post([render] { (*render)(); });
+            });
+            listen(r, Rml::EventId::Keydown, [this, r, id, keysElement, render](Rml::Event& event) {
+                const KeyChord chord = KeyChord::fromEvent(event);
+                using namespace Rml::Input;
+                if (!r->IsClassSet("cm-recording")) {
+                    if (chord.key == KI_RETURN && chord.modifiers == 0) {
+                        r->SetClass("cm-recording", true);
+                        keysElement->SetInnerRML("Press keys…");
+                        event.StopPropagation();
+                    }
+                    return;
+                }
+                event.StopPropagation();
+                // Modifiers alone wait for the key that goes with them
+                if (chord.key == KI_LCONTROL || chord.key == KI_RCONTROL || chord.key == KI_LSHIFT || chord.key == KI_RSHIFT ||
+                    chord.key == KI_LMENU || chord.key == KI_RMENU || chord.key == KI_LMETA || chord.key == KI_RMETA ||
+                    chord.key == KI_LWIN || chord.key == KI_RWIN || chord.key == KI_UNKNOWN)
+                    return;
+                nlohmann::json kb = settings_.userValue("keybindings");
+                if (!kb.is_object())
+                    kb = nlohmann::json::object();
+                kb[id] = (chord.key == KI_BACK || chord.key == KI_DELETE) && chord.modifiers == 0 ? std::string() : chord.text();
+                r->SetClass("cm-recording", false);
+                settings_.set("keybindings", kb);
+                app_.post([render] { (*render)(); });
+            });
+        }
+        if (shown.empty())
+            addDiv(list, "tm-body tm-muted")->SetInnerRML("No command matches");
+    };
+    search.onChange([this, render](const std::string& value) {
+        keymapQuery_ = value;
+        (*render)();
+    });
+    (*render)();
+}
+
 void Workbench::showAbout()
 {
     std::string version = std::string("Version ") + kVersion;
@@ -3161,7 +3533,7 @@ void Workbench::showAbout()
         version += std::string(" (") + kBuildId + ")";
     tmui::Dialog dialog = tmui::Dialog::open(
         app_.context(), {.title = "CodeMan",
-                         // Two lines at most: the kit's dialog clips a longer text (PHASE9.md, findings)
+                         // Two lines at most: the kit's dialog clips a longer text (DEVELOPING.md, traps)
                          .description = version + ", " + app_.window().rendererName() +
                                         ". An IDE for C, C++, Java and Kotlin. MIT License; what's built in is in "
                                         "THIRD_PARTY_NOTICES.md."});
@@ -5563,8 +5935,27 @@ void Workbench::message(const std::string& text, const std::string& action, std:
 
 void Workbench::status(const std::string& text) { statusText_ = text; }
 
+void Workbench::updateToolAvailability()
+{
+    if (!hasProject())
+        return;
+    // Only the windows that apply to this project have buttons: no CMake window in a Gradle project, no Git
+    // windows outside a repository. A program running or being debugged keeps its window
+    const bool builds = cmake_->active() || javaBuild_.kind != JavaBuildKind::None;
+    const bool git = !vcs_->repository().empty();
+    tools_->setAvailable("cmake", cmake_->active());
+    tools_->setAvailable("javabuild", javaBuild_.kind != JavaBuildKind::None);
+    tools_->setAvailable("build", builds || builds_->busy());
+    tools_->setAvailable("run", builds || runs_->busy());
+    tools_->setAvailable("debug", builds || debugs_->busy() || debugs_->attached());
+    tools_->setAvailable("tests", builds);
+    tools_->setAvailable("commit", git);
+    tools_->setAvailable("git", git);
+}
+
 void Workbench::afterFrame()
 {
+    updateToolAvailability();
     // Edits made this frame go to the language servers together
     servers_->flush();
     completion_->afterFrame();
@@ -6357,7 +6748,17 @@ void Workbench::openMainMenu(Rml::Element* anchor)
                          },
                          .trailingText = "›"});
     }
-    tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 200.f});
+    tmui::Overlay overlay = tmui::openMenu(anchor, std::move(items), {.offsetY = 2.f, .minWidth = 200.f});
+    // Each opens beside its item on hover, too
+    if (overlay.isOpen()) {
+        int index = 0;
+        for (int i = 0; i < menuBar->GetNumChildren(); ++i) {
+            const Rml::Variant* menu = menuBar->GetChild(i)->GetAttribute("data-menu");
+            if (!menu)
+                continue;
+            addSubmenu(overlay, index++, [this, name = menu->Get<Rml::String>(), anchor] { return menuItems(name, anchor); });
+        }
+    }
 }
 
 void Workbench::openProjectMenu(Rml::Element* anchor)

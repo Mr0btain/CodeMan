@@ -51,7 +51,19 @@ ProjectView::ProjectView(tmui::App& app, Rml::Element* panel) : app_(app), panel
             event.StopPropagation();
     });
     listen(list, Rml::EventId::Mousedown, [this](Rml::Event& event) { onMouse(event); });
-    listen(list, Rml::EventId::Dblclick, [this](Rml::Event& event) { onMouse(event); });
+    listenDoubleClick(list, [this](Rml::Event& event) {
+        // A file opens, a folder opens or closes; not on the arrow, whose own press already did. This runs before
+        // onMouse (listenDoubleClick captures), so the pressed element is still there
+        Rml::Element* target = event.GetTargetElement();
+        const int index = rowAtEvent(event);
+        if (tree_ && index >= 0 && !(target && target->IsClassSet("cm-tree-chevron"))) {
+            event.StopPropagation();
+            app_.post([this, index, alive = std::weak_ptr<char>(alive_)] {
+                if (!alive.expired())
+                    activate(index);
+            });
+        }
+    });
 }
 
 void ProjectView::setRoot(const fs::path& root, Excludes excludes)
@@ -222,26 +234,37 @@ int ProjectView::rowAtEvent(Rml::Event& event) const
     return row ? int(*row) : -1;
 }
 
+Rml::Element* ProjectView::rowElementAt(float y) const
+{
+    Rml::ElementList rows;
+    list_.element()->QuerySelectorAll(rows, ".cm-tree-row");
+    for (Rml::Element* row : rows) {
+        const float top = row->GetAbsoluteOffset(Rml::BoxArea::Border).y;
+        if (y >= top && y < top + row->GetBox().GetSize(Rml::BoxArea::Border).y)
+            return row;
+    }
+    return nullptr;
+}
+
 void ProjectView::onMouse(Rml::Event& event)
 {
     if (!tree_)
         return;
     const int index = rowAtEvent(event);
     const int button = event.GetParameter<int>("button", 0);
-    if (event.GetId() == Rml::EventId::Dblclick) {
-        if (index >= 0 && button == 0)
-            activate(index);
-        return;
-    }
     focus();
     if (index < 0)
         return;
-    select(index, false);
+    // Read before select(), which draws the rows again and so deletes the element that was pressed
     Rml::Element* target = event.GetTargetElement();
-    if (button == 0 && target && target->IsClassSet("cm-tree-chevron"))
+    const bool chevron = target && target->IsClassSet("cm-tree-chevron") && tree_->rows()[std::size_t(index)]->directory;
+    select(index, false);
+    if (button == 0 && chevron)
         toggle(index);
-    else if (button == 1)
-        contextMenu(index, target ? target : list_.element());
+    else if (button == 1) {
+        Rml::Element* row = rowElementAt(event.GetParameter<float>("mouse_y", 0.f));
+        contextMenu(index, row ? row : list_.element());
+    }
 }
 
 bool ProjectView::onKey(Rml::Event& event)

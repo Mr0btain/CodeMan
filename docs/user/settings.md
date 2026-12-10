@@ -1,7 +1,9 @@
 # Settings
 
-**File > Settings…** (`Ctrl+Alt+S`, macOS `Alt+Cmd+S`) has the common ones: colors, light or dark, tab size, soft
-wrap and when files are saved. Everything else is in **`settings.json`**, which **File > Open settings.json** opens
+**File > Settings…** (`Ctrl+Alt+S`, macOS `Alt+Cmd+S`) has the common ones in four pages: **Appearance** (colors,
+light or dark, the size of everything, how the uses of a symbol are marked), **Editor** (font, tab size, what the
+editor shows), **Files** (saving) and **Keymap** (see [Shortcuts](keymap.md#changing-a-shortcut)). Everything else is
+in **`settings.json`**, which **File > Open settings.json** opens
 in the editor. Saving it applies it at once.
 
 `settings.json` is JSON with comments (`//` and `/* */`) and trailing commas allowed. A setting's name is a dotted
@@ -36,6 +38,7 @@ project's value for them is ignored.
 | `theme.dark` | `true` | Dark or light |
 | `workbench.compact` | `false` | Panels edge to edge, without the gaps and rounded corners |
 | `workbench.mainMenu` | `"auto"` | `"menuBar"`, `"button"` (one ☰ button), or `"auto"`: the button, but a menu bar on macOS |
+| `workbench.scale` | `1.0` | The size of everything, from `0.8` to `1.6`, on top of the display's own scale. Takes effect at the next start. **Yours only** |
 
 ### The editor
 
@@ -47,6 +50,20 @@ project's value for them is ignored.
 | `editor.softWrapFiles` | `[]` | Files to soft-wrap anyway, by name or pattern: `["*.md", "*.txt"]` |
 | `editor.inlayHints` | `true` | Parameter names and deduced types from the language server, in the code |
 | `editor.semanticHighlighting` | `true` | Colors from the language server where it knows more than the syntax |
+| `editor.font` | | The settings below, for the editor's font |
+| `editor.font.family` | `""` | A monospace font installed on this computer, by name (`"Fira Code"`), or a `.ttf` or `.otf` file's path. Empty is CodeMan's own, JetBrains Mono |
+| `editor.font.size` | `0` | The font's size (`0`: 14) |
+| `editor.font.lineHeight` | `0` | The line height, as a multiple of the size, like `1.5` (`0`: CodeMan's) |
+| `editor.lineNumbers` | `true` | Line numbers in the gutter |
+| `editor.showWhitespace` | `false` | A dot for each space and a line for each tab |
+| `editor.indentGuides` | `true` | Faint lines at each indent level |
+| `editor.highlightCurrentLine` | `true` | A faint band on the caret's line |
+| `editor.caretBlink` | `true` | The caret blinks |
+| `editor.autoCloseBrackets` | `true` | Typing `(`, `[`, `{`, `"` or `'` adds the closing one |
+| `editor.occurrences` | | The settings below, for marking every use of the symbol at the caret |
+| `editor.occurrences.enabled` | `true` | Clicking on a name marks its other uses: the language server's answer, or the same word on screen. Selecting text marks the same text |
+| `editor.occurrences.color` | `"grey"` | `"grey"`, `"accent"`, `"yellow"`, `"green"`, `"red"` (the theme's colors), or your own `"#rrggbb"` |
+| `editor.occurrences.opacity` | `0.16` | How strong the mark is, from `0` to `1` |
 
 ### Files
 
@@ -57,6 +74,8 @@ project's value for them is ignored.
 | `files.autoSaveDelay` | `15` | The pause, in seconds, before saving |
 | `files.largeFileMB` | `20` | Past this size, a file opens without highlighting or soft wrap |
 | `files.readOnlyMB` | `200` | Past this size, a file opens read-only |
+| `files.trimTrailingWhitespace` | `false` | On save, spaces and tabs at the ends of lines go (not on the caret's line, and not in Markdown) |
+| `files.insertFinalNewline` | `false` | On save, the file ends with a line break |
 | `search.useGitIgnore` | `true` | Find in Files skips what `.gitignore` ignores |
 
 ### Language servers

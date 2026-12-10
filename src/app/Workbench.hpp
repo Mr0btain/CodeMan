@@ -50,6 +50,8 @@
 #include "project/NewProject.hpp"
 
 #include <tmui/components/Dialog.hpp>
+#include <tmui/components/Menu.hpp>
+#include <tmui/Overlay.hpp>
 #include "project/Jdks.hpp"
 #include "project/Session.hpp"
 #include "syntax/SymbolIndex.hpp"
@@ -284,6 +286,13 @@ private:
     void addCommands();
     void openMenu(const std::string& menu, Rml::Element* anchor);
     void openRecentMenu(Rml::Element* anchor);
+    /** A menu's items: its commands, then those extensions put in it */
+    std::vector<tmui::MenuItem> menuItems(const std::string& menu, Rml::Element* anchor);
+    std::vector<tmui::MenuItem> recentItems();
+    /** Hovering another title of the menu bar while [overlay] is open opens that menu */
+    void followMenuBar(tmui::Overlay overlay, Rml::Element* anchor);
+    /** The item at [index] of the open menu [parent] opens [items] beside it on hover */
+    void addSubmenu(tmui::Overlay parent, int index, std::function<std::vector<tmui::MenuItem>()> items);
     void onKeyDown(Rml::Event& event);
     bool runEditorShortcut(Rml::Event& event);
     void gotoLine();
@@ -299,6 +308,18 @@ private:
     void renderRecent();
     void pickFolder();
     void showSettings();
+    /** A section of the Settings window: "appearance", "editor" or "files" */
+    void renderSettingsSection(Rml::Element* body, const std::string& section);
+    /** The Settings window's keymap: commands to search, each rebound by pressing its new keys */
+    void renderKeymapSettings(Rml::Element* body);
+    std::string settingsSection_ = "appearance";
+    std::string keymapQuery_;
+    /** Shows only the tool-window buttons that apply to the open project */
+    void updateToolAvailability();
+    /** The font family that couldn't be found, said once */
+    std::string fontError_;
+    /** editor.occurrences, as the editor draws it */
+    EditorElement::OccurrenceStyle occurrenceStyle() const;
     void showAbout();
     void openUserSettings();
     /** A snackbar (with [action], when given), kept in Notifications */

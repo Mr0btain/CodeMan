@@ -42,6 +42,12 @@ public:
     /** The popup's text, as plain text (for tests) */
     std::string hoverText() const { return hoverText_; }
 
+    /**
+     * The caret moved or the text changed: soon, asks the active tab's language server for the uses of the symbol at
+     * the caret (textDocument/documentHighlight), for the editor to mark. Without a server the editor marks the word
+     */
+    void caretMoved();
+
     /** Goes to the definition of what's at [offset]; false if no server can answer */
     bool gotoDefinition(EditorTab& tab, std::size_t offset);
 
@@ -70,6 +76,9 @@ private:
     Rml::Element* popup_ = nullptr;
     std::string hoverText_;
     int timer_ = 0;
+    int occurrenceTimer_ = 0;
+    int occurrenceSerial_ = 0;
+    void requestOccurrences();
     // Counts requests, so only the newest answer shows
     int requestSerial_ = 0;
     int definitionSerial_ = 0;

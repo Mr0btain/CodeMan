@@ -67,19 +67,22 @@ HierarchyView::HierarchyView(tmui::App& app, Rml::Element* list, EditorArea& edi
         for (Rml::Element* e = event.GetTargetElement(); e && e != list_; e = e->GetParentNode())
             if (const Rml::Variant* index = e->GetAttribute("data-row")) {
                 const int row = index->Get<int>();
+                // Read before select(), which draws the rows again and so deletes the element that was pressed
                 Rml::Element* target = event.GetTargetElement();
+                const bool chevron = target && target->IsClassSet("cm-tree-chevron");
                 select(row);
-                if (target && target->IsClassSet("cm-tree-chevron"))
+                if (chevron)
                     toggle(row);
                 return;
             }
     });
-    listen(list_, Rml::EventId::Dblclick, [this, alive](Rml::Event& event) {
+    listenDoubleClick(list_, [this, alive](Rml::Event& event) {
         if (alive.expired())
             return;
         for (Rml::Element* e = event.GetTargetElement(); e && e != list_; e = e->GetParentNode())
             if (const Rml::Variant* index = e->GetAttribute("data-row")) {
                 const int row = index->Get<int>();
+                event.StopPropagation();
                 app_.post([this, alive, row] {
                     if (!alive.expired())
                         activate(row);

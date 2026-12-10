@@ -53,6 +53,17 @@ struct EditorSettings {
     std::uintmax_t largeFileBytes = 20u << 20;
     /** Past this, read-only */
     std::uintmax_t readOnlyBytes = 200u << 20;
+    /** How the uses of the symbol at the caret are marked */
+    EditorElement::OccurrenceStyle occurrences;
+    EditorElement::Display display;
+    /** The font family's name as loaded (empty: the kit's), its size in dp and line height (0: the kit's) */
+    std::string fontFamily;
+    float fontSize = 0;
+    float lineHeight = 0;
+    bool autoClose = true;
+    /** On save: trailing spaces and tabs go, and the file ends with a line break */
+    bool trimTrailingWhitespace = false;
+    bool finalNewline = false;
 };
 
 class EditorArea {
@@ -163,6 +174,8 @@ private:
     void startSyntax(EditorTab& tab);
     void attachFind(Group& group);
     void stateChanged();
+    /** Trims trailing whitespace and adds the final line break, as the settings say */
+    void tidyBeforeSave(EditorTab& tab);
     void message(const std::string& text);
 
     tmui::App& app_;

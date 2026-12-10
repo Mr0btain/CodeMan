@@ -141,11 +141,13 @@ GitLogView::GitLogView(Rml::Element* content)
         details_->Focus();
         renderDetails();
     });
-    listen(details_, Rml::EventId::Dblclick, [this, fileAt](Rml::Event& event) {
+    listenDoubleClick(details_, [this, fileAt](Rml::Event& event) {
         const int index = fileAt(event);
         const GitCommit* commit = selected();
-        if (index >= 0 && commit && onFileDiff)
+        if (index >= 0 && commit && onFileDiff) {
+            event.StopPropagation();
             onFileDiff(*commit, files_[std::size_t(index)]);
+        }
     });
     listen(details_, Rml::EventId::Keydown, [this](Rml::Event& event) {
         using namespace Rml::Input;

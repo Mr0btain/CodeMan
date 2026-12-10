@@ -12,7 +12,12 @@ You don't need to remember them:
 
 ## Changing a shortcut
 
-Shortcuts are in your `settings.json` (**File > Open settings.json**), under `"keybindings"`, by the command's id
+The quick way is **File > Settings… > Keymap**. Search for a command (by name, or by the keys it's on), click it, and
+press its new keys. **Backspace** takes its shortcut away, and **Reset** puts the default back. A shortcut that
+another command also has says so in orange. Escape closes the window, so it can't be recorded there; give a
+command Escape in `settings.json` instead.
+
+The keymap page writes the same thing you can write by hand. Shortcuts are in your `settings.json` (**File > Open settings.json**), under `"keybindings"`, by the command's id
 (the last column below):
 
 ```jsonc

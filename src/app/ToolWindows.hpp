@@ -94,6 +94,12 @@ public:
     bool onBar(const std::string& id) const;
     /** Puts every button back */
     void restoreButtons();
+    /**
+     * Whether the window applies to the open project (no CMake window without a CMake or make project, say). One that
+     * doesn't has no button and is hidden; this isn't saved, and doesn't change what the user took off the bar
+     */
+    void setAvailable(const std::string& id, bool available);
+    bool available(const std::string& id) const;
     /** A dot on the window's button, for something new in it */
     void setBadge(const std::string& id, bool badge);
     /** Renames the window (its header and its button's tooltip): "Gradle" or "Maven" for the build tool's */
@@ -124,6 +130,7 @@ private:
         Dock dock = Dock::Left;
         int order = 0;
         bool onBar = true;
+        bool available = true;
         bool badge = false;
     };
     struct Panel {

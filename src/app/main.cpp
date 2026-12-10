@@ -11,6 +11,7 @@
 
 #include "Workbench.hpp"
 #include "core/CrashReports.hpp"
+#include "core/Settings.hpp"
 #include "core/Process.hpp"
 #include "core/Processes.hpp"
 #include "dap/Debugger.hpp"
@@ -160,6 +161,21 @@ public:
         snap("welcome.png");
         check("Starts on the welcome screen", visible("welcome") && !visible("workspace"));
 
+        // Every command's icon is there: menus and Find Action show them, and a missing one is an RmlUi warning
+        {
+            std::string missing;
+            for (const cm::Command& command : bench_.commands().all()) {
+                if (command.icon.empty())
+                    continue;
+                const bool path = command.icon.find('/') != std::string::npos || command.icon.find('.') != std::string::npos;
+                if (!tmui::Resources::exists(path ? command.icon : "tm://icons/" + command.icon + ".svg"))
+                    missing += " " + command.id + " (" + command.icon + ")";
+            }
+            if (!missing.empty())
+                std::printf("missing icons:%s\n", missing.c_str());
+            check("Every command's icon exists", missing.empty());
+        }
+
         // Phase 9: Help > About says which version this is
         {
             // A shown dialog with [text] in it, and its button labelled [label]; null if there's none
@@ -202,11 +218,41 @@ public:
 
             // Settings: its Done button closes it (its actions once did nothing, like About's OK)
             Rml::Element* done = nullptr;
-            const char* const note = "Everything else, including shortcuts";
+            const char* const note = "The size takes effect";
             bench_.commands().run("app.settings");
             waitFor([&] { return shownDialog(note, "Done", &done) != nullptr; }, 3000);
             waitFor([] { return false; }, 800);
             check("Settings opens, with a Done button", shownDialog(note, "Done", &done) && done);
+
+            // Its Keymap page: click a command, press keys, and the shortcut is the user's
+            if (Rml::Element* dialog = shownDialog(note, "Done", &done)) {
+                Rml::Element* sections = dialog->QuerySelector(".cm-settings-sections > *");
+                if (sections) {
+                    Rml::Dictionary parameters;
+                    parameters["value"] = "keymap";
+                    tmui::Segmented(sections).setValue("keymap"); // as a click would
+                    sections->DispatchEvent("change", parameters);
+                }
+                frames(3);
+                Rml::Element* row = dialog->QuerySelector("[data-command=\"edit.duplicate\"]");
+                if (row) {
+                    row->ScrollIntoView(false);
+                    frames(2);
+                    click(row);
+                    frames(2);
+                    withModifier(SDL_KMOD_LALT, [&] { key(SDLK_K); });
+                    frames(3);
+                }
+                const nlohmann::json bound = bench_.settings().userValue("keybindings");
+                check("The Keymap page rebinds a command by its pressed keys",
+                      row && bound.is_object() && bound.value("edit.duplicate", std::string()) == "Alt+K" &&
+                          bench_.keymap().shortcutText("edit.duplicate") == "Alt+K");
+                snap("settings-keymap.png");
+                bench_.settings().set("keybindings", nlohmann::json::object());
+                frames(2);
+                check("and its default comes back without the override", bench_.keymap().shortcutText("edit.duplicate") != "Alt+K");
+            }
+            shownDialog(note, "Done", &done);
             click(done);
             check("Done closes Settings", waitFor([&] { return !shownDialog(note, "Done", &ignored); }, 3000));
             waitFor([] { return false; }, 800);
@@ -355,6 +401,163 @@ public:
         check("Alt+1 again hides it and goes back to the editor",
               !bench_.projectVisible() && bench_.editors().active()->editor->IsPseudoClassSet("focus"));
 
+        // The tree by mouse: a folder's arrow opens and closes it, a double click on a folder does too, and a double
+        // click on a file opens it. Each first press draws the rows again, which once lost the double click
+        {
+            bench_.toolWindows().show("project", false);
+            frames(3);
+            auto row = [&](const std::string& name) -> Rml::Element* {
+                Rml::ElementList names;
+                document_->GetElementById("project-tree")->GetElementsByClassName(names, "cm-tree-name");
+                for (Rml::Element* n : names)
+                    if (n->GetInnerRML() == name)
+                        return n->GetParentNode();
+                return nullptr;
+            };
+            auto chevron = [&](Rml::Element* r) -> Rml::Element* {
+                Rml::ElementList found;
+                if (r)
+                    r->GetElementsByClassName(found, "cm-tree-chevron");
+                return found.empty() ? nullptr : found.front();
+            };
+            auto doubleClick = [&](Rml::Element* e) {
+                if (!e)
+                    return;
+                const Rml::Vector2f at = centre(e);
+                mouseMove(at);
+                mouseButton(true);
+                mouseButton(false);
+                frames(1);
+                mouseButton(true);
+                mouseButton(false);
+                frames(2);
+            };
+            const cm::FileTree::Node* src = bench_.project().tree()->find(project_ / "src");
+            const bool before = src && src->expanded;
+            click(chevron(row("src")));
+            frames(2);
+            const bool toggled = src && src->expanded != before;
+            click(chevron(row("src")));
+            frames(2);
+            check("A folder's arrow opens and closes it", toggled && src->expanded == before);
+            waitFor([] { return false; }, 600); // not a double click with the next one
+            doubleClick(row("src"));
+            check("A double click on a folder opens or closes it", src && src->expanded != before);
+            waitFor([] { return false; }, 600);
+            // A file no group has open yet, so closing it afterwards leaves the groups as they were
+            const bool wasOpen = bench_.editors().find(project_ / "CMakeLists.txt") != nullptr;
+            doubleClick(row("CMakeLists.txt"));
+            check("A double click on a file opens it", waitFor([&] {
+                      cm::EditorTab* t = bench_.editors().active();
+                      return t && t->path.filename() == "CMakeLists.txt";
+                  }, 3000));
+            if (!wasOpen && bench_.editors().active() && bench_.editors().active()->path.filename() == "CMakeLists.txt")
+                bench_.commands().run("editor.close");
+            if (src && src->expanded != before) {
+                waitFor([] { return false; }, 600);
+                click(chevron(row("src")));
+            }
+            bench_.toolWindows().hide("project");
+            frames(2);
+        }
+
+        // Only the tool windows that apply: this is a CMake project, not a Gradle or Maven one
+        check("A CMake project has a CMake button and no Gradle or Maven one",
+              bench_.toolWindows().available("cmake") && !bench_.toolWindows().available("javabuild"));
+
+        // Clicking on a name marks its other uses on screen (there's no language server here, so by the word)
+        {
+            cm::EditorTab* tab = bench_.editors().active();
+            if (tab) {
+                const std::string before = tab->editor->buffer().text();
+                tab->editor->model().apply({{0, before.size(), "int value = 1;\nint other = value + value;\n"}});
+                tab->editor->setCaret(6);
+                frames(2);
+                check("The caret on a name marks each of its uses", tab->editor->shownOccurrences().size() == 3);
+                snap("occurrences.png");
+                tab->editor->setCaret(10); // on "="
+                frames(2);
+                check("and nothing when it's on no name", tab->editor->shownOccurrences().empty());
+                bench_.settings().set("editor.occurrences.enabled", false);
+                tab->editor->setCaret(6);
+                frames(2);
+                check("Turned off, nothing is marked", tab->editor->shownOccurrences().empty());
+                bench_.settings().set("editor.occurrences.enabled", true);
+                tab->editor->model().apply({{0, tab->editor->buffer().length(), before}});
+                bench_.commands().run("file.save");
+                frames(1);
+            }
+        }
+
+        // Menus: the item under the pointer is highlighted, another title opens its menu on hover, and Open Recent
+        // opens beside its item
+        {
+            bench_.settings().set("workbench.mainMenu", "menuBar");
+            frames(2);
+            auto title = [&](const std::string& menu) {
+                return document_->QuerySelector("#menus [data-menu=\"" + menu + "\"]");
+            };
+            auto openMenus = [&] {
+                int open = 0;
+                for (int d = 0; d < app_.context()->GetNumDocuments(); ++d) {
+                    Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                    if (doc->IsVisible() && doc->QuerySelector(".tm-menu"))
+                        ++open;
+                }
+                return open;
+            };
+            auto menuItem = [&](const std::string& text) -> Rml::Element* {
+                for (int d = app_.context()->GetNumDocuments() - 1; d >= 0; --d) {
+                    Rml::ElementDocument* doc = app_.context()->GetDocument(d);
+                    if (!doc->IsVisible())
+                        continue;
+                    Rml::ElementList items;
+                    doc->QuerySelectorAll(items, ".tm-menu-item");
+                    for (Rml::Element* item : items)
+                        if (item->GetInnerRML().find(text) != std::string::npos)
+                            return item;
+                }
+                return nullptr;
+            };
+            Rml::Element* file = title("file");
+            Rml::Element* edit = title("edit");
+            if (file && edit) {
+                mouseMove(centre(file));
+                mouseButton(true);
+                mouseButton(false);
+                frames(3);
+                Rml::Element* save = menuItem("Save All");
+                if (save) {
+                    mouseMove(centre(save));
+                    frames(2);
+                }
+                check("The menu item under the pointer is highlighted", save && save->IsPseudoClassSet("hover"));
+                snap("menu-hover.png");
+                mouseMove(centre(edit));
+                frames(3);
+                check("Moving onto another menu's title opens that menu instead",
+                      openMenus() == 1 && edit->IsClassSet("cm-open") && !file->IsClassSet("cm-open") && menuItem("Undo"));
+                mouseMove(centre(file));
+                frames(3);
+                Rml::Element* recent = menuItem("Open Recent");
+                if (recent) {
+                    mouseMove(centre(recent));
+                    frames(3);
+                }
+                check("Open Recent opens beside its item on hover", recent && openMenus() == 2);
+                snap("menu-submenu.png");
+                key(SDLK_ESCAPE);
+                frames(2);
+                key(SDLK_ESCAPE);
+                frames(2);
+                check("Escape closes them", openMenus() == 0);
+            } else {
+                check("The menu bar has File and Edit", false);
+            }
+            bench_.settings().set("workbench.mainMenu", "auto");
+            frames(2);
+        }
+
         // Changes made outside CodeMan
         writeFile(project_ / "src/added.cpp", "// new\n");
         writeFile(project_ / "src/main.cpp", "int main() { return 1; }\n");
@@ -379,6 +582,11 @@ public:
         snap("welcome-recent.png");
         bench_.openProject(project_);
         frames(3);
+        if (bench_.editors().groupCount() != 2 || bench_.editors().tabs(0).size() != 1 ||
+            bench_.editors().tabs(bench_.editors().groupCount() - 1).size() != 1)
+            for (int g = 0; g < bench_.editors().groupCount(); ++g)
+                for (const auto& t : bench_.editors().tabs(g))
+                    std::printf("       group %d: %s\n", g, t->path.filename().string().c_str());
         check("Reopening restores both groups and their files",
               bench_.editors().groupCount() == 2 && bench_.editors().tabs(0).size() == 1 &&
                   bench_.editors().tabs(1).size() == 1);
@@ -481,6 +689,15 @@ public:
         click(document_->GetElementById("main-menu-button"));
         frames(2);
         snap("main-menu.png");
+        {
+            // It opens under the pointer; its first item's submenu waits for the pointer to move (it once opened at
+            // once, and Escape left the ☰ menu open, taking the keys of every check after)
+            int menus = 0;
+            for (int d = 0; d < app_.context()->GetNumDocuments(); ++d)
+                if (app_.context()->GetDocument(d)->IsVisible() && app_.context()->GetDocument(d)->QuerySelector(".tm-menu"))
+                    ++menus;
+            check("The ☰ button opens its menu, and no submenu by itself", menus == 1);
+        }
         key(SDLK_ESCAPE);
         frames(1);
         bench_.settings().set("workbench.compact", true);
@@ -4306,6 +4523,17 @@ int main(int argc, char** argv)
                                 .appName = "CodeMan",
                                 .rememberTheme = false};
     appOptions.theme.dark = !options.light;
+    // workbench.scale: the display's scale times the user's. The kit sets the ratio from the window's scale option,
+    // so this applies from the start; the self-test and benchmarks keep the display's own
+    if (scratch.empty()) {
+        cm::Settings settings;
+        settings.loadUser(dataDir / "settings.json");
+        const double factor = std::clamp(settings.getFromUser("workbench.scale", 1.0), 0.8, 1.6);
+        if (std::abs(factor - 1.0) > 0.01 && SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            const float display = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+            appOptions.window.scale = (display > 0.f ? display : 1.f) * float(factor);
+        }
+    }
     if (options.bench)
         appOptions.window.vsync = false;
     auto app = tmui::App::create(appOptions);

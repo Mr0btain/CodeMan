@@ -126,13 +126,14 @@ TestsView::TestsView(Rml::Element* content)
             return;
         select(rowName(event));
     });
-    listen(list_, Rml::EventId::Dblclick, [this, alive, rowName](Rml::Event& event) {
+    listenDoubleClick(list_, [this, alive, rowName](Rml::Event& event) {
         if (alive.expired())
             return;
         const std::string name = rowName(event);
         if (name.empty() || !onRun)
             return;
         // A group runs its tests: the workbench asks for them
+        event.StopPropagation();
         select(name);
         onRun({name});
     });

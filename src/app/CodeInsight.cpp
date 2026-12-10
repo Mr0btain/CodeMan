@@ -163,6 +163,65 @@ void CodeInsight::hover(EditorTab& tab, std::size_t offset)
     serverHover(tab, offset, serial);
 }
 
+void CodeInsight::caretMoved()
+{
+    const std::weak_ptr<char> alive = alive_;
+    // After the caret rests a moment, so moving through the text doesn't send a request per key
+    timers_.restart(occurrenceTimer_, std::chrono::milliseconds(150), [this, alive] {
+        if (!alive.expired())
+            requestOccurrences();
+    });
+}
+
+void CodeInsight::requestOccurrences()
+{
+    EditorTab* tab = editors_.active();
+    if (!tab)
+        return;
+    EditorElement* editor = tab->editor;
+    LspClient* client = servers_.clientFor(*tab);
+    const auto& selections = editor->model().selections();
+    if (!client || !client->supports("documentHighlightProvider") || selections.size() != 1 || !selections.front().empty())
+        return;
+    const fs::path path = tab->path;
+    const std::uint64_t version = editor->buffer().version();
+    const bool utf8 = client->utf8();
+    const LspPosition position = toLspPosition(editor->buffer(), selections.front().caret, utf8);
+    const int serial = ++occurrenceSerial_;
+    const std::weak_ptr<char> alive = alive_;
+    Json request = {{"textDocument", {{"uri", LanguageServers::uriOf(*tab)}}},
+                    {"position", {{"line", position.line}, {"character", position.character}}}};
+    client->request("textDocument/documentHighlight", std::move(request),
+                    [this, alive, serial, path, version, utf8](const Json& result) {
+        std::vector<std::pair<LspPosition, LspPosition>> ranges;
+        if (result.is_array())
+            for (const Json& item : result) {
+                const Json range = item.is_object() ? item.value("range", Json()) : Json();
+                if (!range.is_object() || !range.contains("start") || !range.contains("end"))
+                    continue;
+                auto at = [](const Json& p) {
+                    return LspPosition{p.value("line", 0), p.value("character", 0)};
+                };
+                try {
+                    ranges.emplace_back(at(range["start"]), at(range["end"]));
+                } catch (const Json::exception&) {
+                }
+            }
+        app_.post([this, alive, serial, path, version, utf8, ranges = std::move(ranges)] {
+            if (alive.expired() || serial != occurrenceSerial_)
+                return;
+            EditorTab* tab = editors_.find(path);
+            if (!tab || tab->editor->buffer().version() != version)
+                return; // the text changed since: the next request answers for it
+            const TextBuffer& buffer = tab->editor->buffer();
+            std::vector<std::pair<std::size_t, std::size_t>> offsets;
+            for (const auto& [start, end] : ranges)
+                offsets.emplace_back(fromLspPosition(buffer, start, utf8), fromLspPosition(buffer, end, utf8));
+            tab->editor->setOccurrences(std::move(offsets), version);
+        });
+    });
+}
+
 void CodeInsight::serverHover(EditorTab& tab, std::size_t offset, int serial)
 {
     LspClient* client = servers_.clientFor(tab);

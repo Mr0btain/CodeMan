@@ -175,11 +175,12 @@ DebugView::DebugView(Rml::Element* content)
         if (!path.empty() && onToggle)
             onToggle(path);
     });
-    listen(variables_, Rml::EventId::Dblclick, [this, alive](Rml::Event& event) {
+    listenDoubleClick(variables_, [this, alive](Rml::Event& event) {
         if (alive.expired() || within(event.GetTargetElement(), variables_, "cm-debug-chevron"))
             return;
         const std::string index = rowAttribute(event, variables_, "data-watch");
         if (!index.empty()) {
+            event.StopPropagation();
             if (onEditWatch)
                 onEditWatch(std::stoi(index));
             return;
@@ -187,8 +188,10 @@ DebugView::DebugView(Rml::Element* content)
         if (rowAttribute(event, variables_, "data-settable").empty())
             return;
         const std::string path = rowAttribute(event, variables_, "data-path");
-        if (!path.empty() && onSetValue)
+        if (!path.empty() && onSetValue) {
+            event.StopPropagation();
             onSetValue(path);
+        }
     });
 
     Rml::Element* toolbar = breakpointsPane_->GetChild(0);
@@ -221,14 +224,16 @@ DebugView::DebugView(Rml::Element* content)
             onBreakpointOpen(key);
         }
     });
-    listen(breakpointList_, Rml::EventId::Dblclick, [this, alive](Rml::Event& event) {
+    listenDoubleClick(breakpointList_, [this, alive](Rml::Event& event) {
         if (alive.expired())
             return;
         const std::string key = rowAttribute(event, breakpointList_, "data-key");
         Rml::Element* target = event.GetTargetElement();
         if (!key.empty() && key[0] != 'X' && !within(target, breakpointList_, "cm-bp-check") &&
-            !within(target, breakpointList_, "cm-bp-action") && onBreakpointEdit)
+            !within(target, breakpointList_, "cm-bp-action") && onBreakpointEdit) {
+            event.StopPropagation();
             onBreakpointEdit(key);
+        }
     });
 }
 

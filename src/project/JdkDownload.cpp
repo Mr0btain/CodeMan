@@ -303,6 +303,9 @@ std::optional<std::string> fetchText(const std::string& url, std::string& error,
         return std::nullopt;
     }
     std::vector<std::string> args = curlArguments(curl, allowFile);
+    // Quiet: its stderr is CodeMan's terminal, and the error below says what went wrong (a release feed that answers
+    // 404 until there's a release would print there at every start)
+    std::erase(args, std::string("--show-error"));
     for (const char* a : {"--max-time", "120", "--max-filesize", "16777216", "--"})
         args.push_back(a);
     args.push_back(url);

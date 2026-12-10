@@ -77,6 +77,7 @@ endif()
 # codeman-ui: the kit-based front end
 add_library(codeman-ui STATIC
     ui/EditorElement.cpp
+    ui/FontFiles.cpp
     ui/Keymap.cpp
     ui/Markdown.cpp
     ui/TerminalElement.cpp

@@ -16,6 +16,7 @@
 #include <RmlUi/Core/Input.h>
 
 #include <algorithm>
+#include <set>
 #include <cctype>
 #include <system_error>
 
@@ -332,6 +333,10 @@ void EditorArea::applyTo(EditorTab& tab)
     for (const std::string& pattern : settings_.softWrapFiles)
         wrap = wrap || globMatch(pattern, tab.path.filename().string());
     tab.editor->setSoftWrap(wrap && !tab.largeFile);
+    tab.editor->setOccurrenceStyle(settings_.occurrences);
+    tab.editor->setDisplay(settings_.display);
+    tab.editor->setFont(settings_.fontFamily, settings_.fontSize, settings_.lineHeight);
+    tab.editor->setAutoClose(settings_.autoClose);
 }
 
 void EditorArea::startSyntax(EditorTab& tab)
@@ -423,10 +428,47 @@ void EditorArea::focusActive()
         tab->editor->focusEditor();
 }
 
+void EditorArea::tidyBeforeSave(EditorTab& tab)
+{
+    EditorElement* editor = tab.editor;
+    if (editor->readOnly() || tab.largeFile || (!settings_.trimTrailingWhitespace && !settings_.finalNewline))
+        return;
+    const TextBuffer& b = editor->buffer();
+    std::vector<TextEdit> edits;
+    if (settings_.trimTrailingWhitespace) {
+        // Not in Markdown, where two spaces at the end break the line, and not on the caret's line, so saving while
+        // typing doesn't pull the caret back
+        std::string ext = tab.path.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        const bool markdown = ext == ".md" || ext == ".markdown";
+        std::set<std::size_t> caretLines;
+        for (const Selection& s : editor->model().selections())
+            caretLines.insert(b.lineOf(s.caret));
+        for (std::size_t line = 0; line < b.lineCount() && !markdown; ++line) {
+            if (caretLines.count(line))
+                continue;
+            const std::string text = b.lineText(line);
+            std::size_t end = text.size();
+            if (end > 0 && text[end - 1] == '\r')
+                --end;
+            std::size_t keep = end;
+            while (keep > 0 && (text[keep - 1] == ' ' || text[keep - 1] == '\t'))
+                --keep;
+            if (keep < end)
+                edits.push_back({b.lineStart(line) + keep, b.lineStart(line) + end, ""});
+        }
+    }
+    if (settings_.finalNewline && b.length() > 0 && b.at(b.length() - 1) != '\n')
+        edits.push_back({b.length(), b.length(), editor->model().newline});
+    if (!edits.empty())
+        editor->model().apply(std::move(edits));
+}
+
 bool EditorArea::save(EditorTab& tab)
 {
     if (!tab.dirty())
         return true;
+    tidyBeforeSave(tab);
     std::string error;
     if (!writeTextFile(tab.path, tab.editor->buffer().text(), tab.bom, tab.encoding, &error)) {
         message("Couldn't save " + tab.path.filename().string() + ": " + error);

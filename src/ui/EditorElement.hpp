@@ -108,6 +108,42 @@ public:
     /** Search matches to mark, sorted; [current] is drawn stronger (npos for none) */
     void setSearchMatches(std::vector<std::pair<std::size_t, std::size_t>> matches, std::size_t current = std::size_t(-1));
 
+    /** What the editor shows besides the text */
+    struct Display {
+        bool lineNumbers = true;
+        /** Dots for spaces, arrows for tabs */
+        bool whitespace = false;
+        bool indentGuides = true;
+        bool currentLine = true;
+        bool caretBlink = true;
+        bool operator==(const Display&) const = default;
+    };
+    void setDisplay(Display display);
+    const Display& display() const { return display_; }
+    /**
+     * The editor's font: a loaded font family (empty: the kit's monospace font), a size in dp and a line height as a
+     * multiple of the size (0 for either: the kit's)
+     */
+    void setFont(const std::string& family, float size, float lineHeight);
+    /** Typing an opening bracket or quote adds the closing one */
+    void setAutoClose(bool autoClose) { model_.autoClose = autoClose; }
+
+    /** How the uses of the symbol at the caret are marked: [color] (the theme's text color if unset) at [alpha] */
+    struct OccurrenceStyle {
+        bool enabled = true;
+        std::optional<tmui::Color> color;
+        float alpha = 0.16f;
+    };
+    void setOccurrenceStyle(OccurrenceStyle style) { occurrenceStyle_ = style; }
+    /**
+     * The uses of the symbol at the caret, from a language server, for the text as it was at [version]. Shown while
+     * the text is unchanged and the caret is in one of them; otherwise the editor marks the word at the caret (or the
+     * selected text) wherever it appears on screen
+     */
+    void setOccurrences(std::vector<std::pair<std::size_t, std::size_t>> ranges, std::uint64_t version);
+    /** The ranges marked as the symbol's uses in the last frame, for tests */
+    const std::vector<std::pair<std::size_t, std::size_t>>& shownOccurrences() const { return shownOccurrences_; }
+
     /** Runs after every change to the text */
     void onChange(std::function<void()> handler) { changeHandler_ = std::move(handler); }
     /** Runs after the carets or selections move */
@@ -342,6 +378,12 @@ private:
     bool diagnosticsUtf8_ = true;
     std::vector<std::pair<std::size_t, std::size_t>> matches_;
     std::size_t currentMatch_ = std::size_t(-1);
+    OccurrenceStyle occurrenceStyle_;
+    std::vector<std::pair<std::size_t, std::size_t>> serverOccurrences_;
+    std::uint64_t serverOccurrencesVersion_ = std::uint64_t(-1);
+    std::vector<std::pair<std::size_t, std::size_t>> shownOccurrences_;
+    /** What to mark at the caret: the ranges, and whether they come from the text alone */
+    void findOccurrences(std::size_t first, std::size_t last);
 
     // Font and layout, in physical pixels
     Rml::FontFaceHandle font_ = 0;
@@ -383,6 +425,7 @@ private:
     int compositionStart_ = 0, compositionEnd_ = 0;
     std::chrono::steady_clock::time_point caretBlinkStart_ = std::chrono::steady_clock::now();
     bool focused_ = false;
+    Display display_;
 
     std::function<void()> changeHandler_;
     std::function<void(const TextChange&)> textChangeHandler_;

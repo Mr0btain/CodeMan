@@ -1,4 +1,9 @@
+#include "ui/ColorText.hpp"
+#include "ui/FontFiles.hpp"
 #include "ui/Keymap.hpp"
+
+#include <filesystem>
+#include <fstream>
 
 #include <doctest/doctest.h>
 
@@ -60,4 +65,32 @@ TEST_CASE("double Shift needs two taps, not a held key")
     keymap.keyUp(shift);
     CHECK_FALSE(keymap.doubleShift({KI_A, KM_SHIFT})); // something in between
     CHECK_FALSE(keymap.doubleShift(shift));
+}
+
+TEST_CASE("colors and fonts named in settings")
+{
+    using cm::parseHexColor;
+    CHECK(parseHexColor("#fff") == tmui::Color{255, 255, 255, 255});
+    CHECK(parseHexColor("#7cc4ff") == tmui::Color{0x7c, 0xc4, 0xff, 255});
+    CHECK(parseHexColor("#7cc4ff80") == tmui::Color{0x7c, 0xc4, 0xff, 0x80});
+    CHECK_FALSE(parseHexColor("grey"));
+    CHECK_FALSE(parseHexColor("#12345"));
+    CHECK_FALSE(parseHexColor("#ggg"));
+
+    namespace fs = std::filesystem;
+    const fs::path folder = fs::temp_directory_path() / "codeman-font-test";
+    fs::remove_all(folder);
+    fs::create_directories(folder / "sub");
+    auto touch = [](const fs::path& p) { std::ofstream(p) << "x"; };
+    touch(folder / "FiraCode-Bold.ttf");
+    touch(folder / "sub/FiraCode-Regular.ttf");
+    touch(folder / "consola.ttf");
+    touch(folder / "DejaVuSansMono.ttf");
+    touch(folder / "notes.txt");
+    CHECK(cm::findFontFile("Fira Code", {folder}).filename() == "FiraCode-Regular.ttf");
+    CHECK(cm::findFontFile("DejaVu Sans Mono", {folder}).filename() == "DejaVuSansMono.ttf");
+    CHECK(cm::findFontFile("Consolas", {folder}).filename() == "consola.ttf");
+    CHECK(cm::findFontFile("Nope", {folder}).empty());
+    CHECK(cm::findFontFile("", {folder}).empty());
+    fs::remove_all(folder);
 }

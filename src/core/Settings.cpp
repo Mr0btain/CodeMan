@@ -19,7 +19,9 @@ const char* const defaults = R"({
         // Panels sit edge to edge, without the gaps and rounded corners
         "compact": false,
         // The main menu: "menuBar", "button" (one ☰ button) or "auto" (the button, but a menu bar on macOS)
-        "mainMenu": "auto"
+        "mainMenu": "auto",
+        // The whole window's size, from 0.8 to 1.6 (1: the display's own scale). Takes effect at the next start
+        "scale": 1.0
     },
     "editor": {
         // Spaces a tab stands for, and what the Tab key inserts
@@ -28,12 +30,31 @@ const char* const defaults = R"({
         // Parameter names and deduced types from the language server, shown in the code (not while soft-wrapping)
         "inlayHints": true,
         // Colors from the language server where it knows more than the syntax: parameters, fields, macros, ...
-        "semanticHighlighting": true
+        "semanticHighlighting": true,
+        // Marks every use of the symbol at the caret (or of the selected text). "color" is "grey", "accent", "yellow",
+        // "green", "red" (the theme's) or your own "#rrggbb"; "opacity" is how strong, from 0 to 1
+        "occurrences": { "enabled": true, "color": "grey", "opacity": 0.16 },
+        // "family" is a monospace font installed on this system, by name ("Fira Code") or a .ttf or .otf file's
+        // path; empty is CodeMan's own (JetBrains Mono). "size" is in the window's units (0: 14); "lineHeight" is a multiple of
+        // the size (0: CodeMan's)
+        "font": { "family": "", "size": 0, "lineHeight": 0 },
+        "lineNumbers": true,
+        // Dots for spaces, lines for tabs
+        "showWhitespace": false,
+        "indentGuides": true,
+        "highlightCurrentLine": true,
+        "caretBlink": true,
+        // Typing ( [ { " or ' adds the closing one
+        "autoCloseBrackets": true
     },
     "files": {
         // Folders and files left out of the project tree and Go to File. A name, or a pattern with * in it
         "exclude": [".git", ".svn", ".hg", ".cache", ".idea", ".vs", ".vscode", "node_modules", "build",
-                    "cmake-build-*", "out", "__pycache__", ".DS_Store", "*.o", "*.obj"]
+                    "cmake-build-*", "out", "__pycache__", ".DS_Store", "*.o", "*.obj"],
+        // On save: spaces and tabs at the ends of lines go (not on the caret's line, and not in Markdown)
+        "trimTrailingWhitespace": false,
+        // On save: the file ends with a line break
+        "insertFinalNewline": false
     },
     // Language servers, by id. "path" picks the program (empty: look for it), "args" are added to the pack's
     "lsp": {

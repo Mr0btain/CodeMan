@@ -74,6 +74,9 @@ private:
     std::filesystem::path targetFolder() const;
     void create(bool folder);
 
+    /** The row's element under [y] (the mouse's, in window px) as the rows are drawn now, or null */
+    Rml::Element* rowElementAt(float y) const;
+
     tmui::App& app_;
     Rml::Element* panel_;
     Rml::Element* title_;
@@ -82,6 +85,8 @@ private:
     Excludes excludes_;
     int selected_ = -1;
     std::filesystem::path selectedPath_;
+    /** Expires with the view, for work posted to a later frame */
+    std::shared_ptr<char> alive_ = std::make_shared<char>();
 };
 
 } // namespace cm

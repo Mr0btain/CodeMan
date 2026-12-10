@@ -122,10 +122,11 @@ CommitView::CommitView(Rml::Element* content)
             }
         }
     });
-    listen(list_, Rml::EventId::Dblclick, [this](Rml::Event& event) {
+    listenDoubleClick(list_, [this](Rml::Event& event) {
         for (Rml::Element* e = event.GetTargetElement(); e && e != list_; e = e->GetParentNode())
             if (const Rml::Variant* index = e->GetAttribute("data-row")) {
                 const Entry& entry = entries_[std::size_t(index->Get<int>())];
+                event.StopPropagation();
                 if (onDiff)
                     onDiff(entry.path, entry.group);
                 return;
